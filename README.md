@@ -118,6 +118,8 @@ CPU and GPU can overlap. Windows thread accounting can give coarse individual
 samples, so use the CPU average over the walk for comparisons. Leave the window
 at its initial size and keep it active when comparing builds.
 
+Use `--cpu-profile` to run the walk with exclusive main-thread section timings. Each section reports mean milliseconds per rendered frame. Elapsed time includes waits. The CPU estimate allocates the measured Windows thread time in proportion to the thread cycles spent in each section. Audio mixed on the worker thread is outside these measurements.
+
 Add `--frame-times` to record each measured frame. After the walk, the game prints
 the total elapsed milliseconds and three series in matching frame order: wall,
 main-thread CPU, and GPU milliseconds.
