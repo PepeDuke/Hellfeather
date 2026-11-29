@@ -17,6 +17,8 @@ Issues found during testing:
 [] the NPC portal to Hobb's mill does not have open animtion
 [] if you save in act 2, you load in act 1, you should load into act that you saved in last.
 [] manny suffed act 2 model
+[] path finding is super dumm
+[] sound/music volume need to be more granular 
 
 
 
