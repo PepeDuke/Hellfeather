@@ -41,7 +41,7 @@ def palette():
 
 def footprints():
     text = (ROOT / 'Source/Inventory.dk').read_text(encoding='utf-8')
-    found = re.findall(r'item == HellfeatherItems\.(\w+) \{ return Make(?:Weapon)?\("[^"]*", "[^"]*", (\d+), (\d+),', text)
+    found = re.findall(r'item == HellfeatherItems\.(\w+) \{ return Make(?:Weapon)?\("[^"]*", "[^"]*"(?:\s*\+[^,]*)?, (\d+), (\d+),', text)
     return {name: (int(w), int(h)) for name, w, h in found}
 
 
