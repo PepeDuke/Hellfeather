@@ -1,0 +1,225 @@
+// How enemies find their way to her around walls, houses and water. Where the
+// straight line is open they walk it, as they always did. Where it is not, a
+// small A* runs on a coarse grid of Cell-sized squares around the enemy: a
+// weighted one (the heuristic counts Greed times), which heads for the goal
+// and settles for a good path rather than the best, and stops after
+// MaxExpanded squares, then walks toward the reachable square nearest the goal.
+// The enemy heads for the farthest square of the path it can see straight to,
+// and plans again only every Replan seconds or when its target has moved.
+EnemyController
+{
+    // The point the last plan was made toward, the waypoint it gave, and how
+    // long ago, in seconds. PathValid is false until a plan has been made.
+    vec3 PathGoal
+    vec3 PathStep
+    float PathAge
+    bool PathValid
+}
+
+// Scratch space for one plan at a time, reused between plans.
+HellfeatherPathScratch
+{
+    float [] Cost
+    int [] From
+    // 0 unknown, 1 open, 2 closed, 3 blocked.
+    int [] State
+    int [] Open
+    int [] Route
+}
+#{
+    // World units across a square of the grid, and squares across the grid.
+    #float Cell = 0.5
+    #int Span = 48
+    #int MaxExpanded = 700
+    #float Greed = 1.6
+    #float Replan = 0.5
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    -HellfeatherPathScratch PathScratch
+
+    // Which way an enemy should step to reach target: straight at it where
+    // nothing is in the way, otherwise along a planned path.
+    vec3 ChaseDirection(int i, vec3 at, vec3 target, float deltaSeconds)
+    {
+        vec3 straight = Math.Normalize(vec3(target.X - at.X, 0.0, target.Z - at.Z))
+        if Math.Hypot(target.X - at.X, target.Z - at.Z) <= Enemies[i].Reach + 0.5 {
+            Enemies[i].PathValid = false
+            return straight
+        }
+        // Looks again every Replan seconds, or sooner when following a path whose
+        // target has moved off or whose waypoint is reached.
+        Enemies[i].PathAge += deltaSeconds
+        bool stale = Enemies[i].PathAge >= HellfeatherPathScratch.Replan
+        if Enemies[i].PathValid {
+            stale = stale || Math.Hypot(Enemies[i].PathGoal.X - target.X, Enemies[i].PathGoal.Z - target.Z) > 1.0
+            stale = stale || Math.Hypot(Enemies[i].PathStep.X - at.X, Enemies[i].PathStep.Z - at.Z) < 0.25
+        }
+        if stale {
+            Enemies[i].PathAge = 0.0
+            Enemies[i].PathGoal = target
+            float radius = Enemies[i].Radius
+            vec3 waypoint = at
+            Enemies[i].PathValid = !LineOpen(at, target, radius) && PlanStep(at, target, radius, waypoint)
+            Enemies[i].PathStep = waypoint
+        }
+        if !Enemies[i].PathValid { return straight }
+        vec3 step = Enemies[i].PathStep
+        if Math.Hypot(step.X - at.X, step.Z - at.Z) < 0.01 { return straight }
+        return Math.Normalize(vec3(step.X - at.X, 0.0, step.Z - at.Z))
+    }
+
+    // Whether a walker of this radius can go straight from a to b.
+    bool LineOpen(vec3 a, vec3 b, float radius)
+    {
+        float length = Math.Hypot(b.X - a.X, b.Z - a.Z)
+        int samples = Math.Max(1, (int)(length / 0.25))
+        for s : 1; s <= samples; s++ {
+            float t = (float)s / (float)samples
+            if Terrain.CircleBlocked(a.X + (b.X - a.X) * t, a.Z + (b.Z - a.Z) * t, radius) { return false }
+        }
+        return true
+    }
+
+    // Plans from start toward goal and gives the waypoint to head for. False
+    // when nothing better than the straight line was found.
+    -bool PlanStep(vec3 start, vec3 goal, float radius, vec3& step)
+    {
+        int span = HellfeatherPathScratch.Span
+        float cell = HellfeatherPathScratch.Cell
+        int half = span / 2
+        // The grid is centered on the start; a goal beyond it is pulled to its edge.
+        float originX = start.X - (float)half * cell
+        float originZ = start.Z - (float)half * cell
+        int goalX = Math.Clamp((int)Math.Floor((goal.X - originX) / cell), 0, span - 1)
+        int goalZ = Math.Clamp((int)Math.Floor((goal.Z - originZ) / cell), 0, span - 1)
+        int startCell = half * span + half
+        int goalCell = goalX * span + goalZ
+        PathScratch.Cost.Clear()
+        PathScratch.From.Clear()
+        PathScratch.State.Clear()
+        PathScratch.Open.Clear()
+        for n : 0; n < span * span; n++ {
+            PathScratch.Cost += 1.0e30
+            PathScratch.From += -1
+            PathScratch.State += 0
+        }
+        PathScratch.Cost[startCell] = 0.0
+        PathScratch.State[startCell] = 1
+        PathScratch.Open += startCell
+        int best = startCell
+        float bestLeft = Octile(half - goalX, half - goalZ)
+        int expanded = 0
+        while PathScratch.Open.Len > 0 && expanded < HellfeatherPathScratch.MaxExpanded {
+            // The open square with the lowest weighted score.
+            int pick = 0
+            float pickScore = 1.0e30
+            for k : 0; k < PathScratch.Open.Len; k++ {
+                int c = PathScratch.Open[k]
+                float score = PathScratch.Cost[c] + HellfeatherPathScratch.Greed * Octile(c / span - goalX, c % span - goalZ)
+                if score < pickScore {
+                    pickScore = score
+                    pick = k
+                }
+            }
+            int current = PathScratch.Open[pick]
+            PathScratch.Open -= [pick]
+            PathScratch.State[current] = 2
+            expanded++
+            int cx = current / span
+            int cz = current % span
+            float left = Octile(cx - goalX, cz - goalZ)
+            if left < bestLeft {
+                bestLeft = left
+                best = current
+            }
+            if current == goalCell { break }
+            for dx : -1; dx <= 1; dx++ {
+                for dz : -1; dz <= 1; dz++ {
+                    if dx == 0 && dz == 0 { continue }
+                    int nx = cx + dx
+                    int nz = cz + dz
+                    if nx < 0 || nz < 0 || nx >= span || nz >= span { continue }
+                    int next = nx * span + nz
+                    if PathScratch.State[next] >= 2 { continue }
+                    if PathScratch.State[next] == 0 && Terrain.CircleBlocked(originX + ((float)nx + 0.5) * cell, originZ + ((float)nz + 0.5) * cell, radius) {
+                        PathScratch.State[next] = 3
+                        continue
+                    }
+                    // No cutting a corner between two blocked squares.
+                    if dx != 0 && dz != 0 && (Terrain.CircleBlocked(originX + ((float)nx + 0.5) * cell, originZ + ((float)cz + 0.5) * cell, radius) || Terrain.CircleBlocked(originX + ((float)cx + 0.5) * cell, originZ + ((float)nz + 0.5) * cell, radius)) { continue }
+                    float cost = PathScratch.Cost[current] + (dx != 0 && dz != 0 ? 1.4142 | 1.0)
+                    if cost >= PathScratch.Cost[next] { continue }
+                    PathScratch.Cost[next] = cost
+                    PathScratch.From[next] = current
+                    if PathScratch.State[next] == 0 { PathScratch.Open += next }
+                    PathScratch.State[next] = 1
+                }
+            }
+        }
+        if best == startCell { return false }
+        // The route from the start out to the best square reached.
+        PathScratch.Route.Clear()
+        for c : best; c != -1 && c != startCell; c = PathScratch.From[c] { PathScratch.Route += c }
+        // Route runs back from the end. Head for the farthest square, among the
+        // next few, that the enemy can walk straight to.
+        long last = PathScratch.Route.Len - 1
+        long reach = Math.Max((long)0, last - 10)
+        step = SquareCenter(PathScratch.Route[last], originX, originZ, start.Y)
+        for k : reach; k < last; k++ {
+            vec3 point = SquareCenter(PathScratch.Route[k], originX, originZ, start.Y)
+            if LineOpen(start, point, radius) {
+                step = point
+                return true
+            }
+        }
+        return true
+    }
+
+    -vec3 SquareCenter(int square, float originX, float originZ, float y)
+    {
+        int span = HellfeatherPathScratch.Span
+        float cell = HellfeatherPathScratch.Cell
+        return vec3(originX + ((float)(square / span) + 0.5) * cell, y, originZ + ((float)(square % span) + 0.5) * cell)
+    }
+
+    -float Octile(int dx, int dz)
+    {
+        float a = (float)Math.Abs(dx)
+        float b = (float)Math.Abs(dz)
+        return Math.Max(a, b) + 0.4142 * Math.Min(a, b)
+    }
+}
+T{
+    AnEnemyWalksAroundAWallInsteadOfIntoIt()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        // Look for a blocked column with open ground on both sides of it along X.
+        for gx : -120; gx <= 120; gx++ {
+            for gz : -120; gz <= 120; gz++ {
+                float x = (float)gx * 0.5
+                float z = (float)gz * 0.5
+                if !game.Terrain.CircleBlocked(x, z, 0.1) { continue }
+                vec3 a = vec3(x - 3.0, 0.0, z)
+                vec3 b = vec3(x + 3.0, 0.0, z)
+                if game.Terrain.CircleBlocked(a.X, a.Z, 0.4) || game.Terrain.CircleBlocked(b.X, b.Z, 0.4) { continue }
+                T.IsFalse(game.LineOpen(a, b, 0.4))
+                vec3 step = a
+                if !game.PlanStepForTest(a, b, 0.4, step) { continue }
+                // The waypoint is reachable in a straight line and is not back where it started.
+                T.IsTrue(game.LineOpen(a, step, 0.4))
+                T.IsTrue(Math.Hypot(step.X - a.X, step.Z - a.Z) > 0.3)
+                return
+            }
+        }
+        T.Fail("No wall with open ground either side was found near the start")
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    bool PlanStepForTest(vec3 start, vec3 goal, float radius, vec3& step) { return PlanStep(start, goal, radius, step) }
+}

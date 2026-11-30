@@ -44,7 +44,8 @@ CELL = 0.025
 # piece of the file name. Height is in voxels. Round is the hull's squareness:
 # 2 is an ellipse, higher is boxier. FlipSide mirrors the side view, for the
 # building elevations that look at the right-hand wall. Recipe marks a model
-# that buildings.py builds instead; this tool skips it.
+# that buildings.py (or road.py, for FeatherShrine and Gibbet) builds instead;
+# this tool skips it.
 MODELS = [
     # The road.
     dict(name='RoadDrake', sheet='Road Drake', front=(810, 30, 1015, 352), side=(1350, 40, 1760, 352), height=92, kind='creature', legs=0.3, recipe=True),
@@ -92,8 +93,8 @@ MODELS = [
     dict(name='OrrasHospice', sheet='hospic', front=(800, 40, 1150, 400), side=(350, 600, 590, 796), height=100, kind='static', round=8.0, flip=True, recipe=True),
     dict(name='HobbsMill', sheet='Hobbsův mlýn', front=(780, 30, 1060, 385), side=(360, 620, 530, 830), height=96, kind='static', round=8.0, flip=True, recipe=True),
     # Props, at a sixteenth of a unit.
-    dict(name='FeatherShrine', sheet='Ptačí svatyni', front=(100, 0, 620, 870), side=(1360, 0, 1650, 870), height=64, kind='static', round=6.0),
-    dict(name='Gibbet', sheet='šibenicová', front=(40, 0, 540, 870), side=(1290, 0, 1600, 870), height=64, kind='static', round=6.0),
+    dict(name='FeatherShrine', sheet='Ptačí svatyni', front=(100, 0, 620, 870), side=(1360, 0, 1650, 870), height=64, kind='static', round=6.0, recipe=True),
+    dict(name='Gibbet', sheet='šibenicová', front=(40, 0, 540, 870), side=(1290, 0, 1600, 870), height=64, kind='static', round=6.0, recipe=True),
     dict(name='IronFrame', sheet='železný rám', front=(40, 20, 650, 870), side=(1370, 20, 1640, 870), height=48, kind='static', round=8.0),
     dict(name='RingPedestal', sheet='kamenný podstavec', front=(40, 20, 620, 740), side=(40, 20, 620, 740), height=28, kind='static', round=3.0),
     # Loose is for shapes two outlines cannot hold, such as sparse blades or a

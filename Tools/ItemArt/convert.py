@@ -27,7 +27,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[2]
 CELL = 16          # pixels per bag cell
 MARGIN = 1         # clear pixels kept around a picture for the outline
-LINE = 60          # source pixels darker than this are the art's own outline
+LINE = 60          # source pixels darker than this are the art's own outline; an item may set "line", as a black one must
 BACKGROUND = 24    # how far a pixel may stray from the corner color and still be background
 SHADOW = 0.55      # greys at least this share of the background's brightness may be shadow
 COVERAGE = 0.5     # share of a cell the item must cover to fill it
@@ -127,7 +127,7 @@ def fill_holes(image, color):
     return image
 
 
-def convert(image, width, height, colors, codes, shadows=True, fill=False):
+def convert(image, width, height, colors, codes, shadows=True, fill=False, line=LINE):
     """Rows of codes, width x height, for the picture inside the margin.
 
     With fill the image stretches to the whole area instead of keeping its shape.
@@ -165,7 +165,7 @@ def convert(image, width, height, colors, codes, shadows=True, fill=False):
                     if not (x0 <= x < x1 and y0 <= y < y1) or not mask[y][x]:
                         continue
                     rgb = pixels[x, y]
-                    if max(rgb) < LINE:
+                    if max(rgb) < line:
                         dark += 1
                     else:
                         light.append(rgb)
@@ -308,7 +308,7 @@ def main():
         image = prepare(Image.open(ROOT / 'Assets/ItemArt' / f'{name}.png').convert('RGB'), item)
         codes = [c for c in item.get('colors', ''.join(colors)) if c in colors]
         # Pale steel touching the background can pass for shadow; such items set "shadow": false.
-        return convert(image, width, height, colors, codes, item.get('shadow', True), item.get('fill', False))
+        return convert(image, width, height, colors, codes, item.get('shadow', True), item.get('fill', False), item.get('line', LINE))
 
     def framed(rows, width):
         return [pad * (width + 2)] * MARGIN + [pad + r + pad for r in rows] + [pad * (width + 2)] * MARGIN

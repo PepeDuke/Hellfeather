@@ -237,7 +237,8 @@ HellfeatherGame : QuaxelGameInstance
             world.PlayClip(visual, "idle")
             return
         }
-        vec3 direction = Math.Normalize(offset)
+        // Around walls and water on a planned path; straight where it is open.
+        vec3 direction = Enemies[i].Speed > 0.0 ? ChaseDirection(i, at, target, deltaSeconds) | Math.Normalize(offset)
         QuaxelAnimator animator = world.GetAnimator(visual)
         if world.CurrentClipName(visual) == "hit" && animator.Playing { return }
         if move == HellfeatherMove.Charge { StepCharge(world, i, direction, distance, deltaSeconds) }
@@ -628,7 +629,10 @@ HellfeatherGame : QuaxelGameInstance
         }
     }
 
-    // A Silver Spark: back and forth along its wire, zapping on touch.
+    // A Silver Spark: a ball of the wire's light that flies. It drifts along
+    // its wire until she comes near, then hangs in the air a few steps from her,
+    // bobbing, and every few seconds draws itself in and lets go a ring of blue
+    // lightning that rolls out over the floor and hurts her if she is inside it.
     -StepSpark(QuaxelWorld& world, int i, vec3 player, float deltaSeconds)
     {
         int visual = Enemies[i].VisualNode
@@ -636,20 +640,49 @@ HellfeatherGame : QuaxelGameInstance
             float turn = Spawner.LootRandom.Range(0.0, 6.2831853)
             Enemies[i].Aim = vec3(Math.Cos(turn), 0.0, Math.Sin(turn))
         }
-        float along = Math.Sin(Enemies[i].PhaseTime * 0.6) * 3.5
-        vec3 home = Enemies[i].Home
         QuaxelTransform transform = world.GetTransform(Enemies[i].Node)
-        vec3 want = vec3(home.X + Enemies[i].Aim.X * along, transform.Position.Y, home.Z + Enemies[i].Aim.Z * along)
-        if !Terrain.CircleBlocked(want.X, want.Z, Enemies[i].Radius) {
-            transform.Position = want
-            world.SetTransform(Enemies[i].Node, transform)
+        vec3 at = transform.Position
+        float gap = Math.Hypot(player.X - at.X, player.Z - at.Z)
+        vec3 want = at
+        if Enemies[i].Phase == 1 {
+            // Charging: it holds still, crackling, then lets go.
+            if Enemies[i].PhaseTime >= HellfeatherMoves.SparkCharge {
+                vec3 ground = vec3(at.X, Terrain.GroundY(at.X, at.Z) + 0.05, at.Z)
+                world.StartEffect(HellfeatherMoves.SparkNova(), ground, vec3(0.0, 1.0, 0.0))
+                if gap <= HellfeatherMoves.SparkNovaRadius && !ShieldBlocksAttack(world, at, Enemies[i].Damage) { HitPlayer(world, i) }
+                NextPhase(i, 0)
+                Enemies[i].Cooldown = HellfeatherMoves.SparkCooldown
+            }
+        } else if gap < Enemies[i].Notice * 0.5 {
+            // Toward her, but it keeps a little way off and circles.
+            vec3 toward = Math.Normalize(vec3(player.X - at.X, 0.0, player.Z - at.Z))
+            vec3 around = vec3(-toward.Z, 0.0, toward.X)
+            float pull = gap > HellfeatherMoves.SparkKeep ? 1.0 | -0.6
+            vec3 step = Math.Normalize(toward * pull + around * 0.7) * Enemies[i].Speed * deltaSeconds
+            want = vec3(at.X + step.X, at.Y, at.Z + step.Z)
+            if Enemies[i].Cooldown <= 0.0 && gap <= HellfeatherMoves.SparkNovaRadius + 0.5 {
+                NextPhase(i, 1)
+                world.PlayClip(visual, "attack")
+                world.SetAnimationSpeed(visual, 0.4)
+                world.StartEffect(QuaxelEffectStyle.Sparks(), at, vec3(0.0, 1.0, 0.0))
+            }
+        } else {
+            // Along its wire.
+            float along = Math.Sin(Enemies[i].PhaseTime * 0.6) * 3.5
+            vec3 home = Enemies[i].Home
+            want = vec3(home.X + Enemies[i].Aim.X * along, at.Y, home.Z + Enemies[i].Aim.Z * along)
         }
-        if Attacking(world, i) { return }
-        world.PlayClip(visual, "walk")
-        if Enemies[i].Cooldown <= 0.0 && PlayerGap(world, i) < Enemies[i].Reach + PlayerRadius() * 0.5 {
-            world.PlayClip(visual, "attack")
-            HitPlayer(world, i)
-            Enemies[i].Cooldown = 1.0
+        if !Terrain.CircleBlocked(want.X, want.Z, Enemies[i].Radius) {
+            transform.Position.X = want.X
+            transform.Position.Z = want.Z
+        }
+        // Up off the floor, bobbing.
+        float bob = Math.Sin((float)(i % 7) + Enemies[i].PhaseTime * 3.0) * 0.12
+        transform.Position.Y = Terrain.GroundY(transform.Position.X, transform.Position.Z) + Enemies[i].Radius + HellfeatherMoves.SparkHover + bob
+        world.SetTransform(Enemies[i].Node, transform)
+        if Enemies[i].Phase != 1 && !Attacking(world, i) {
+            world.SetAnimationSpeed(visual, 1.0)
+            world.PlayClip(visual, "walk")
         }
     }
 
@@ -746,4 +779,43 @@ HellfeatherMoves
     #float DiveSpeed = 9.0
     #float SpitSpeed = 5.0
     #float BoltSpeed = 14.0
+    // The Silver Spark: how high it flies, how near it keeps to her, how long
+    // it charges and rests between novas, in world units and seconds, and how
+    // far its ring of lightning reaches.
+    #float SparkHover = 0.9
+    #float SparkKeep = 2.2
+    #float SparkCharge = 0.8
+    #float SparkCooldown = 3.2
+    #float SparkNovaRadius = 3.4
+
+    // A Silver Spark's nova: a flat ring of blue-white lightning racing out
+    // over the floor to SparkNovaRadius, crackling as it goes.
+    QuaxelEffectStyle SparkNova()
+    {
+        QuaxelEffectStyle style
+        style.VoxelSize = 0.11
+        style.Floor = 0.05
+        style.MaxParticles = 900
+        style.Burst = 820
+        style.SpawnRadius = 0.25
+        style.SpawnFlat = true
+        style.SpeedMin = 8.0
+        style.SpeedMax = 8.4
+        style.Spread = 91.0
+        style.Drag = 2.2
+        style.LifeMin = 0.4
+        style.LifeMax = 0.55
+        style.SizeStart = 1.2
+        style.SizeEnd = 0.4
+        style.DensityStart = 0.85
+        style.DensityEnd = 0.15
+        style.ColorStart = 0xf2fbff
+        style.ColorMiddle = 0x6fb8ff
+        style.ColorEnd = 0x1c3a9c
+        style.MiddleAt = 0.3
+        style.Shade = 0.3
+        style.Flicker = true
+        style.Streak = 0.4
+        return style
+    }
 }

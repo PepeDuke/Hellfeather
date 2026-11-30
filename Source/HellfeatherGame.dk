@@ -237,6 +237,12 @@ HellfeatherGame : QuaxelGameInstance
             // Leaves that save alone rather than overwrite it with a fresh start.
             ActiveSlot = 0
         }
+        // A character saved in Act II wakes at the Pilgrims' Encampment, not in
+        // Ravenford: she loads into the act she was last saved in.
+        else if LoadSlot > 0 && Length(StartAt) == 0 && Quests.ActTwo {
+            HellfeatherSaveSummary saved = HellfeatherSaves.ReadSummary(LoadSlot)
+            if IsValid((HellfeatherRealm)saved.Realm) && HellfeatherRealm.IsActTwo((HellfeatherRealm)saved.Realm) { StartAt = "camp" }
+        }
         if ElementsOnStart { GiveElementalWeapon() }
         // After her save, so a scene she has seen lays down no volume.
         SetUpCutscenes()
@@ -367,6 +373,7 @@ HellfeatherGame : QuaxelGameInstance
         Terrain.Room.Furniture = HellfeatherFurniture.Load(world)
         Terrain.Town.Landmarks = Landmarks
         Terrain.Hall.Landmarks = Landmarks
+        Terrain.Throne.Landmarks = Landmarks
         // The code-built church and cottage stand in for missing models.
         Terrain.Hill.Hospice = Landmarks.OrrasHospice
         if Landmarks.OrrasHospice < 0 {
@@ -394,6 +401,7 @@ HellfeatherGame : QuaxelGameInstance
         Terrain.Hill.Props = props
         Terrain.Mill.Props = props
         Terrain.Hall.Props = props
+        Terrain.Throne.Props = props
         Terrain.Landing.Props = props
         // Act II's clearings and halls share its pieces.
         HellfeatherActTwoProps pieces = HellfeatherActTwoProps.Load(world)
@@ -414,6 +422,12 @@ HellfeatherGame : QuaxelGameInstance
         Terrain.Below.Pieces = pieces
         ActTwoPieces = pieces
         Fires.Torch = pieces.Volume[HellfeatherActTwoPiece.TorchPole]
+        // Dead trees, reeds and banners move in the wind.
+        for i : 0; i < 3; i++ { Sway(world, props.Trees[i], HellfeatherSway.TreeReach) }
+        for i : 0; i < 2; i++ { Sway(world, props.Reeds[i], HellfeatherSway.ReedReach) }
+        Sway(world, props.Banner, HellfeatherSway.BannerReach)
+        Sway(world, pieces.Built.CuffBanner, HellfeatherSway.BannerReach)
+        Sway(world, pieces.Built.BlossomTree, HellfeatherSway.TreeReach)
         Terrain.WaypointFire = Landmarks.Fireplace
         if !Terrain.Configure(FenmarchConfig()) || !Terrain.Start(world, vec3(0.0, 0.0, 0.0)) { return false }
         SetUpCast(world)
@@ -588,6 +602,7 @@ HellfeatherGame : QuaxelGameInstance
         StepMusic(world, deltaSeconds)
         StepAtmosphere(world, deltaSeconds)
         Fires.Step(world, Terrain.Valley.Props.Brazier, Terrain.Town.Volumes.Campfire, world.GetPosition(PlayerNode), deltaSeconds)
+        StepWater(world, world.GetPosition(PlayerNode), deltaSeconds)
         if !UpdateSpawns(world, world.GetPosition(PlayerNode)) { Print("Enemy spawning failed") }
         Globes.Step(world, (float)PlayerHealth / (float)PlayerMaxHealth(), (float)PlayerMana / (float)PlayerMaxMana(), deltaSeconds)
         HudVoxels.Step(world, deltaSeconds)
@@ -1338,6 +1353,13 @@ HellfeatherGame : QuaxelGameInstance
             }
         }
         if panel == HellfeatherHudPanel.Runes {
+            // Until the Tithe-mark takes, the board is sealed: she has her Cleave
+            // rune, but can neither see the board nor change it.
+            if !RunesUnlocked() {
+                Runes.Open = false
+                Banner.Show("The rune board is sealed. It wants a mark", 2.5)
+                return
+            }
             Runes.Toggle()
             if Runes.Open {
                 StatsScreen.Open = false
@@ -1354,6 +1376,37 @@ HellfeatherGame : QuaxelGameInstance
                 Runes.Open = false
             }
         }
+    }
+
+    // The rune board opens once Jessa's Tithe-mark has taken in her arm.
+    bool RunesUnlocked() { return Quests.TitheMark }
+
+    // Every placement of the prop volume leans in the wind; see HellfeatherSway.
+    -Sway(QuaxelWorld& world, int volume, float reach)
+    {
+        if volume < 0 { return }
+        int animation = HellfeatherSway.Make(world, volume, reach)
+        if animation >= 0 { Terrain.AnimateProp(volume, animation) }
+    }
+
+    // The voxel bar and globes on screen, in UI pixels, as they were anchored
+    // last frame. Empty before the HUD has been anchored once.
+    HellfeatherHudMask HudMask(QuaxelUi& ui, int width, int height)
+    {
+        HellfeatherHudMask mask
+        int scale = ui.ScaleFor(width, height)
+        if Actions.BarScale > 0 && HudVoxels.Volume >= 0 {
+            // The plate, and the ravens perched at either end above it.
+            mask.Add(Actions.BarLeft, Actions.BarTop, HellfeatherActionArt.BarWidth, HellfeatherActionArt.BarHeight + 8)
+            mask.Add(Actions.BarLeft - 4, Actions.BarTop - 24, HellfeatherActionArt.BodyLeft + 8, 24)
+            mask.Add(Actions.BarLeft + HellfeatherActionArt.BodyRight - 4, Actions.BarTop - 24, HellfeatherActionArt.BarWidth - HellfeatherActionArt.BodyRight + 8, 24)
+        }
+        if Globes.FrameTop > 0 && HudVoxels.Volume >= 0 {
+            int top = Globes.FrameTop / scale
+            mask.Add(Globes.HealthLeft / scale, top, (Globes.HealthRight - Globes.HealthLeft) / scale + 1, height / scale - top)
+            mask.Add(Globes.ManaLeft / scale, top, (Globes.ManaRight - Globes.ManaLeft) / scale + 1, height / scale - top)
+        }
+        return mask
     }
 
     UpdateUi(QuaxelUi& ui, QuaxelWorld& world)
@@ -1395,6 +1448,9 @@ HellfeatherGame : QuaxelGameInstance
         // Drawn first, so that the inventory panel covers the titles.
         if hasWindow {
             bool panelsFree = !Inventory.Captures(mouseX, mouseY) && !StatsScreen.Captures(mouseX, mouseY) && !Passives.Captures(mouseX, mouseY) && !Runes.Captures(mouseX, mouseY) && !QuestLog.Captures(mouseX, mouseY) && !Shop.Captures(mouseX, mouseY) && !Stash.Captures(mouseX, mouseY) && !Actions.Captures(mouseX, mouseY)
+            HellfeatherHudMask mask = HudMask(ui, windowWidth, windowHeight)
+            People.Mask = mask
+            Ground.Mask = mask
             DrawPeople(ui, world, windowWidth, windowHeight, mouseX, mouseY, panelsFree && !Talk.Captures(mouseX, mouseY) && !WaypointWindow.Captures(mouseX, mouseY))
             Ground.DrawLabels(ui, world, CameraNode, world.GetPosition(PlayerNode), windowWidth, windowHeight, mouseX, mouseY, panelsFree)
             // An item's title wins over the person behind it.
@@ -1439,6 +1495,7 @@ HellfeatherGame : QuaxelGameInstance
             Actions.ComboRhythm = Combo.Rhythm
             Actions.ComboStacks = Combo.Stacks
             Actions.Trading = Shop.Open
+            Actions.RunesLocked = !RunesUnlocked()
             Actions.PanelOpen[HellfeatherHudPanel.Inventory] = Inventory.Open
             Actions.PanelOpen[HellfeatherHudPanel.Runes] = Runes.Open
             Actions.PanelOpen[HellfeatherHudPanel.Quests] = QuestLog.Open
@@ -1809,11 +1866,26 @@ T{
         T.IsTrue(special > 30 && special < 180)
     }
 
+    TheRuneBoardIsSealedUntilTheMarkTakes()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.R, true)
+        game.Simulate(world, input, 2)
+        T.IsFalse(game.Runes.Open)
+        // She still starts with Cleave socketed.
+        T.AreEqual(game.Runes.Board.Sockets[0].Item, HellfeatherItems.RuneCleave)
+        T.IsTrue(game.Actions.Slots.Known[HellfeatherAction.Cleave])
+    }
+
     TheRKeyOpensTheRunesBesideTheBag()
     {
         HellfeatherGame game()
         QuaxelWorld world()
         T.IsTrue(game.Prepare(world))
+        game.Quests.TitheMark = true
         QuaxelInputState input
         input.SetDown(QuaxelKey.R, true)
         game.Simulate(world, input, 2)
