@@ -513,6 +513,101 @@ def enemy_calls(name, clip_names):
     return calls
 
 
+DIRECTIVES = ('color ', 'clip ', 'frame ', 'socket ', 'call ', 'empty ')
+
+
+def pack_row(row, symbol_width=1):
+    """A version 1 row in version 2 form: a run of empty cells becomes `.N.`.
+    Short runs stay as dots, except that an empty cell right before a symbol
+    starting with a digit must be a run, or the reader would take `.5` for one."""
+    empty = '.' * symbol_width
+    cells = [row[i:i + symbol_width] for i in range(0, len(row), symbol_width)]
+    out = []
+    i = 0
+    while i < len(cells):
+        if cells[i] != empty:
+            out.append(cells[i])
+            i += 1
+            continue
+        j = i
+        while j < len(cells) and cells[j] == empty:
+            j += 1
+        n = j - i
+        before_digit = symbol_width == 1 and j < len(cells) and cells[j][0].isdigit()
+        out.append(f'.{n}.' if n * symbol_width > 3 or before_digit else empty * n)
+        i = j
+    return ''.join(out)
+
+
+def unpack_row(row, width, symbol_width=1):
+    """A version 2 row back to its cells, '.' * symbol_width for empty ones."""
+    empty = '.' * symbol_width
+    cells = []
+    i = 0
+    while i < len(row):
+        if row[i] == '.' and i + 1 < len(row) and row[i + 1].isdigit():
+            end = row.index('.', i + 1)
+            cells.extend([empty] * int(row[i + 1:end]))
+            i = end + 1
+        else:
+            cells.append(row[i:i + symbol_width])
+            i += symbol_width
+    if len(cells) != width:
+        raise ValueError(f'row has {len(cells)} cells, expected {width}: {row[:40]}')
+    return cells
+
+
+def pack(lines):
+    """Turns the lines of a version 1 file into version 2 (Quaxel-Engine
+    Docs/VoxelModels.md): rows packed with pack_row, and every stretch of empty
+    rows as one `empty N` line, which runs on across layers. `# y = N` comments
+    are written again before the first row of each layer that has voxels."""
+    if not lines or lines[0].strip() != 'qvox 1':
+        raise ValueError('expected a qvox 1 file')
+    depth = int(lines[1].split()[3])
+    symbol_width = 1
+    out = ['qvox 2', lines[1].strip()]
+    row = 0
+    pending = 0
+    labeled = -1
+
+    def flush():
+        nonlocal pending
+        if pending:
+            out.append(f'empty {pending}')
+            pending = 0
+
+    for line in lines[2:]:
+        text = line.strip()
+        if text.startswith('#'):
+            continue
+        if not text:
+            if not pending:
+                out.append('')
+            continue
+        if text.startswith(DIRECTIVES):
+            flush()
+            if text.startswith('color '):
+                symbol_width = len(text.split()[1])
+            if text.startswith('frame ') or text.startswith('clip '):
+                row = 0
+                labeled = -1
+            out.append(text)
+            continue
+        if set(text) == {'.'}:
+            pending += 1
+        else:
+            flush()
+            y = row // depth
+            if y != labeled:
+                out.append(f'# y = {y}')
+                labeled = y
+            out.append(pack_row(text, symbol_width))
+        row += 1
+    flush()
+    return out
+
+
 def write(path, palette, base, clips):
     calls = enemy_calls(path.stem, [name for name, _, _ in clips])
     w, h, d = base.shape
@@ -540,7 +635,7 @@ def write(path, palette, base, clips):
             lines.extend(f'call {c}' for c in calls.get(name, {}).get(k, []))
             lines.extend(sockets[0] if sockets else [])
             grid_lines(grid)
-    path.write_text('\n'.join(lines) + '\n', encoding='ascii')
+    path.write_text('\n'.join(pack(lines)) + '\n', encoding='ascii')
 
 
 def render(grid, palette, yaw):

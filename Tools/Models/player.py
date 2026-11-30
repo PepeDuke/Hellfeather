@@ -351,12 +351,77 @@ def clips():
           'l_knee': (8, 0, 0), 'r_knee': (6, 0, 0), 'offset': (0, -0.6, 0)}, 260),
         ({'chest': (4, 0, 0), 'r_elbow': (-20, 0, 0)}, 240),
     ]
+    # Thrust: coils back low, then drives her weapon straight forward in a
+    # lunging pierce and recovers.
+    lunge = {'l_hip': (-30, 0, 0), 'r_hip': (22, 0, 0), 'l_knee': (24, 0, 0), 'r_knee': (10, 0, 0), 'offset': (0, -1.6, 0)}
+    thrust = [
+        ({'chest': (6, -12, 0), 'r_shoulder': (-35, -35, -18), 'r_elbow': (-85, 0, 0), 'l_shoulder': (-25, 10, 14), 'l_elbow': (-40, 0, 0)}, 60),
+        (dict(lunge, chest=(24, 10, 0), head=(-8, 4, 0), r_shoulder=(-92, 6, 0), r_elbow=(-4, 0, 0), l_shoulder=(28, 0, 18), l_elbow=(-20, 0, 0)), 95),
+        (dict(lunge, chest=(28, 12, 0), head=(-10, 4, 0), r_shoulder=(-96, 8, 0), r_elbow=(0, 0, 0), l_shoulder=(34, 0, 22), l_elbow=(-15, 0, 0)), 140),
+        ({'chest': (12, 4, 0), 'r_shoulder': (-45, 4, 0), 'r_elbow': (-30, 0, 0), 'l_shoulder': (8, 0, 10)}, 85),
+        ({'chest': (4, 0, 0), 'r_shoulder': (-10, 0, 0)}, 70),
+    ]
+    # Shield Wall: plants her feet wide and thrusts her left shield arm forward
+    # into a braced bulwark, projecting the barrier ahead.
+    shield = [
+        ({'chest': (8, 8, 0), 'l_shoulder': (-35, -20, 25), 'l_elbow': (-70, 0, 0), 'r_shoulder': (12, 0, -10)}, 75),
+        (dict(stance, chest=(10, -16, 0), head=(-4, -8, 0), l_shoulder=(-88, -32, -8), l_elbow=(-36, 0, 0), r_shoulder=(26, -10, -18), r_elbow=(-40, 0, 0)), 110),
+        (dict(stance, chest=(12, -18, 0), head=(-4, -8, 0), l_shoulder=(-92, -36, -10), l_elbow=(-30, 0, 0), r_shoulder=(28, -10, -20), r_elbow=(-40, 0, 0)), 200),
+        ({'chest': (6, -8, 0), 'l_shoulder': (-45, -14, 0), 'l_elbow': (-25, 0, 0), 'r_shoulder': (10, 0, -8)}, 100),
+        ({'chest': (2, 0, 0), 'l_shoulder': (-10, 0, 0)}, 80),
+    ]
+    # Cast: snappy forward spell thrust for Crow Strike and Fireball — draws her
+    # left hand back, whips it straight at the target, and recoils cleanly.
+    cast = [
+        ({'chest': (4, 12, 0), 'head': (0, 6, 0), 'l_shoulder': (-35, 35, 22), 'l_elbow': (-80, 0, 0), 'r_shoulder': (10, 0, -10)}, 55),
+        (dict(step, chest=(16, -14, 0), head=(-4, -6, 0), l_shoulder=(-94, -8, 0), l_elbow=(-4, 0, 0), r_shoulder=(24, 0, -16), r_elbow=(-25, 0, 0)), 85),
+        (dict(step, chest=(18, -16, 0), head=(-4, -6, 0), l_shoulder=(-98, -10, 0), l_elbow=(0, 0, 0), r_shoulder=(28, 0, -18), r_elbow=(-20, 0, 0)), 110),
+        ({'chest': (8, -6, 0), 'l_shoulder': (-48, -4, 0), 'l_elbow': (-28, 0, 0), 'r_shoulder': (10, 0, -8)}, 75),
+        ({'chest': (2, 0, 0), 'l_shoulder': (-12, 0, 0)}, 60),
+    ]
+    # Side-aimed walking casts: legs keep striding straight ahead (+Z) while the
+    # upper body twists left (+X, +yaw) or right (-X, -yaw), capped at +-34 deg
+    # on the chest so the coat stays whole around the belt and never looks odd.
+    cast_left = [
+        ({'chest': (4, 24, 0), 'head': (0, 14, 0), 'l_shoulder': (-40, 20, 18), 'l_elbow': (-75, 0, 0), 'r_shoulder': (14, 0, -10)}, 55),
+        ({'chest': (14, 34, 0), 'head': (-4, 18, 0), 'l_shoulder': (-94, 22, 0), 'l_elbow': (-4, 0, 0), 'r_shoulder': (22, 0, -18), 'r_elbow': (-25, 0, 0)}, 85),
+        ({'chest': (16, 34, 0), 'head': (-4, 18, 0), 'l_shoulder': (-96, 24, 0), 'l_elbow': (0, 0, 0), 'r_shoulder': (24, 0, -18), 'r_elbow': (-20, 0, 0)}, 110),
+        ({'chest': (8, 18, 0), 'head': (0, 10, 0), 'l_shoulder': (-48, 12, 0), 'l_elbow': (-28, 0, 0), 'r_shoulder': (10, 0, -8)}, 75),
+        ({'chest': (2, 6, 0), 'head': (0, 3, 0), 'l_shoulder': (-12, 4, 0)}, 60),
+    ]
+    cast_right = [
+        ({'chest': (4, -18, 0), 'head': (0, -12, 0), 'l_shoulder': (-40, 18, 16), 'l_elbow': (-75, 0, 0), 'r_shoulder': (16, 0, -14)}, 55),
+        ({'chest': (14, -34, 0), 'head': (-4, -18, 0), 'l_shoulder': (-94, -24, 0), 'l_elbow': (-4, 0, 0), 'r_shoulder': (28, -10, -22), 'r_elbow': (-35, 0, 0)}, 85),
+        ({'chest': (16, -34, 0), 'head': (-4, -18, 0), 'l_shoulder': (-96, -26, 0), 'l_elbow': (0, 0, 0), 'r_shoulder': (30, -12, -22), 'r_elbow': (-30, 0, 0)}, 110),
+        ({'chest': (8, -18, 0), 'head': (0, -10, 0), 'l_shoulder': (-48, -12, 0), 'l_elbow': (-28, 0, 0), 'r_shoulder': (14, -4, -10)}, 75),
+        ({'chest': (2, -6, 0), 'head': (0, -3, 0), 'l_shoulder': (-12, -4, 0)}, 60),
+    ]
+    # Summon: lowers her hands, then raises both arms high toward the sky in a
+    # necromantic / arcane invocation (Summon Skeleton, Summon Crows, Afterburn).
+    summon = [
+        ({'chest': (18, 0, 0), 'head': (12, 0, 0), 'r_shoulder': (-40, 0, 18), 'l_shoulder': (-40, 0, -18), 'r_elbow': (-45, 0, 0), 'l_elbow': (-45, 0, 0), 'offset': (0, -0.8, 0)}, 95),
+        (dict(stance, chest=(-10, 0, 0), head=(-16, 0, 0), r_shoulder=(-145, 0, -24), l_shoulder=(-145, 0, 24), r_elbow=(-18, 0, 0), l_elbow=(-18, 0, 0)), 110),
+        (dict(stance, chest=(-14, 0, 0), head=(-20, 0, 0), r_shoulder=(-158, 0, -30), l_shoulder=(-158, 0, 30), r_elbow=(-12, 0, 0), l_elbow=(-12, 0, 0)), 220),
+        ({'chest': (-4, 0, 0), 'head': (-6, 0, 0), 'r_shoulder': (-80, 0, -14), 'l_shoulder': (-80, 0, 14), 'r_elbow': (-25, 0, 0), 'l_elbow': (-25, 0, 0)}, 110),
+        ({'chest': (2, 0, 0), 'r_shoulder': (-18, 0, -4), 'l_shoulder': (-18, 0, 4)}, 85),
+    ]
+    # Wave: pulls both arms tight across her chest, then flings them wide to the
+    # sides to push an expanding ring out around her (Flame Wave, Crows Feed).
+    wave = [
+        (dict(crouch, chest=(20, 0, 0), head=(10, 0, 0), r_shoulder=(-55, 0, 38), l_shoulder=(-55, 0, -38), r_elbow=(-75, 0, 0), l_elbow=(-75, 0, 0)), 90),
+        (dict(stance, chest=(12, 0, 0), head=(-4, 0, 0), r_shoulder=(-85, 0, -68), l_shoulder=(-85, 0, 68), r_elbow=(-10, 0, 0), l_elbow=(-10, 0, 0)), 95),
+        (dict(stance, chest=(10, 0, 0), head=(-6, 0, 0), r_shoulder=(-88, 0, -82), l_shoulder=(-88, 0, 82), r_elbow=(0, 0, 0), l_elbow=(0, 0, 0)), 170),
+        ({'chest': (6, 0, 0), 'r_shoulder': (-45, 0, -36), 'l_shoulder': (-45, 0, 36), 'r_elbow': (-20, 0, 0), 'l_elbow': (-20, 0, 0)}, 100),
+        ({'chest': (2, 0, 0), 'r_shoulder': (-12, 0, -10), 'l_shoulder': (-12, 0, 10)}, 80),
+    ]
     out = [('idle', True, idle), ('walk', True, walk), ('pain', False, pain)]
     # Each action has a standing clip and a twin with walking legs; the game
     # picks one with HellfeatherWarrior.ActionClip.
-    for name, frames in (('attack', attack), ('cleave', cleave), ('shout', shout)):
+    for name, frames in (('attack', attack), ('cleave', cleave), ('shout', shout), ('thrust', thrust), ('shield', shield), ('cast', cast), ('summon', summon), ('wave', wave)):
         out.append((name, False, frames))
         out.append((name + '_walk', False, walking(frames)))
+    out.append(('cast_walk_l', False, walking(cast_left)))
+    out.append(('cast_walk_r', False, walking(cast_right)))
     return [(name, looping, [(with_hunch(p), ms) for p, ms in frames]) for name, looping, frames in out]
 
 

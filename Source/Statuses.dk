@@ -615,7 +615,8 @@ HellfeatherGame : QuaxelGameInstance
     -vec3 EnemyMiddle(QuaxelWorld& world, int i) { return EnemyFeet(world, i) + vec3(0.0, EnemyHeight(i) * 0.45, 0.0) }
 
     // Speed and pace of an enemy, after what slows it.
-    -float Unslowed(int i) { return (float)(100 - Enemies[i].Afflictions.Slow()) / 100.0 }
+    // Speed and cooldown share after chill and Crows Feed slows.
+    -float Unslowed(int i) { return (float)(100 - Math.Min(80, Enemies[i].Afflictions.Slow() + (Enemies[i].FeedSeconds > 0.0 ? 35 | 0))) / 100.0 }
 
     -float Pace(int i) { return Frenzy(i) * Unslowed(i) }
 
@@ -987,6 +988,17 @@ T{
     }
 }
 
+// Active player buff timers passed to the status column beside the health globe.
+HellfeatherPlayerBuffs
+{
+    float WarCryShare
+    float WarCrySeconds
+    float AfterburnShare
+    float AfterburnSeconds
+    float BurningGroundShare
+    float BurningGroundSeconds
+}
+
 // Her own statuses and buffs as small tiles beside the health globe: each a
 // square with a faint border, its icon on top and its tier's pips under it (a
 // buff shows a bar of the time it has left instead). They stack up from the
@@ -1000,16 +1012,77 @@ HellfeatherStatusColumn
     #int MaxRows = 3
     #int PipSize = 2
     #uint BuffColor = 0xFFE8B040
+    #uint AfterburnColor = 0xFF38B6FF
+    #uint BurningGroundColor = 0xFFFF8818
     #uint Border = 0x80C8B48C
     #uint Backing = 0x70100C0A
-    // The entry that stands for the war cry; statuses are their own value.
+    // Atlas X positions for the procedural Sorcery buff icons, past HellfeatherStatusIcon.
+    #int AfterburnIconX = 260
+    #int BurningGroundIconX = 272
+    // Negative entries stand for buffs; non-negative entries are HellfeatherStatus values.
     #int WarCryEntry = -1
+    #int AfterburnEntry = -2
+    #int BurningGroundEntry = -3
 
-    // What shows, in order: the war cry, then each status at its first tier or above.
-    int [] Entries(HellfeatherAfflictions afflictions, float warCryShare)
+    // Paints the 9x9 Afterburn (blue flame) and Burning Ground (fire ring) icons into the status atlas row.
+    PaintBuffIcons(QuaxelUi& ui)
+    {
+        PaintRow(ui, AfterburnIconX, 0, "....d....", true)
+        PaintRow(ui, AfterburnIconX, 1, "...dcd...", true)
+        PaintRow(ui, AfterburnIconX, 2, "..dcacd..", true)
+        PaintRow(ui, AfterburnIconX, 3, ".dcbabcd.", true)
+        PaintRow(ui, AfterburnIconX, 4, ".dcbaacd.", true)
+        PaintRow(ui, AfterburnIconX, 5, ".ddbabdd.", true)
+        PaintRow(ui, AfterburnIconX, 6, "..dcaad..", true)
+        PaintRow(ui, AfterburnIconX, 7, "..edcde..", true)
+        PaintRow(ui, AfterburnIconX, 8, "...eee...", true)
+
+        PaintRow(ui, BurningGroundIconX, 0, "..ddddd..", false)
+        PaintRow(ui, BurningGroundIconX, 1, ".dcccccd.", false)
+        PaintRow(ui, BurningGroundIconX, 2, "dcb...bcd", false)
+        PaintRow(ui, BurningGroundIconX, 3, "dca.a.acd", false)
+        PaintRow(ui, BurningGroundIconX, 4, "dcb...bcd", false)
+        PaintRow(ui, BurningGroundIconX, 5, "dcccccbcd", false)
+        PaintRow(ui, BurningGroundIconX, 6, ".edcccde.", false)
+        PaintRow(ui, BurningGroundIconX, 7, "..eedee..", false)
+        PaintRow(ui, BurningGroundIconX, 8, ".........", false)
+    }
+
+    -PaintRow(QuaxelUi& ui, int baseX, int row, string text, bool blue)
+    {
+        for column : 0; column < HellfeatherStatusArt.Size; column++ {
+            int code = (int)CodeUnitAt(text, (long)column)
+            if code == 46 { continue }
+            int rgb = blue ? BlueFlameColor(code) | FireRingColor(code)
+            HellfeatherInventoryArt.Put(ui, baseX + 1 + column, HellfeatherStatusArt.IconY + 1 + row, rgb)
+        }
+    }
+
+    -int BlueFlameColor(int code)
+    {
+        if code == 97 { return 0xe8fbff }
+        if code == 98 { return 0x70e8ff }
+        if code == 99 { return 0x38b6ff }
+        if code == 100 { return 0x1e6ee0 }
+        return 0x1040a8
+    }
+
+    -int FireRingColor(int code)
+    {
+        if code == 97 { return 0xfff2a0 }
+        if code == 98 { return 0xffb030 }
+        if code == 99 { return 0xff6e12 }
+        if code == 100 { return 0xc83810 }
+        return 0x7a1606
+    }
+
+    // What shows, in order: active buffs, then each status at its first tier or above.
+    int [] Entries(HellfeatherAfflictions afflictions, HellfeatherPlayerBuffs buffs)
     {
         int [] entries
-        if warCryShare > 0.0 { entries += WarCryEntry }
+        if buffs.WarCryShare > 0.0 { entries += WarCryEntry }
+        if buffs.AfterburnShare > 0.0 { entries += AfterburnEntry }
+        if buffs.BurningGroundShare > 0.0 { entries += BurningGroundEntry }
         for status : HellfeatherStatus {
             if afflictions.Tier(status) > 0 { entries += status }
         }
@@ -1037,11 +1110,24 @@ HellfeatherStatusColumn
         return -1
     }
 
-    // Mouse values are on the UI grid. WarCryShare is the war cry's time
-    // left, 0 to 1, and WarCrySeconds the same in seconds.
-    Draw(QuaxelUi& ui, int left, int bottom, HellfeatherAfflictions afflictions, float warCryShare, float warCrySeconds, int mouseX, int mouseY)
+    -uint BuffColorOf(int entry)
     {
-        entries : Entries(afflictions, warCryShare)
+        if entry == AfterburnEntry { return AfterburnColor }
+        if entry == BurningGroundEntry { return BurningGroundColor }
+        return BuffColor
+    }
+
+    -float BuffShareOf(int entry, HellfeatherPlayerBuffs buffs)
+    {
+        if entry == AfterburnEntry { return buffs.AfterburnShare }
+        if entry == BurningGroundEntry { return buffs.BurningGroundShare }
+        return buffs.WarCryShare
+    }
+
+    // Mouse values are on the UI grid.
+    Draw(QuaxelUi& ui, int left, int bottom, HellfeatherAfflictions afflictions, HellfeatherPlayerBuffs buffs, int mouseX, int mouseY)
+    {
+        entries : Entries(afflictions, buffs)
         int pipsWidth = 4 * PipSize + 3
         for n : 0; n < entries.Len; n++ {
             int x = 0
@@ -1052,12 +1138,19 @@ HellfeatherStatusColumn
             // A burst, such as frozen, rims its tile in white.
             Frame(ui, x, y, tier >= 4 ? 0xD0FFFFFF | Border)
             int inner = x + (Tile - HellfeatherEnemyPlate.IconBox()) / 2
-            HellfeatherStatusArt.DrawIcon(ui, inner, y + 2, entry < 0 ? HellfeatherStatusIcon.WarCry | HellfeatherStatusArt.IconOf((HellfeatherStatus)entry))
+            if entry == AfterburnEntry {
+                ui.OverlayOutlinedSprite(inner, y + 2, AfterburnIconX, HellfeatherStatusArt.IconY, HellfeatherStatusArt.Size + 2, HellfeatherStatusArt.Size + 2, HellfeatherInventoryArt.IconOutline)
+            } else if entry == BurningGroundEntry {
+                ui.OverlayOutlinedSprite(inner, y + 2, BurningGroundIconX, HellfeatherStatusArt.IconY, HellfeatherStatusArt.Size + 2, HellfeatherStatusArt.Size + 2, HellfeatherInventoryArt.IconOutline)
+            } else {
+                HellfeatherStatusArt.DrawIcon(ui, inner, y + 2, entry < 0 ? HellfeatherStatusIcon.WarCry | HellfeatherStatusArt.IconOf((HellfeatherStatus)entry))
+            }
             int under = y + 2 + HellfeatherEnemyPlate.IconBox() + 1
             int startX = x + (Tile - pipsWidth) / 2
             if entry < 0 {
+                float share = BuffShareOf(entry, buffs)
                 ui.OverlayRect(startX, under, pipsWidth, PipSize, 0xC02A2420)
-                ui.OverlayRect(startX, under, Math.Max(1, (int)((float)pipsWidth * Math.Clamp(warCryShare, 0.0, 1.0) + 0.5)), PipSize, BuffColor)
+                ui.OverlayRect(startX, under, Math.Max(1, (int)((float)pipsWidth * Math.Clamp(share, 0.0, 1.0) + 0.5)), PipSize, BuffColorOf(entry))
                 continue
             }
             uint lit = HellfeatherStatuses.Color((HellfeatherStatus)entry)
@@ -1066,7 +1159,7 @@ HellfeatherStatusColumn
             }
         }
         int hovered = TileUnder(left, bottom, (int)entries.Len, mouseX, mouseY)
-        if hovered >= 0 { Tooltip(ui, mouseX, mouseY, entries[hovered], afflictions, warCrySeconds) }
+        if hovered >= 0 { Tooltip(ui, mouseX, mouseY, entries[hovered], afflictions, buffs) }
     }
 
     -Frame(QuaxelUi& ui, int x, int y, uint border)
@@ -1079,13 +1172,25 @@ HellfeatherStatusColumn
     }
 
     // The tooltip's lines: the name and tier first, then what it does to her.
-    string [] TooltipLines(int entry, HellfeatherAfflictions afflictions, float warCrySeconds)
+    string [] TooltipLines(int entry, HellfeatherAfflictions afflictions, HellfeatherPlayerBuffs buffs)
     {
         string [] lines
-        if entry < 0 {
+        if entry == WarCryEntry {
             lines += "War Cry"
             lines += "Double damage"
-            lines += QuaxelUi.FormatInt((int)Math.Ceil(warCrySeconds)) + "s left"
+            lines += QuaxelUi.FormatInt((int)Math.Ceil(buffs.WarCrySeconds)) + "s left"
+            return lines
+        }
+        if entry == AfterburnEntry {
+            lines += "Afterburn"
+            lines += "+30% fire, forces Burn"
+            lines += "-4 HP/s  " + QuaxelUi.FormatInt((int)Math.Ceil(buffs.AfterburnSeconds)) + "s left"
+            return lines
+        }
+        if entry == BurningGroundEntry {
+            lines += "Burning Ground"
+            lines += "+25% fire spell damage"
+            lines += QuaxelUi.FormatInt((int)Math.Ceil(buffs.BurningGroundSeconds)) + "s left"
             return lines
         }
         HellfeatherStatus status = (HellfeatherStatus)entry
@@ -1104,9 +1209,9 @@ HellfeatherStatusColumn
         return lines
     }
 
-    -Tooltip(QuaxelUi& ui, int mouseX, int mouseY, int entry, HellfeatherAfflictions afflictions, float warCrySeconds)
+    -Tooltip(QuaxelUi& ui, int mouseX, int mouseY, int entry, HellfeatherAfflictions afflictions, HellfeatherPlayerBuffs buffs)
     {
-        lines : TooltipLines(entry, afflictions, warCrySeconds)
+        lines : TooltipLines(entry, afflictions, buffs)
         int characters = 0
         for line : lines { characters = Math.Max(characters, (int)Length(line)) }
         int boxWidth = characters * 6 + 12
@@ -1115,7 +1220,7 @@ HellfeatherStatusColumn
         int y = Math.Max(2, mouseY - boxHeight - 4)
         ui.OverlayRect(x - 1, y - 1, boxWidth + 2, boxHeight + 2, 0xFF625749)
         ui.OverlayRect(x, y, boxWidth, boxHeight, 0xF0120F0D)
-        uint title = entry < 0 ? BuffColor | HellfeatherStatuses.Color((HellfeatherStatus)entry)
+        uint title = entry < 0 ? BuffColorOf(entry) | HellfeatherStatuses.Color((HellfeatherStatus)entry)
         for i : 0; i < lines.Len; i++ {
             uint color = i == 0 ? title | 0xFFC8CCD4
             if i == lines.Len - 1 && i > 0 { color = 0xFF8C8880 }
@@ -1127,11 +1232,20 @@ HellfeatherStatusColumn
 HellfeatherGame : QuaxelGameInstance
 {
     // Her statuses and buffs beside the health globe. Mouse is in window pixels.
-    DrawStatusColumn(QuaxelUi& ui, int width, int height, int mouseX, int mouseY)
+    DrawStatusColumn(QuaxelUi& ui, QuaxelWorld& world, int width, int height, int mouseX, int mouseY)
     {
-        float warCry = WarCrySeconds > 0.0 ? WarCrySeconds / Math.Max(0.01, WarCrySecondsTotal()) | 0.0
+        HellfeatherPlayerBuffs buffs
+        if WarCrySeconds > 0.0 {
+            buffs.WarCrySeconds = WarCrySeconds
+            buffs.WarCryShare = WarCrySeconds / Math.Max(0.01, WarCrySecondsTotal())
+        }
+        if AfterburnSeconds > 0.0 {
+            buffs.AfterburnSeconds = AfterburnSeconds
+            buffs.AfterburnShare = AfterburnSeconds / Math.Max(0.01, AfterburnMaxSeconds)
+        }
+        BurningGroundBuff(world.GetPosition(PlayerNode), buffs.BurningGroundSeconds, buffs.BurningGroundShare)
         int scale = ui.ScaleFor(width, height)
-        HellfeatherStatusColumn.Draw(ui, Globes.HealthRight / scale + 3, Globes.HealthBottom / scale, PlayerAfflictions, warCry, WarCrySeconds, mouseX / scale, mouseY / scale)
+        HellfeatherStatusColumn.Draw(ui, Globes.HealthRight / scale + 3, Globes.HealthBottom / scale, PlayerAfflictions, buffs, mouseX / scale, mouseY / scale)
     }
 }
 T{
@@ -1140,14 +1254,24 @@ T{
     HerStatusesShowAsTilesBesideTheHealthGlobe()
     {
         HellfeatherAfflictions afflictions
-        entries : HellfeatherStatusColumn.Entries(afflictions, 0.0)
+        HellfeatherPlayerBuffs none
+        entries : HellfeatherStatusColumn.Entries(afflictions, none)
         T.AreEqual(entries.Len, (long)0)
         afflictions.Meter[HellfeatherStatus.Chill] = 0.6
         afflictions.Meter[HellfeatherStatus.Burn] = 0.3
         afflictions.Meter[HellfeatherStatus.Shock] = 0.8
-        all : HellfeatherStatusColumn.Entries(afflictions, 0.5)
-        T.AreEqual(all.Len, (long)4)
+        HellfeatherPlayerBuffs buffs
+        buffs.WarCryShare = 0.5
+        buffs.WarCrySeconds = 3.2
+        buffs.AfterburnShare = 0.7
+        buffs.AfterburnSeconds = 5.1
+        buffs.BurningGroundShare = 0.8
+        buffs.BurningGroundSeconds = 4.0
+        all : HellfeatherStatusColumn.Entries(afflictions, buffs)
+        T.AreEqual(all.Len, (long)6)
         T.AreEqual(all[0], HellfeatherStatusColumn.WarCryEntry)
+        T.AreEqual(all[1], HellfeatherStatusColumn.AfterburnEntry)
+        T.AreEqual(all[2], HellfeatherStatusColumn.BurningGroundEntry)
         // Three to a column; the fourth starts the next one at the bottom.
         int x0 = 0
         int y0 = 0
@@ -1160,11 +1284,17 @@ T{
         T.AreEqual(y0 + HellfeatherStatusColumn.TileHeight, 200)
         T.AreEqual(HellfeatherStatusColumn.TileUnder(100, 200, 4, x3 + 2, y3 + 2), 3)
         T.AreEqual(HellfeatherStatusColumn.TileUnder(100, 200, 4, 10, 10), -1)
-        lines : HellfeatherStatusColumn.TooltipLines(HellfeatherStatus.Chill, afflictions, 0.0)
+        lines : HellfeatherStatusColumn.TooltipLines(HellfeatherStatus.Chill, afflictions, none)
         T.AreEqual(lines[0], "Chill: Numbed")
         T.AreEqual(lines[1], "20% slower")
-        cry : HellfeatherStatusColumn.TooltipLines(HellfeatherStatusColumn.WarCryEntry, afflictions, 3.2)
+        cry : HellfeatherStatusColumn.TooltipLines(HellfeatherStatusColumn.WarCryEntry, afflictions, buffs)
         T.AreEqual(cry[2], "4s left")
+        after : HellfeatherStatusColumn.TooltipLines(HellfeatherStatusColumn.AfterburnEntry, afflictions, buffs)
+        T.AreEqual(after[0], "Afterburn")
+        T.AreEqual(after[1], "+30% fire, forces Burn")
+        ground : HellfeatherStatusColumn.TooltipLines(HellfeatherStatusColumn.BurningGroundEntry, afflictions, buffs)
+        T.AreEqual(ground[0], "Burning Ground")
+        T.AreEqual(ground[1], "+25% fire spell damage")
         HellfeatherGame game()
         QuaxelWorld world()
         T.IsTrue(game.Prepare(world))
@@ -1175,6 +1305,6 @@ T{
         QuaxelUi ui()
         ui.FitPixels(HellfeatherHud.GridWidth, HellfeatherHud.GridHeight)
         game.PlayerAfflictions.Meter[HellfeatherStatus.Burn] = 1.0
-        game.DrawStatusColumn(ui, 960, 540, game.Globes.HealthRight + 8, game.Globes.HealthBottom - 10)
+        game.DrawStatusColumn(ui, world, 960, 540, game.Globes.HealthRight + 8, game.Globes.HealthBottom - 10)
     }
 }

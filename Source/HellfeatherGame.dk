@@ -256,6 +256,7 @@ HellfeatherGame : QuaxelGameInstance
         Fires.Crackle = world.LoadSound(HellfeatherSounds.FireLoop)
         WaypointHum = world.LoadSound(HellfeatherSounds.WaypointLoop)
         StartMusic(world)
+        ResetSkillAssets()
         bool ready = SpawnTerrain(world) && SpawnPlayer(world) && SpawnEnemies(world) && SpawnCamera(world) && SpawnGlobes(world) && Ground.Build(world) && GoToStart(world)
         if ready { ApplySavedWaypoints() }
         // A game started straight into play, as after picking a character, has begun.
@@ -531,6 +532,7 @@ HellfeatherGame : QuaxelGameInstance
         }
         int activeCamera = world.ActiveCamera
         if activeCamera == 0 { return }
+        if StepConsole(world, input, deltaSeconds) { return }
         bool probeKey = input.Down[HellfeatherKeys.F8]
         if world.Ddgi && probeKey && !ProbeKeyHeld { world.DebugProbePositions = !world.DebugProbePositions }
         ProbeKeyHeld = probeKey
@@ -577,9 +579,9 @@ HellfeatherGame : QuaxelGameInstance
         Actions.Slots.Tick(deltaSeconds)
         Inventory.Tick(deltaSeconds)
         WarCrySeconds = Math.Max(0.0, WarCrySeconds - deltaSeconds)
-        QuaxelCpuProfile.Mark(QuaxelCpuProfile.TerrainStreaming)
+        HellfeatherCpuSections.Mark(HellfeatherCpuSections.TerrainStreaming)
         if !Terrain.Stream(world, world.GetPosition(PlayerNode), TerrainColumnsPerStep()) { Print("Terrain streaming failed") }
-        QuaxelCpuProfile.Mark(QuaxelCpuProfile.MusicSpawnsAndGameplayEffects)
+        HellfeatherCpuSections.Mark(HellfeatherCpuSections.MusicSpawnsAndGameplayEffects)
         StepMusic(world, deltaSeconds)
         Fires.Step(world, Terrain.Valley.Props.Brazier, Terrain.Town.Volumes.Campfire, world.GetPosition(PlayerNode), deltaSeconds)
         if !UpdateSpawns(world, world.GetPosition(PlayerNode)) { Print("Enemy spawning failed") }
@@ -587,6 +589,8 @@ HellfeatherGame : QuaxelGameInstance
         HudVoxels.Step(world, deltaSeconds)
         StepAct(world, deltaSeconds)
         StepAfflictions(world, deltaSeconds)
+        HellfeatherCpuSections.Mark(HellfeatherCpuSections.Skills)
+        StepSkills(world, deltaSeconds)
         StepMark(world, deltaSeconds)
         StepLevelUp(world, deltaSeconds)
         StepGoldPickup(world)
@@ -596,7 +600,7 @@ HellfeatherGame : QuaxelGameInstance
             UpdateEnemies(world, deltaSeconds)
             return
         }
-        QuaxelCpuProfile.Mark(QuaxelCpuProfile.PlayerMovementAndActions)
+        HellfeatherCpuSections.Mark(HellfeatherCpuSections.PlayerMovementAndActions)
         RegenerateMana(deltaSeconds)
         vec3 direction = talking ? vec3(0.0, 0.0, 0.0) | HellfeatherMovement.Direction(world.GetCamera(activeCamera), input)
         // Frozen or dazed, she neither moves nor acts.
@@ -609,7 +613,8 @@ HellfeatherGame : QuaxelGameInstance
             if world.Has(controller.Node, QuaxelComponents.Transform) {
                 QuaxelTransform transform = world.GetTransform(controller.Node)
                 vec3 before = transform.Position
-                if DashSeconds > 0.0 {
+                if StepThrustMovement(world, transform, deltaSeconds) { }
+                else if DashSeconds > 0.0 {
                     transform.Position = Walk(transform.Position, DashDirection, DashSpeed(), PlayerRadius(), Math.Min(deltaSeconds, DashSeconds))
                     DashSeconds -= deltaSeconds
                 }
@@ -647,16 +652,18 @@ HellfeatherGame : QuaxelGameInstance
                 world.SetAnimationSpeed(visual, walkingClip ? Math.Clamp(controller.Speed / PlayerSpeed(), 0.3, 3.0) | 1.0)
                 vec3 facing = Math.Normalize(vec3(transform.Position.X - before.X, 0.0, transform.Position.Z - before.Z))
                 if (facing.X != 0.0 || facing.Z != 0.0) && world.Has(controller.VisualNode, QuaxelComponents.Transform) {
+                    bool castingAimed = HellfeatherWarrior.IsCastClip(clip) && animator.Playing && (CastAimDirection.X != 0.0 || CastAimDirection.Z != 0.0)
+                    vec3 applied = castingAimed ? CappedMoveCastFacing(facing, CastAimDirection) | facing
                     QuaxelTransform pose = world.GetTransform(controller.VisualNode)
-                    pose.FacingX = facing.X
-                    pose.FacingZ = facing.Z
+                    pose.FacingX = applied.X
+                    pose.FacingZ = applied.Z
                     world.SetTransform(controller.VisualNode, pose)
                 }
                 if swinging || startingSwing { AimAtNearestEnemy(world, visual, transform.Position) }
             }
         }
         RequestedAction = HellfeatherAction.None
-        QuaxelCpuProfile.Mark(QuaxelCpuProfile.EnemiesCutscenesAndTerrainView)
+        HellfeatherCpuSections.Mark(HellfeatherCpuSections.EnemiesCutscenesAndTerrainView)
         UpdateEnemies(world, deltaSeconds)
         CheckCutsceneVolumes(world)
         PlayCutsceneOnStart(world)
@@ -737,25 +744,28 @@ HellfeatherGame : QuaxelGameInstance
         }
     }
 
-    // Her mana, and how many potions each drinking action could use.
+    // Her mana, shield state, and how many items each consuming action could use.
     HellfeatherActionMeans Means()
     {
         HellfeatherActionMeans means
         means.Mana = PlayerMana
+        means.HasShield = HasShieldEquipped()
         for action : HellfeatherAction {
             HellfeatherActionKind kind = HellfeatherAction.Get(action)
-            if kind.Item != HellfeatherItems.None { means.Stock[action] = Inventory.Items.UsableCount(kind.Item) }
+            if kind.Item == HellfeatherItems.BlackFeather { means.Stock[action] = Inventory.Items.AmountOf(HellfeatherItems.BlackFeather) }
+            else if kind.Item != HellfeatherItems.None { means.Stock[action] = Inventory.Items.UsableCount(kind.Item) }
         }
         return means
     }
 
-    // Pays for an action if it is ready: its mana, its cooldown and any potion it drinks.
+    // Pays for an action if it is ready: its mana, its cooldown and any item it uses.
     bool Perform(HellfeatherAction action)
     {
         if !Actions.Slots.Ready(action, Means()) { return false }
         HellfeatherActionKind kind = HellfeatherAction.Get(action)
         PlayerMana -= kind.Mana
-        if kind.Item != HellfeatherItems.None { Inventory.Items.Consume(kind.Item) }
+        if kind.Item == HellfeatherItems.BlackFeather { Inventory.Items.TakeStack(HellfeatherItems.BlackFeather, kind.ItemCount) }
+        else if kind.Item != HellfeatherItems.None { Inventory.Items.Consume(kind.Item) }
         Actions.Slots.Spend(action)
         return true
     }
@@ -766,6 +776,7 @@ HellfeatherGame : QuaxelGameInstance
         action : RequestedAction
         if action == HellfeatherAction.None || HellfeatherAction.IsSwing(action) { return }
         RequestedAction = HellfeatherAction.None
+        if TryUseSkill(world, action, direction) { return }
         // Frostbitten, she cannot dash.
         if action == HellfeatherAction.Dash && PlayerAfflictions.Hobbled() {
             Banner.Show("Too frostbitten to dash", 1.0)
@@ -850,6 +861,7 @@ HellfeatherGame : QuaxelGameInstance
         bool cleave = action == HellfeatherAction.Cleave
         float reach = cleave ? CleaveReach() | AxeReach()
         HellfeatherDamageRange range = cleave ? CleaveDamage() | AxeDamage()
+        if cleave { range = range.Times(Combo.Trigger(HellfeatherAction.Cleave)) }
         if WarCrySeconds > 0.0 { range = range.Times(200) }
         if cleave { CleaveArc(world, origin) }
         bool shards = Inventory.Items.Equipped[HellfeatherSlot.Neck] == HellfeatherItems.MardrasRingShards
@@ -1084,6 +1096,10 @@ HellfeatherGame : QuaxelGameInstance
         FallenSeconds = 0.0
         WarCrySeconds = 0.0
         DashSeconds = 0.0
+        ThrustSeconds = 0.0
+        Combo.Clear()
+        ClearFireballCast(world)
+        StopAfterburn(world)
         for controller : Controllers { world.PlayClip(controller.VisualNode, "idle") }
     }
 
@@ -1134,7 +1150,13 @@ HellfeatherGame : QuaxelGameInstance
         Enemies[index].Phase = 0
         Enemies[index].PhaseTime = 0.0
         Enemies[index].Stagger = 0.0
+        Enemies[index].CorpseRaised = false
+        Enemies[index].FeedSeconds = 0.0
+        Enemies[index].FeedDegen = 0
+        Enemies[index].FeedCarry = 0.0
+        Enemies[index].BurnGroundCarry = 0.0
         if !Enemies[index].Awake { return }
+        world.SetHidden(Enemies[index].Node, false)
         QuaxelTransform transform = world.GetTransform(Enemies[index].Node)
         transform.Position = Enemies[index].Home
         world.SetTransform(Enemies[index].Node, transform)
@@ -1393,9 +1415,14 @@ HellfeatherGame : QuaxelGameInstance
             MouseHeld = mouseDown
             RightMouseHeld = rightDown
         }
-        // Before the panels handle this click, so closing one cannot also swing the axe.
-        ClickWorld(world, mouseX, mouseY, mouseDown)
-        SampleRightClick(mouseX, mouseY, rightDown)
+        if Console.Open {
+            MouseHeld = mouseDown
+            RightMouseHeld = rightDown
+        } else {
+            // Before the panels handle this click, so closing one cannot also swing the axe.
+            ClickWorld(world, mouseX, mouseY, mouseDown)
+            SampleRightClick(mouseX, mouseY, rightDown)
+        }
         if hasWindow {
             // Under the inventory, which covers it when the window is too narrow for both.
             int clearWidth = Inventory.Open ? Inventory.PanelLeft * Inventory.PanelScale | windowWidth
@@ -1404,6 +1431,9 @@ HellfeatherGame : QuaxelGameInstance
             Actions.CoveredLeft = coveredLeft
             Actions.ExperienceShare = Passives.Level.Share()
             Actions.UnspentPoints = Passives.Open ? 0 | Passives.Points()
+            Actions.ComboSkill = Combo.LastSkill
+            Actions.ComboRhythm = Combo.Rhythm
+            Actions.ComboStacks = Combo.Stacks
             Actions.Trading = Shop.Open
             Actions.PanelOpen[HellfeatherHudPanel.Inventory] = Inventory.Open
             Actions.PanelOpen[HellfeatherHudPanel.Runes] = Runes.Open
@@ -1464,11 +1494,13 @@ HellfeatherGame : QuaxelGameInstance
             if !Inventory.Open { DropHeld(world) }
             CursorSound()
             Globes.Anchor(world, windowWidth, windowHeight, clearWidth)
-            DrawStatusColumn(ui, windowWidth, windowHeight, mouseX, mouseY)
+            DrawStatusColumn(ui, world, windowWidth, windowHeight, mouseX, mouseY)
+            DrawSummonColumn(ui, windowWidth, windowHeight, mouseX, mouseY)
             HudVoxels.Anchor(world, windowWidth, windowHeight, Actions.BarLeft, Actions.BarTop, Actions.BarScale)
+            Console.Draw(ui, windowWidth, windowHeight)
         }
-        // The open panel covers the corner the counter sits in.
-        ui.SetVisible("fps", !Inventory.Open)
+        // The open panel or command line covers the corner the counter sits in.
+        ui.SetVisible("fps", !Inventory.Open && !Console.Open)
         long frequency = 0
         long now = 0
         if QuaxelPlatform.GetClockFrequency(frequency) && QuaxelPlatform.ReadClock(now) && Fps.Tick(now, frequency) {

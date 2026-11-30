@@ -1,0 +1,598 @@
+// In-game developer command line, toggled with the `~` key.
+// Set CHEATS_ENABLED to 0 to disable cheat commands (such as `give`) at compile time.
+#define CHEATS_ENABLED 1
+
+HellfeatherConsoleLine
+{
+    string Text
+    uint Color
+}
+
+// Holds console input state, command history, output log, and rendering.
+HellfeatherConsole
+{
+    bool Open
+    string Buffer = ""
+    // Recent log lines shown above the prompt.
+    HellfeatherConsoleLine [] Lines
+    // Previously submitted commands for Up/Down recall.
+    string [] History
+    -int HistoryIndex = -1
+    -bool [256] PrevKeys
+    -float CursorTimer
+    -float RepeatTimer
+    -bool BackspaceRepeating
+
+    Toggle(QuaxelInputState& input)
+    {
+        if Open { Close() }
+        else { OpenWith(input) }
+    }
+
+    OpenWith(QuaxelInputState& input)
+    {
+        Open = true
+        CursorTimer = 0.0
+        RepeatTimer = 0.0
+        BackspaceRepeating = false
+        HistoryIndex = (int)History.Len
+        for i : 0; i < 256; i++ { PrevKeys[i] = input.Down[i] }
+    }
+
+    Close()
+    {
+        Open = false
+        RepeatTimer = 0.0
+        BackspaceRepeating = false
+    }
+
+    AddLine(string text, uint color)
+    {
+        HellfeatherConsoleLine line
+        line.Text = text
+        line.Color = color
+        Lines += line
+        while Lines.Len > HellfeatherConsole.MaxLines { Lines -= [0] }
+    }
+
+    // Samples keyboard typing while the console is open. Returns a submitted
+    // command line when Enter is pressed, or "" otherwise.
+    string StepInput(QuaxelInputState& input, float deltaSeconds)
+    {
+        CursorTimer += deltaSeconds
+        bool shift = input.Down[HellfeatherKeys.Shift]
+        string submitted = ""
+
+        // Backspace with hold-to-repeat.
+        bool bs = input.Down[HellfeatherKeys.Backspace]
+        if bs {
+            if !PrevKeys[HellfeatherKeys.Backspace] {
+                DeleteLast()
+                RepeatTimer = 0.35
+                BackspaceRepeating = false
+            } else {
+                RepeatTimer -= deltaSeconds
+                if RepeatTimer <= 0.0 {
+                    DeleteLast()
+                    RepeatTimer = 0.045
+                    BackspaceRepeating = true
+                }
+            }
+        } else {
+            RepeatTimer = 0.0
+            BackspaceRepeating = false
+        }
+
+        // Command history navigation with Up / Down.
+        if input.Down[HellfeatherKeys.Up] && !PrevKeys[HellfeatherKeys.Up] && History.Len > 0 {
+            if HistoryIndex > 0 { HistoryIndex-- }
+            Buffer = History[HistoryIndex]
+            CursorTimer = 0.0
+        } else if input.Down[HellfeatherKeys.Down] && !PrevKeys[HellfeatherKeys.Down] && History.Len > 0 {
+            if HistoryIndex < (int)History.Len - 1 {
+                HistoryIndex++
+                Buffer = History[HistoryIndex]
+            } else {
+                HistoryIndex = (int)History.Len
+                Buffer = ""
+            }
+            CursorTimer = 0.0
+        }
+
+        // Tab autocomplete for commands and `give <item>` names.
+        if input.Down[HellfeatherKeys.Tab] && !PrevKeys[HellfeatherKeys.Tab] {
+            Autocomplete()
+            CursorTimer = 0.0
+        }
+
+        // Printable keys: letters A..Z, digits 0..9, numpad 0..9, space, minus/underscore.
+        for code : HellfeatherKeys.A; code <= HellfeatherKeys.A + 25; code++ {
+            if input.Down[code] && !PrevKeys[code] {
+                AppendChar(shift ? code | code + 32)
+            }
+        }
+        for d : 0; d < 10; d++ {
+            int topCode = HellfeatherKeys.Zero + d
+            if input.Down[topCode] && !PrevKeys[topCode] && !shift { AppendChar(48 + d) }
+            int padCode = HellfeatherKeys.NumpadZero + d
+            if input.Down[padCode] && !PrevKeys[padCode] { AppendChar(48 + d) }
+        }
+        if input.Down[HellfeatherKeys.Space] && !PrevKeys[HellfeatherKeys.Space] { AppendChar(32) }
+        bool minusPressed = (input.Down[HellfeatherKeys.Minus] && !PrevKeys[HellfeatherKeys.Minus]) || (input.Down[HellfeatherKeys.MinusAlt] && !PrevKeys[HellfeatherKeys.MinusAlt])
+        if minusPressed { AppendChar(shift ? 95 | 45) }
+
+        // Enter submits the current buffer.
+        if input.Down[HellfeatherKeys.Enter] && !PrevKeys[HellfeatherKeys.Enter] {
+            submitted = Buffer
+            Buffer = ""
+            CursorTimer = 0.0
+            if Length(submitted) > 0 {
+                History += submitted
+                if History.Len > 32 { History -= [0] }
+                HistoryIndex = (int)History.Len
+            }
+        }
+
+        for i : 0; i < 256; i++ { PrevKeys[i] = input.Down[i] }
+        return submitted
+    }
+
+    -AppendChar(int code)
+    {
+        if Length(Buffer) >= HellfeatherConsole.MaxInput { return }
+        Buffer = Buffer + (string)char(code)
+        CursorTimer = 0.0
+    }
+
+    -DeleteLast()
+    {
+        long n = Length(Buffer)
+        if n <= 0 { return }
+        string kept = ""
+        for i : (long)0; i < n - 1; i++ { kept = kept + (string)char((int)CodeUnitAt(Buffer, i)) }
+        Buffer = kept
+        CursorTimer = 0.0
+    }
+
+    // Completes a unique or first matching item name after `give `.
+    -Autocomplete()
+    {
+        string [] tokens = HellfeatherConsole.SplitWords(Buffer)
+        if tokens.Len == 0 { return }
+        string cmd = HellfeatherConsole.NormalizeName(tokens[0])
+        if tokens.Len == 1 {
+            if HellfeatherConsole.StartsWith("give", cmd) && HellfeatherConsole.CheatsEnabled() { Buffer = "give " }
+            else if HellfeatherConsole.StartsWith("items", cmd) { Buffer = "items " }
+            else if HellfeatherConsole.StartsWith("help", cmd) { Buffer = "help" }
+            else if HellfeatherConsole.StartsWith("clear", cmd) { Buffer = "clear" }
+            return
+        }
+        if cmd != "give" { return }
+        string prefix = HellfeatherConsole.NormalizeName(tokens[1])
+        string match = ""
+        for item : HellfeatherItems {
+            if item == HellfeatherItems.None { continue }
+            HellfeatherItemKind kind = HellfeatherItems.Get(item)
+            string display = HellfeatherConsole.NormalizeName(kind.Name)
+            if HellfeatherConsole.StartsWith(display, prefix) {
+                match = display
+                break
+            }
+        }
+        if Length(match) > 0 {
+            Buffer = "give " + match
+            if tokens.Len >= 3 { Buffer = Buffer + " " + tokens[2] }
+        }
+    }
+
+    // Draws the drop-down command bar across the top of the window.
+    Draw(QuaxelUi& ui, int width, int height)
+    {
+        if !Open { return }
+        int scale = ui.ScaleFor(width, height)
+        int gridWidth = width / scale
+        int shown = (int)Lines.Len
+        if shown > HellfeatherConsole.VisibleLines { shown = HellfeatherConsole.VisibleLines }
+        int lineStep = 10
+        int pad = 5
+        int headerHeight = 12
+        int logHeight = shown > 0 ? shown * lineStep + 3 | 0
+        int inputHeight = 14
+        int totalHeight = headerHeight + logHeight + inputHeight + pad
+        ui.OverlayRect(0, 0, gridWidth, totalHeight, 0xEC0C0A09)
+        ui.OverlayRect(0, totalHeight, gridWidth, 1, 0xFF7A6345)
+        // Header strip.
+        string title = HellfeatherConsole.CheatsEnabled() ? "COMMAND LINE" | "COMMAND LINE [CHEATS OFF]"
+        ui.OverlayText(pad, 3, title, 0xFFE0B860)
+        string hint = "~ / Esc close  Tab complete"
+        int hintX = Math.Max(pad + (int)Length(title) * 6 + 12, gridWidth - (int)Length(hint) * 6 - pad)
+        ui.OverlayText(hintX, 3, hint, 0xFF7D746A)
+        ui.OverlayRect(pad, headerHeight, Math.Max(1, gridWidth - pad * 2), 1, 0x805A4B38)
+        // Log output lines.
+        int start = (int)Lines.Len - shown
+        int y = headerHeight + 3
+        for i : start; i < Lines.Len; i++ {
+            ui.OverlayText(pad, y, Lines[i].Text, Lines[i].Color)
+            y += lineStep
+        }
+        // Prompt box.
+        int promptY = headerHeight + logHeight + 2
+        ui.OverlayRect(pad - 1, promptY - 1, Math.Max(1, gridWidth - pad * 2 + 2), inputHeight, 0xFF3E342A)
+        ui.OverlayRect(pad, promptY, Math.Max(1, gridWidth - pad * 2), inputHeight - 2, 0xFF161310)
+        bool blink = ((int)(CursorTimer * 2.0)) % 2 == 0
+        string promptText = "> " + Buffer + (blink ? "_" | "")
+        ui.OverlayText(pad + 3, promptY + 2, promptText, 0xFFF4EFE6)
+    }
+}
+#{
+    #int MaxLines = 24
+    #int VisibleLines = 7
+    #int MaxInput = 64
+    #int MaxGiveBurst = 50
+    #uint EchoColor = 0xFFD8B878
+    #uint InfoColor = 0xFFC8CCD4
+    #uint OkColor = 0xFF9CE08A
+    #uint ErrorColor = 0xFFF07868
+
+    #if CHEATS_ENABLED != 0
+    {
+        bool CheatsEnabled() { return true }
+    }
+    #else
+    {
+        bool CheatsEnabled() { return false }
+    }
+
+    // Splits a line on spaces into non-empty tokens.
+    string [] SplitWords(string text)
+    {
+        string [] words
+        long n = Length(text)
+        string current = ""
+        for i : (long)0; i < n; i++ {
+            int c = (int)CodeUnitAt(text, i)
+            if c == 32 || c == 9 {
+                if Length(current) > 0 {
+                    words += current
+                    current = ""
+                }
+            } else {
+                current = current + (string)char(c)
+            }
+        }
+        if Length(current) > 0 { words += current }
+        return words
+    }
+
+    // Lowercases ASCII letters, maps spaces and hyphens to underscores, and drops apostrophes.
+    string NormalizeName(string text)
+    {
+        long n = Length(text)
+        string result = ""
+        for i : (long)0; i < n; i++ {
+            int c = (int)CodeUnitAt(text, i)
+            if c >= 65 && c <= 90 { c += 32 }
+            if c == 32 || c == 45 { c = 95 }
+            if c == 39 { continue }
+            result = result + (string)char(c)
+        }
+        return result
+    }
+
+    // Converts a PascalCase enum name (e.g. "HealthPotion") to "health_potion".
+    string EnumToSnake(name text)
+    {
+        string s = (string)text
+        long n = Length(s)
+        string result = ""
+        for i : (long)0; i < n; i++ {
+            int c = (int)CodeUnitAt(s, i)
+            if c >= 65 && c <= 90 {
+                if i > (long)0 { result = result + "_" }
+                c += 32
+            }
+            result = result + (string)char(c)
+        }
+        return result
+    }
+
+    bool StartsWith(string value, string prefix)
+    {
+        long pn = Length(prefix)
+        if pn > Length(value) { return false }
+        for i : (long)0; i < pn; i++ {
+            if CodeUnitAt(value, i) != CodeUnitAt(prefix, i) { return false }
+        }
+        return true
+    }
+
+    bool ContainsText(string haystack, string needle)
+    {
+        long hn = Length(haystack)
+        long nn = Length(needle)
+        if nn == (long)0 { return true }
+        if nn > hn { return false }
+        for start : (long)0; start <= hn - nn; start++ {
+            bool match = true
+            for j : (long)0; j < nn; j++ {
+                if CodeUnitAt(haystack, start + j) != CodeUnitAt(needle, j) {
+                    match = false
+                    break
+                }
+            }
+            if match { return true }
+        }
+        return false
+    }
+
+    // Parses a positive integer token (1..999999). Returns false if invalid.
+    bool ParsePositiveInt(string text, int& value)
+    {
+        long n = Length(text)
+        if n <= (long)0 || n > (long)6 { return false }
+        int total = 0
+        for i : (long)0; i < n; i++ {
+            int c = (int)CodeUnitAt(text, i)
+            if c < 48 || c > 57 { return false }
+            total = total * 10 + (c - 48)
+        }
+        if total <= 0 { return false }
+        value = total
+        return true
+    }
+
+    // Looks up an item by underscore-formatted display name (e.g. "health_potion",
+    // "cleave_rune") or enum name (e.g. "rune_cleave", "healthpotion").
+    bool FindItem(string query, HellfeatherItems& found)
+    {
+        string target = NormalizeName(query)
+        if Length(target) == (long)0 { return false }
+        for item : HellfeatherItems {
+            if item == HellfeatherItems.None { continue }
+            HellfeatherItemKind kind = HellfeatherItems.Get(item)
+            if NormalizeName(kind.Name) == target {
+                found = item
+                return true
+            }
+        }
+        for item : HellfeatherItems {
+            if item == HellfeatherItems.None { continue }
+            if EnumToSnake(item.Name) == target || NormalizeName((string)item.Name) == target {
+                found = item
+                return true
+            }
+        }
+        return false
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    HellfeatherConsole Console
+    -bool TildeKeyHeld
+
+    // Handles toggling (`~`) and typing inside the command line.
+    // Returns true while the console is open and owns keyboard input.
+    -bool StepConsole(QuaxelWorld& world, QuaxelInputState& input, float deltaSeconds)
+    {
+        bool tilde = input.Down[HellfeatherKeys.Tilde]
+        bool togglePressed = tilde && !TildeKeyHeld
+        TildeKeyHeld = tilde
+        if togglePressed {
+            Console.Toggle(input)
+            SyncConsoleKeys(input)
+            return Console.Open
+        }
+        if !Console.Open { return false }
+        string submitted = Console.StepInput(input, deltaSeconds)
+        if Length(submitted) > (long)0 { ExecuteConsoleCommand(world, submitted) }
+        SyncConsoleKeys(input)
+        return true
+    }
+
+    // Keeps edge-triggered gameplay keys synced while typing so releasing a
+    // letter right after closing the console does not toggle HUD panels.
+    -SyncConsoleKeys(QuaxelInputState& input)
+    {
+        InventoryKeyHeld = input.IsDown(QuaxelKey.I)
+        StatsKeyHeld = input.IsDown(QuaxelKey.C)
+        PassivesKeyHeld = input.IsDown(QuaxelKey.P)
+        RunesKeyHeld = input.IsDown(QuaxelKey.R)
+        QuestKeyHeld = input.IsDown(QuaxelKey.L)
+        LabelKeyHeld = input.IsDown(QuaxelKey.Alt)
+        ProbeKeyHeld = input.Down[HellfeatherKeys.F8]
+        ProbeWeightsKeyHeld = input.Down[HellfeatherKeys.F9]
+        ShiftHeld = input.IsDown(QuaxelKey.Shift)
+    }
+
+    // Parses and executes one command line, recording output in Console.Lines.
+    bool ExecuteConsoleCommand(QuaxelWorld& world, string line)
+    {
+        Console.AddLine("> " + line, HellfeatherConsole.EchoColor)
+        string [] tokens = HellfeatherConsole.SplitWords(line)
+        if tokens.Len == (long)0 { return false }
+        string cmd = HellfeatherConsole.NormalizeName(tokens[0])
+        if cmd == "clear" {
+            Console.Lines.Clear()
+            return true
+        }
+        if cmd == "help" {
+            Console.AddLine("Commands: help, clear, items [filter], give <item_name> [count]", HellfeatherConsole.InfoColor)
+            if !HellfeatherConsole.CheatsEnabled() {
+                Console.AddLine("Note: CHEATS_ENABLED is 0 (cheat commands disabled)", HellfeatherConsole.ErrorColor)
+            }
+            return true
+        }
+        if cmd == "items" {
+            string filter = tokens.Len >= (long)2 ? HellfeatherConsole.NormalizeName(tokens[1]) | ""
+            string row = ""
+            int shown = 0
+            int total = 0
+            for item : HellfeatherItems {
+                if item == HellfeatherItems.None { continue }
+                HellfeatherItemKind kind = HellfeatherItems.Get(item)
+                string formatted = HellfeatherConsole.NormalizeName(kind.Name)
+                if !HellfeatherConsole.ContainsText(formatted, filter) { continue }
+                total++
+                if shown < 12 {
+                    row = Length(row) == (long)0 ? formatted | row + ", " + formatted
+                    shown++
+                    if shown % 3 == 0 {
+                        Console.AddLine(row, HellfeatherConsole.InfoColor)
+                        row = ""
+                    }
+                }
+            }
+            if Length(row) > (long)0 { Console.AddLine(row, HellfeatherConsole.InfoColor) }
+            if total == 0 { Console.AddLine("No matching items", HellfeatherConsole.ErrorColor) }
+            else if total > shown { Console.AddLine("... " + QuaxelUi.FormatInt(total - shown) + " more (pass a filter, e.g. items rune)", HellfeatherConsole.InfoColor) }
+            return true
+        }
+        if cmd == "give" {
+            return ExecuteGiveCommand(world, tokens)
+        }
+        Console.AddLine("Unknown command: " + tokens[0] + " (type help)", HellfeatherConsole.ErrorColor)
+        return false
+    }
+
+    #if CHEATS_ENABLED != 0
+    {
+        -bool ExecuteGiveCommand(QuaxelWorld& world, string []& tokens)
+        {
+            if tokens.Len < (long)2 || tokens.Len > (long)3 {
+                Console.AddLine("Usage: give <item_name> [count]", HellfeatherConsole.ErrorColor)
+                return false
+            }
+            HellfeatherItems item = HellfeatherItems.None
+            if !HellfeatherConsole.FindItem(tokens[1], item) {
+                Console.AddLine("Unknown item: " + tokens[1] + " (try: items)", HellfeatherConsole.ErrorColor)
+                return false
+            }
+            int count = 1
+            if tokens.Len == (long)3 {
+                if !HellfeatherConsole.ParsePositiveInt(tokens[2], count) {
+                    Console.AddLine("Invalid count: " + tokens[2], HellfeatherConsole.ErrorColor)
+                    return false
+                }
+            }
+            vec3 player = world.GetPosition(PlayerNode)
+            int spawned = 0
+            if item == HellfeatherItems.Gold {
+                if Ground.PlaceGold(world, count, DropSpotAround(player)) { spawned = count }
+            } else if item == HellfeatherItems.BlackFeather {
+                if Ground.PlaceFeathers(world, count, DropSpotAround(player)) { spawned = count }
+            } else {
+                int toSpawn = Math.Min(count, HellfeatherConsole.MaxGiveBurst)
+                for n : 0; n < toSpawn; n++ {
+                    if Ground.Place(world, item, DropSpotAround(player)) { spawned++ }
+                }
+            }
+            if spawned <= 0 {
+                Console.AddLine("Failed to spawn item on ground", HellfeatherConsole.ErrorColor)
+                return false
+            }
+            HellfeatherItemKind kind = HellfeatherItems.Get(item)
+            Console.AddLine("Spawned " + QuaxelUi.FormatInt(spawned) + "x " + kind.Name + " on the ground", HellfeatherConsole.OkColor)
+            return true
+        }
+    }
+    #else
+    {
+        -bool ExecuteGiveCommand(QuaxelWorld& world, string []& tokens)
+        {
+            Console.AddLine("Cheats are disabled (CHEATS_ENABLED is 0)", HellfeatherConsole.ErrorColor)
+            return false
+        }
+    }
+}
+T{
+    ConsoleOpensWithTildeAndGiveSpawnsItemsOnGround()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.IsFalse(game.Console.Open)
+        QuaxelInputState input
+        // Pressing `~` opens the command line and pauses the world.
+        input.Down[HellfeatherKeys.Tilde] = true
+        game.Simulate(world, input, 1)
+        T.IsTrue(game.Console.Open)
+        T.IsTrue(game.WorldPaused())
+        input.Down[HellfeatherKeys.Tilde] = false
+        game.Simulate(world, input, 1)
+        // `give health_potion` defaults to 1 item spawned on the ground near the player.
+        long groundBefore = game.Ground.Entries.Len
+        T.IsTrue(game.ExecuteConsoleCommand(world, "give health_potion"))
+        T.AreEqual(game.Ground.Entries.Len, groundBefore + (long)1)
+        T.AreEqual(game.Ground.Entries[(int)groundBefore].Item, HellfeatherItems.HealthPotion)
+        // `give fireball_rune 3` spawns 3 runes on the ground.
+        T.IsTrue(game.ExecuteConsoleCommand(world, "give fireball_rune 3"))
+        T.AreEqual(game.Ground.Entries.Len, groundBefore + (long)4)
+        for n : 1; n <= 3; n++ {
+            T.AreEqual(game.Ground.Entries[(int)groundBefore + n].Item, HellfeatherItems.RuneFireball)
+        }
+        // `give black_feather 7` spawns a stack of 7 feathers on the ground.
+        T.IsTrue(game.ExecuteConsoleCommand(world, "give black_feather 7"))
+        T.AreEqual(game.Ground.Entries.Len, groundBefore + (long)5)
+        T.AreEqual(game.Ground.Entries[(int)groundBefore + 4].Item, HellfeatherItems.BlackFeather)
+        T.AreEqual(game.Ground.Entries[(int)groundBefore + 4].Amount, 7)
+        // Also accepts enum snake_case and case-insensitive names.
+        HellfeatherItems found = HellfeatherItems.None
+        T.IsTrue(HellfeatherConsole.FindItem("Rune_Cleave", found))
+        T.AreEqual(found, HellfeatherItems.RuneCleave)
+        T.IsTrue(HellfeatherConsole.FindItem("eddas_quill_charm", found))
+        T.AreEqual(found, HellfeatherItems.EddasQuillCharm)
+        // Unknown item or invalid count fails cleanly without spawning.
+        long beforeBad = game.Ground.Entries.Len
+        T.IsFalse(game.ExecuteConsoleCommand(world, "give not_a_real_item"))
+        T.IsFalse(game.ExecuteConsoleCommand(world, "give health_potion 0"))
+        T.AreEqual(game.Ground.Entries.Len, beforeBad)
+        // Typing `give gold 5` via key events and pressing Enter spawns gold.
+        input.Down[HellfeatherKeys.A + 6] = true // g
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.A + 8] = true // i
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.A + 21] = true // v
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.A + 4] = true // e
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.Space] = true
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.A + 6] = true // g
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.A + 14] = true // o
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.A + 11] = true // l
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.A + 3] = true // d
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.Space] = true
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.Zero + 5] = true // 5
+        game.Simulate(world, input, 1)
+        input.Clear()
+        T.AreEqual(game.Console.Buffer, "give gold 5")
+        input.Down[HellfeatherKeys.Enter] = true
+        game.Simulate(world, input, 1)
+        input.Clear()
+        T.AreEqual(game.Console.Buffer, "")
+        T.AreEqual(game.Ground.Entries.Len, beforeBad + (long)1)
+        T.AreEqual(game.Ground.Entries[(int)beforeBad].Item, HellfeatherItems.Gold)
+        T.AreEqual(game.Ground.Entries[(int)beforeBad].Amount, 5)
+        // Escape closes the console without pausing the game.
+        input.Down[HellfeatherKeys.Escape] = true
+        game.Simulate(world, input, 1)
+        T.IsFalse(game.Console.Open)
+        T.AreEqual(game.Screen, HellfeatherScreen.Playing)
+    }
+}

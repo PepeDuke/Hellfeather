@@ -61,6 +61,7 @@ def read_qvox(path):
     """Returns the palette as sRGB, the base grid and clips of (name, [grids]).
     Grids are int arrays indexed [x, y, z], -1 for empty."""
     lines = path.read_text(encoding='ascii').split('\n')
+    version = int(lines[0].split()[1])
     width, height, depth = (int(v) for v in lines[1].split()[1:4])
     palette = {}
     symbol_width = 1
@@ -95,8 +96,14 @@ def read_qvox(path):
             current = new_grid()
             grids.append(current)
             y = z = 0
-        for x in range(width):
-            symbol = line[x * symbol_width:(x + 1) * symbol_width]
+        if version >= 2 and line.startswith('empty '):
+            # N rows with no voxels, running on across layers.
+            row = y * depth + z + int(line.split()[1])
+            y, z = divmod(row, depth)
+            continue
+        cells = act1.unpack_row(line, width, symbol_width) if version >= 2 else \
+            [line[x * symbol_width:(x + 1) * symbol_width] for x in range(width)]
+        for x, symbol in enumerate(cells):
             if symbol and symbol[0] != '.':
                 current[x, y, z] = palette[symbol]
         z += 1

@@ -15,6 +15,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+import act1  # pack(): the qvox 2 writer
+
 ROOT = Path(__file__).resolve().parents[2]
 SHEET = ROOT / 'Assets/Reference/ShopKeeper.png'
 OUTPUT = ROOT / 'Assets/ShopKeeper.qvox'
@@ -195,7 +197,7 @@ def write(grid, palette):
         lines.append(f'# y = {y}')
         for z in range(depth):
             lines.append(''.join('..' if grid[x, y, z] < 0 else f'{grid[x, y, z]:02X}' for x in range(width)))
-    OUTPUT.write_text('\n'.join(lines) + '\n', encoding='ascii')
+    OUTPUT.write_text('\n'.join(act1.pack(lines)) + '\n', encoding='ascii')
 
 
 def preview(grid, palette, path):

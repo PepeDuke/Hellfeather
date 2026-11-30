@@ -152,6 +152,15 @@ def clips():
         ({'l_wing': (0, 0, 14), 'r_wing': (0, 0, -14), 'neck': (6, 0, 0)}, 90),
         ({}, 90),
     ]
+    # Attack: predatory dive-stoop with wings swept back tight, head and open
+    # beak driving forward, talons thrust out to rake, then wings flaring up.
+    attack = [
+        (merged(tuck, {'body': (18, 0, 0), 'neck': (6, 0, 0), 'head': (-10, 0, 0), 'jaw': (16, 0, 0)}, wings(30, 10, 35)), 70),
+        (merged(tuck, {'body': (32, 0, 0), 'neck': (14, 0, 0), 'head': (-18, 0, 0), 'jaw': (30, 0, 0), 'tail': (-12, 0, 0)}, wings(12, 20, 58)), 80),
+        (merged({'body': (24, 0, 0), 'neck': (18, 0, 0), 'head': (-14, 0, 0), 'jaw': (34, 0, 0), 'l_leg': (35, 0, 0), 'r_leg': (35, 0, 0), 'tail': (-16, 0, 0)}, wings(-18, -10, 30)), 90),
+        (merged({'body': (6, 0, 0), 'neck': (6, 0, 0), 'jaw': (12, 0, 0), 'l_leg': (10, 0, 0), 'r_leg': (10, 0, 0)}, wings(45, 25, 12)), 90),
+        (merged(tuck, {'body': (10, 0, 0)}, wings(20, 5, 0)), 80),
+    ]
     # Perched, a raven sits upright: chest up, tail down toward the perch.
     # The body tips up about a third of the way to upright, the short neck
     # rises from the chest and the head turns back so the bill points level;
@@ -160,7 +169,7 @@ def clips():
     idle = [(merged(sit, p), ms) for p, ms in idle]
     caw = [(merged(sit, p), ms) for p, ms in caw]
     land = [(merged(sit, p) if not p.get('spread') else p, ms) for p, ms in land]
-    return [('idle', True, idle), ('caw', False, caw), ('fly', True, fly), ('land', False, land)]
+    return [('idle', True, idle), ('caw', False, caw), ('fly', True, fly), ('land', False, land), ('attack', False, attack)]
 
 
 def main():

@@ -12,6 +12,10 @@ HellfeatherActionBar
     // How far she is toward the next level, from 0 to 1, and her unspent passive points.
     float ExperienceShare
     int UnspentPoints
+    // Active combo skill, its rhythm (0..3) and spendable stacks (0..3), set by the game.
+    HellfeatherAction ComboSkill
+    int ComboRhythm
+    int ComboStacks
     // Raven portals she carries, shown on the button beside the bar, and a
     // click on it, for the game to act on.
     int Portals
@@ -89,30 +93,60 @@ HellfeatherActionBar
         Placed = true
     }
 
-    -int PickerX() { return Math.Clamp(BarX + HellfeatherActionArt.BarWidth / 2 - PickerWidth / 2, 0, Math.Max(0, GridWide - PickerWidth)) }
+    // Actions currently available to assign: None (clear) plus every known action.
+    HellfeatherAction [] PickerActions()
+    {
+        HellfeatherAction [] list
+        for action : HellfeatherAction {
+            if Slots.Known[action] { list += action }
+        }
+        return list
+    }
+
+    int CurrentPickerWidth()
+    {
+        list : PickerActions()
+        int cols = Math.Max(4, Math.Min(PickerColumns, (int)list.Len))
+        return PickerPad * 2 + cols * Entry
+    }
+
+    int CurrentPickerHeight()
+    {
+        list : PickerActions()
+        int rows = Math.Max(1, ((int)list.Len + PickerColumns - 1) / PickerColumns)
+        return PickerTitle + rows * Entry + PickerPad
+    }
+
+    -int PickerX()
+    {
+        int width = CurrentPickerWidth()
+        return Math.Clamp(BarX + HellfeatherActionArt.BarWidth / 2 - width / 2, 0, Math.Max(0, GridWide - width))
+    }
 
     // Above the row of number-key slots.
-    -int PickerY() { return Math.Max(0, BarY - PickerHeight - 2) }
+    -int PickerY() { return Math.Max(0, BarY - CurrentPickerHeight() - 2) }
 
-    -int EntryX(int action) { return PickerX() + PickerPad + action * Entry }
+    -int EntryXAt(int index) { return PickerX() + PickerPad + (index % PickerColumns) * Entry }
 
-    -int EntryY() { return PickerY() + PickerTitle }
+    -int EntryYAt(int index) { return PickerY() + PickerTitle + (index / PickerColumns) * Entry }
 
     -bool OverPicker(int pointerX, int pointerY)
     {
-        return Picking >= 0 && pointerX >= PickerX() && pointerY >= PickerY() && pointerX < PickerX() + PickerWidth && pointerY < PickerY() + PickerHeight
+        return Picking >= 0 && pointerX >= PickerX() && pointerY >= PickerY() && pointerX < PickerX() + CurrentPickerWidth() && pointerY < PickerY() + CurrentPickerHeight()
     }
 
     // The action whose picker entry is under a point, or -1.
     -int EntryAt(int pointerX, int pointerY)
     {
         if !OverPicker(pointerX, pointerY) { return -1 }
-        int y = pointerY - EntryY()
-        if y < 0 || y >= Entry { return -1 }
+        list : PickerActions()
+        int rows = Math.Max(1, ((int)list.Len + PickerColumns - 1) / PickerColumns)
+        int y = pointerY - (PickerY() + PickerTitle)
+        if y < 0 || y >= rows * Entry { return -1 }
         int x = pointerX - PickerX() - PickerPad
-        if x < 0 { return -1 }
-        int action = x / Entry
-        return IsValid((HellfeatherAction)action) ? action | -1
+        if x < 0 || x >= PickerColumns * Entry { return -1 }
+        int index = (y / Entry) * PickerColumns + (x / Entry)
+        return index >= 0 && index < (int)list.Len ? (int)list[index] | -1
     }
 
     -int PanelUnder(int x, int y) { return HellfeatherActionArt.PanelAt(x - RailX, y - RailY) }
@@ -173,7 +207,28 @@ HellfeatherActionBar
             string prompt = "Passive points: P"
             ui.OverlayText(BarX + (HellfeatherActionArt.BarWidth - (int)Length(prompt) * 6) / 2, BarY - 12, prompt, 0xFFE8C850)
         }
-        DrawTooltip(ui, pointerX, pointerY)
+        DrawTooltip(ui, pointerX, pointerY, means)
+    }
+
+    // Three combo pips inlaid along the bottom edge of a Combo skill's icon.
+    // The active rhythm skill lights amber (bright gold at 3 when empowered);
+    // other Combo skills in the SAME rune category light cyan to show spendable stacks.
+    -DrawComboPips(QuaxelUi& ui, HellfeatherAction action, int iconX, int iconY, int size)
+    {
+        if !HellfeatherAction.IsCombo(action) || !Slots.Known[action] { return }
+        bool isCurrent = ComboSkill == action
+        bool sameCategory = ComboSkill != HellfeatherAction.None && HellfeatherRunes.ThemeOfAction(action) == HellfeatherRunes.ThemeOfAction(ComboSkill)
+        int lit = isCurrent ? ComboRhythm | (sameCategory ? ComboStacks | 0)
+        uint litColor = isCurrent ? (ComboRhythm >= 3 ? (uint)0xFFFFE066 | (uint)0xFFF08A2A) | (uint)0xFF70E8FF
+        int pipW = (size - 4) / 3
+        int total = pipW * 3 + 2
+        int startX = iconX + (size - total) / 2
+        int stripY = iconY + size - 4
+        ui.OverlayRect(iconX, stripY, size, 4, 0xCC0A0908)
+        for i : 0; i < 3; i++ {
+            int px = startX + i * (pipW + 1)
+            ui.OverlayRect(px, stripY + 1, pipW, 2, i < lit ? litColor | (uint)0xC0322820)
+        }
     }
 
     // The key in the corner of each slot from Q to 4, and H on the portal's
@@ -254,9 +309,10 @@ HellfeatherActionBar
             if cooling > 0.0 { ui.OverlayRect(iconX, iconY, size, (int)Math.Ceil(cooling * (float)size), 0xB0000000) }
             else if !Slots.Ready(action, means) { ui.OverlayRect(iconX, iconY, size, size, 0x80A01010) }
             if kind.Item != HellfeatherItems.None {
-                string count = QuaxelUi.FormatInt(means.Stock[action])
+                string count = QuaxelUi.FormatInt(HellfeatherAction.RemainingCasts(action, means))
                 Shadowed(ui, iconX + size - (int)Length(count) * 6, iconY + size - 8, count, 0xFFE8E0D0)
             }
+            DrawComboPips(ui, action, iconX, iconY, size)
         }
         if slot == Picking { Outline(ui, x, y, width, height, 0xFFE8B070) }
         else if Picking < 0 && SlotUnder(pointerX, pointerY) == slot { ui.OverlayRect(x, y, width, height, 0x30FFFFFF) }
@@ -275,25 +331,25 @@ HellfeatherActionBar
 
     -DrawPicker(QuaxelUi& ui, int pointerX, int pointerY)
     {
+        list : PickerActions()
         int x = PickerX()
         int y = PickerY()
-        ui.OverlayRect(x - 1, y - 1, PickerWidth + 2, PickerHeight + 2, 0xFF625749)
-        ui.OverlayRect(x, y, PickerWidth, PickerHeight, 0xF0120F0D)
-        ui.OverlayRect(x + PickerPad, y + PickerTitle - 3, PickerWidth - PickerPad * 2, 1, 0xFF8A2F12)
+        int width = CurrentPickerWidth()
+        int height = CurrentPickerHeight()
+        ui.OverlayRect(x - 1, y - 1, width + 2, height + 2, 0xFF625749)
+        ui.OverlayRect(x, y, width, height, 0xF0120F0D)
+        ui.OverlayRect(x + PickerPad, y + PickerTitle - 3, width - PickerPad * 2, 1, 0xFF8A2F12)
         Shadowed(ui, x + PickerPad, y + 3, "ACTIONS", 0xFFE8B070)
         int hovered = EntryAt(pointerX, pointerY)
-        for action : HellfeatherAction {
-            int entryX = EntryX(action)
-            int entryY = EntryY()
+        for i : 0; i < list.Len; i++ {
+            HellfeatherAction action = list[i]
+            int entryX = EntryXAt(i)
+            int entryY = EntryYAt(i)
             ui.OverlayRect(entryX, entryY, Entry, Entry, 0xFF0A0908)
             ui.OverlayRect(entryX + 1, entryY + 1, Entry - 2, Entry - 2, 0xFF171412)
             if action != HellfeatherAction.None { Icon(ui, action, entryX + 1, entryY + 1) }
-            if !Slots.Known[action] {
-                ui.OverlayRect(entryX + 1, entryY + 1, Entry - 2, Entry - 2, 0xB0000000)
-                ui.OverlaySprite(entryX + 3, entryY + 2, HellfeatherActionArt.LockX, HellfeatherActionArt.IconAtlasY, HellfeatherActionArt.LockWidth, HellfeatherActionArt.LockHeight)
-            }
             if action == Slots.Assigned[Picking] { Outline(ui, entryX + 1, entryY + 1, Entry - 2, Entry - 2, 0xFFE8B070) }
-            else if action == hovered && Slots.Known[action] { ui.OverlayRect(entryX + 1, entryY + 1, Entry - 2, Entry - 2, 0x30FFFFFF) }
+            else if action == hovered { ui.OverlayRect(entryX + 1, entryY + 1, Entry - 2, Entry - 2, 0x30FFFFFF) }
         }
     }
 
@@ -304,7 +360,7 @@ HellfeatherActionBar
         Shadowed(ui, BarX + (HellfeatherActionArt.BarWidth - (int)Length(text) * 6) / 2, BarY - 10, text, 0xFFE8B070)
     }
 
-    -DrawTooltip(QuaxelUi& ui, int pointerX, int pointerY)
+    -DrawTooltip(QuaxelUi& ui, int pointerX, int pointerY, HellfeatherActionMeans means)
     {
         int panel = PanelUnder(pointerX, pointerY)
         if Picking < 0 && panel >= 0 {
@@ -328,6 +384,7 @@ HellfeatherActionBar
         HellfeatherActionKind kind = HellfeatherAction.Get((HellfeatherAction)action)
         string detail = kind.Detail
         if !Slots.Known[action] && kind.Agility { detail = "Socket its rune: R" }
+        else if kind.NeedsShield && !means.HasShield { detail = "Equip a shield  " + kind.Detail }
         Tooltip(ui, pointerX, pointerY, kind.Name, detail, kind.Agility ? 0xFFF08A2A | 0xFFE8B070)
     }
 
@@ -356,13 +413,18 @@ HellfeatherActionBar
     #int Entry = 18
     #int PickerPad = 4
     #int PickerTitle = 14
-    #int PickerWidth = 134
-    #int PickerHeight = 36
+    #int PickerColumns = 8
     // Dedicated portal well, inside the right end of the iron frame.
     #int PortalX = 197
     #int PortalY = 5
     #int PortalSize = 22
     #int PortalHeight = 30
+
+    int PickerRows() { return (HellfeatherAction.Count + PickerColumns - 1) / PickerColumns }
+
+    int PickerWidth() { return PickerPad * 2 + PickerColumns * Entry }
+
+    int PickerHeight() { return PickerTitle + PickerRows() * Entry + PickerPad }
 }
 T{
     PanelButtonsOpenTheirScreensAndKeepTheRuneBagTogether()
@@ -465,17 +527,24 @@ T{
         // While picking, every click belongs to the bar.
         T.IsTrue(bar.Captures(10, 10))
         bar.Update(ui, 960, 540, slotX, slotY, false, 960, false, means)
-        int entryX = ((480 - HellfeatherActionBar.PickerWidth) / 2 + HellfeatherActionBar.PickerPad + HellfeatherAction.Cleave * HellfeatherActionBar.Entry + 4) * 2
-        int entryY = (bar.BarTop - HellfeatherActionBar.PickerHeight - 2 + HellfeatherActionBar.PickerTitle + 4) * 2
+        // Picker holds only available actions: None(0), Attack(1), Cleave(2), HealthPotion(3), ManaPotion(4).
+        int pickerW = bar.CurrentPickerWidth()
+        int pickerH = bar.CurrentPickerHeight()
+        int entryX = ((480 - pickerW) / 2 + HellfeatherActionBar.PickerPad + 2 * HellfeatherActionBar.Entry + 4) * 2
+        int entryY = (bar.BarTop - pickerH - 2 + HellfeatherActionBar.PickerTitle + 4) * 2
         bar.Update(ui, 960, 540, entryX, entryY, true, 960, false, means)
         T.AreEqual(bar.Slots.Assigned[HellfeatherActionSlot.Right], HellfeatherAction.Cleave)
         T.AreEqual(bar.Picking, -1)
     }
 
-    LockedAgilitiesStayInThePickerAndOutsideClicksClose()
+    UnlearnedAgilitiesAreHiddenFromThePickerAndOutsideClicksClose()
     {
         HellfeatherActionBar bar
         bar.Stock()
+        // Only the 4 starter actions (None, Attack, HealthPotion, ManaPotion) appear in the picker.
+        available : bar.PickerActions()
+        T.AreEqual(available.Len, (long)4)
+        for action : available { T.AreNotEqual(action, HellfeatherAction.Dash) }
         HellfeatherActionMeans means
         means.Mana = 60
         QuaxelUi ui()
@@ -487,11 +556,6 @@ T{
         int height = 0
         HellfeatherActionArt.SlotRect(HellfeatherActionSlot.F, x, y, width, height)
         bar.Update(ui, 960, 540, (bar.BarLeft + x + 4) * 2, (bar.BarTop + y + 4) * 2, true, 960, false, means)
-        bar.Update(ui, 960, 540, 0, 0, false, 960, false, means)
-        int dashX = ((480 - HellfeatherActionBar.PickerWidth) / 2 + HellfeatherActionBar.PickerPad + HellfeatherAction.Dash * HellfeatherActionBar.Entry + 4) * 2
-        int entryY = (bar.BarTop - HellfeatherActionBar.PickerHeight - 2 + HellfeatherActionBar.PickerTitle + 4) * 2
-        bar.Update(ui, 960, 540, dashX, entryY, true, 960, false, means)
-        T.AreEqual(bar.Slots.Assigned[HellfeatherActionSlot.F], HellfeatherAction.None)
         T.AreEqual(bar.Picking, HellfeatherActionSlot.F)
         bar.Update(ui, 960, 540, 0, 0, false, 960, false, means)
         bar.Update(ui, 960, 540, 20, 20, true, 960, false, means)
@@ -520,8 +584,11 @@ T{
         bar.Update(ui, 960, 540, slotX, slotY, true, 960, false, means)
         T.AreEqual(bar.Picking, HellfeatherActionSlot.Three)
         bar.Update(ui, 960, 540, slotX, slotY, false, 960, false, means)
-        int entryX = ((480 - HellfeatherActionBar.PickerWidth) / 2 + HellfeatherActionBar.PickerPad + HellfeatherAction.HealthPotion * HellfeatherActionBar.Entry + 4) * 2
-        int entryY = (bar.BarTop - HellfeatherActionBar.PickerHeight - 2 + HellfeatherActionBar.PickerTitle + 4) * 2
+        // With starter actions only: None(0), Attack(1), HealthPotion(2), ManaPotion(3).
+        int pickerW = bar.CurrentPickerWidth()
+        int pickerH = bar.CurrentPickerHeight()
+        int entryX = ((480 - pickerW) / 2 + HellfeatherActionBar.PickerPad + 2 * HellfeatherActionBar.Entry + 4) * 2
+        int entryY = (bar.BarTop - pickerH - 2 + HellfeatherActionBar.PickerTitle + 4) * 2
         // The picker clears the row of number slots.
         T.IsTrue(entryY < (bar.BarTop + y) * 2)
         bar.Update(ui, 960, 540, entryX, entryY, true, 960, false, means)
