@@ -12,6 +12,9 @@
 //                                     Left/Right a frame (hold to keep going), Up/Down a second,
 //                                     Space plays and pauses, Home goes back to the start, Esc ends it
 // Any of the options that start somewhere also skip the main menu.
+//     Hellfeather.exe --export-music Mill.wav --zone HobbsMill --enemies 6 --rank Magic
+//                                     renders the score for a place and a fight to a WAV
+//                                     file and exits (Source/MusicExport.dk; --help there)
 
 // Reads "WIDTHxHEIGHT" (either x case) into width and height, in pixels.
 // Each side must be 320 to 16384; anything else leaves them alone and gives false.
@@ -63,11 +66,20 @@ bool ParsePositiveInt(string text, int& value)
     return true
 }
 
-Main(string [] args)
+// Sets a game up from the command line and the shot script's settings, which
+// the flags override. False after a bad argument, which has been printed.
+bool ConfigureFromArgs(HellfeatherGame& game, string []& args, QuaxelShotSettings& settings, string shotPath, bool live, bool& skipMenu)
 {
-    Print("Hellfeather / Quaxel")
-    HellfeatherGame game()
-    bool skipMenu = false
+    if Length(shotPath) > 0 {
+        settings.ApplyTo(game.Capture)
+        if settings.Width > 0 {
+            game.RequestedWidth = settings.Width
+            game.RequestedHeight = settings.Height
+        }
+        game.Capture.ShotPath = shotPath
+        game.PinWorldSeed = true
+        skipMenu = true
+    }
     for i : 0; i < args.Len; i++ {
         if args[i] == "--probe-debug" {
             game.UseDdgi = true
@@ -89,7 +101,8 @@ Main(string [] args)
         if args[i] == "--benchmark-lights" {
             if i + 1 >= args.Len {
                 Print("Expected --benchmark-lights 0, 1 or 12")
-                return
+                QuaxelProcess.Exit(2)
+                return false
             }
             i++
             if args[i] == "0" { game.Benchmark.LightCount = 0 }
@@ -97,7 +110,8 @@ Main(string [] args)
             else if args[i] == "12" { game.Benchmark.LightCount = 12 }
             else {
                 Print("Expected --benchmark-lights 0, 1 or 12")
-                return
+                QuaxelProcess.Exit(2)
+                return false
             }
             game.Benchmark.Enabled = true
         }
@@ -126,7 +140,8 @@ Main(string [] args)
             HellfeatherCutscene scene = i + 1 < args.Len ? HellfeatherCutscenePlayer.Named(args[i + 1]) | HellfeatherCutscene.None
             if scene == HellfeatherCutscene.None {
                 Print("Expected " + args[i] + " opening")
-                return
+                QuaxelProcess.Exit(2)
+                return false
             }
             game.CutsceneOnStart = scene
             game.InspectOnStart = args[i] == "--cutscene-frames"
@@ -136,7 +151,8 @@ Main(string [] args)
         if args[i] == "--res" {
             if i + 1 >= args.Len || !ParseResolution(args[i + 1], game.RequestedWidth, game.RequestedHeight) {
                 Print("Expected --res WIDTHxHEIGHT, for example --res 1920x1080")
-                return
+                QuaxelProcess.Exit(2)
+                return false
             }
             i++
         }
@@ -145,6 +161,7 @@ Main(string [] args)
         if args[i] == "--capture" && i + 1 < args.Len {
             game.Capture.Enabled = true
             game.Capture.VideoPath = args[i + 1]
+            HellfeatherHud.SetHideFps(true)
             skipMenu = true
             i++
         }
@@ -156,7 +173,8 @@ Main(string [] args)
             int fpsVal = 60
             if !ParsePositiveInt(args[i + 1], fpsVal) || (fpsVal != 60 && fpsVal != 30) {
                 Print("Expected --capture-fps 60 or 30")
-                return
+                QuaxelProcess.Exit(2)
+                return false
             }
             game.Capture.Fps = fpsVal
             i++
@@ -165,32 +183,77 @@ Main(string [] args)
             int frameCount = 0
             if !ParsePositiveInt(args[i + 1], frameCount) {
                 Print("Expected --capture-frames COUNT")
-                return
+                QuaxelProcess.Exit(2)
+                return false
             }
             game.Capture.TotalFrames = frameCount
             i++
         }
         if args[i] == "--capture-visible" { game.Capture.HiddenWindow = false }
+        if args[i] == "--record-inputs" && i + 1 < args.Len {
+            game.Capture.RecordInputsPath = args[i + 1]
+            game.PinWorldSeed = true
+            i++
+        }
+        if args[i] == "--replay-inputs" && i + 1 < args.Len {
+            game.Capture.ReplayInputsPath = args[i + 1]
+            game.PinWorldSeed = true
+            i++
+        }
+        // A .qshot movie script that directs the run; with --capture it renders it.
+        if args[i] == "--shot-file" && i + 1 < args.Len {
+            game.Capture.ShotPath = args[i + 1]
+            game.PinWorldSeed = true
+            skipMenu = true
+            i++
+        }
         if args[i] == "--seed" && i + 1 < args.Len {
             int seedVal = 7
             if !ParsePositiveInt(args[i + 1], seedVal) {
                 Print("Expected --seed POSITIVE_INT")
-                return
+                QuaxelProcess.Exit(2)
+                return false
             }
             game.WorldSeed = (uint)seedVal
             game.PinWorldSeed = true
             i++
         }
+        if args[i] == "--check" && i + 1 < args.Len && !HellfeatherConsole.StartsWith(args[i + 1], "--") { i++ }
+        // Renders to DIR/<script name>.mp4, as a batch does for each script.
+        if args[i] == "--out-dir" && i + 1 < args.Len {
+            if Length(shotPath) > 0 {
+                game.Capture.Enabled = true
+                game.Capture.VideoPath = args[i + 1] + "/" + ShotName(shotPath) + ".mp4"
+            }
+            i++
+        }
+        if args[i] == "--shot-dir" && i + 1 < args.Len { i++ }
+        // A per-step fingerprint of a shot run, for comparing runs by hand.
+        if args[i] == "--trace" && i + 1 < args.Len {
+            game.Capture.ShotTracePath = args[i + 1]
+            i++
+        }
         if args[i] == "--shot" && i + 1 < args.Len {
             game.ConfigureCaptureShot(args[i + 1])
-            skipMenu = true
+            if args[i + 1] != "title-campfire" { skipMenu = true }
             i++
         }
     }
+    // "audio on" follows the video's final name, which --capture may have changed.
+    if settings.Audio == "on" && game.Capture.AudioPath == settings.AudioPath() && Length(game.Capture.VideoPath) > 0 {
+        game.Capture.AudioPath = QuaxelShot.ChangeExtension(game.Capture.VideoPath, ".wav")
+    }
+    if live {
+        game.Capture.Enabled = false
+        game.Capture.VideoPath = ""
+        game.Capture.AudioPath = ""
+    }
+    if game.Capture.Enabled { HellfeatherHud.SetHideFps(true) }
+    if game.Capture.Enabled && game.CaptureShot == "title-campfire" { skipMenu = false }
     if game.Benchmark.Enabled {
         if !QuaxelPlatform.SupportsWindowing() {
             Print("The Ravenford benchmark requires the Windows build")
-            return
+            return false
         }
         QuaxelRenderer.PreferUncappedPresentation()
         game.StartAt = ""
@@ -205,9 +268,252 @@ Main(string [] args)
         game.LoadSlot = game.ActiveSlot
     }
     // Each run lays out a new world, except the benchmark or pinned-seed captures, which need the same one.
-    bool newWorld = !game.Benchmark.Enabled && !game.PinWorldSeed
-    game.NewWorldEachRun = newWorld
-    if !QuaxelEngine.Run(game) { return }
+    game.NewWorldEachRun = !game.Benchmark.Enabled && !game.PinWorldSeed
+    return true
+}
+
+// A script's file name without its folder or extension: Shots/ducks.qshot is "ducks".
+string ShotName(string path)
+{
+    string fileName = ""
+    for i : (long)0; i < Length(path); i++ {
+        int c = (int)CodeUnitAt(path, i)
+        if c == 47 || c == 92 { fileName = "" }
+        else { fileName = fileName + (string)char(c) }
+    }
+    return QuaxelShot.DropTail(QuaxelShot.ChangeExtension(fileName, "."), 1)
+}
+
+// Text padded with spaces to a width, for the batch table.
+string PadRight(string text, int width)
+{
+    string out = text
+    while Length(out) < (long)width { out = out + " " }
+    return out
+}
+
+// Whole seconds as "41s" or "2m 05s".
+string Duration(int seconds)
+{
+    if seconds < 60 { return QuaxelUi.FormatInt(seconds) + "s" }
+    int rest = seconds % 60
+    return QuaxelUi.FormatInt(seconds / 60) + "m " + (rest < 10 ? "0" | "") + QuaxelUi.FormatInt(rest) + "s"
+}
+
+// Seconds on the wall clock, for timing batch runs.
+int WallSeconds()
+{
+    long frequency = 0
+    long now = 0
+    if !QuaxelPlatform.GetClockFrequency(frequency) || !QuaxelPlatform.ReadClock(now) { return 0 }
+    return (int)(now / frequency)
+}
+
+// Runs several scripts, each in a fresh copy of this program, and prints a table.
+// Every script is checked before any runs. Returns the exit code: 0 all passed,
+// 1 a run failed, 2 a script failed its check or two would write one file.
+int RunBatch(string []& args, string []& scripts, string outDir, bool checkOnly, bool live, bool verify)
+{
+    Print("Batch: " + QuaxelUi.FormatInt((int)scripts.Len) + " scripts")
+    int bad = 0
+    for script : scripts {
+        HellfeatherGame checker()
+        QuaxelShotDirector validator
+        if validator.Check(checker, script) > 0 { bad++ }
+    }
+    if bad > 0 {
+        Print("Batch stopped: " + QuaxelUi.FormatInt(bad) + " of " + QuaxelUi.FormatInt((int)scripts.Len) + " scripts failed their check; nothing was run")
+        return 2
+    }
+    if checkOnly {
+        Print("All " + QuaxelUi.FormatInt((int)scripts.Len) + " scripts OK")
+        return 0
+    }
+    // Where each video goes, so two scripts cannot overwrite one file.
+    bool renders = !live && !verify
+    string [] outputs
+    string [] extras
+    for script : scripts {
+        QuaxelShotSettings settings
+        settings.Read(script)
+        string output = ""
+        string extra = ""
+        if renders {
+            if Length(outDir) > 0 { output = outDir + "/" + ShotName(script) + ".mp4" }
+            else if Length(settings.Output) > 0 { output = settings.Output }
+            else {
+                // A batch renders unattended, so a script without an output still gets one.
+                output = "Renders/" + ShotName(script) + ".mp4"
+                extra = " --out-dir Renders"
+            }
+        }
+        for i : 0; i < outputs.Len; i++ {
+            if Length(output) > 0 && QuaxelShot.Lower(outputs[i]) == QuaxelShot.Lower(output) {
+                Print("Batch stopped: " + scripts[i] + " and " + script + " would both write " + output + " (give one its own output line, or use --out-dir)")
+                return 2
+            }
+        }
+        outputs += output
+        extras += extra
+    }
+    string exe = QuaxelProcess.ExecutablePath()
+    if Length(exe) == 0 {
+        Print("Batch runs need the native build, which can start copies of itself")
+        return 2
+    }
+    // Every flag goes to each run except the ones that pick scripts.
+    string shared = ""
+    for i : 0; i < args.Len; i++ {
+        if (args[i] == "--shot-dir" || args[i] == "--shot-file") && i + 1 < args.Len {
+            i++
+            continue
+        }
+        shared = shared + " " + QuaxelProcess.Quote(args[i])
+    }
+    string [] results
+    int [] seconds
+    int failed = 0
+    int started = WallSeconds()
+    for i : 0; i < scripts.Len; i++ {
+        Print("")
+        Print("=== [" + QuaxelUi.FormatInt((int)i + 1) + "/" + QuaxelUi.FormatInt((int)scripts.Len) + "] " + scripts[i])
+        int begun = WallSeconds()
+        int code = QuaxelProcess.Run(QuaxelProcess.Quote(exe) + " --shot-file " + QuaxelProcess.Quote(scripts[i]) + shared + extras[i])
+        seconds += WallSeconds() - begun
+        if code == 0 { results += "OK" }
+        else {
+            failed++
+            results += code == 1 ? "FAILED" | (code == 2 ? "INVALID" | "CRASHED (" + QuaxelUi.FormatInt(code) + ")")
+        }
+    }
+    int nameWidth = 6
+    for script : scripts { nameWidth = Math.Max(nameWidth, (int)Length(script)) }
+    Print("")
+    Print("Batch results: " + QuaxelUi.FormatInt((int)scripts.Len - failed) + " of " + QuaxelUi.FormatInt((int)scripts.Len) + " passed in " + Duration(WallSeconds() - started))
+    for i : 0; i < scripts.Len; i++ {
+        string line = "  " + PadRight(results[i], 8) + PadRight(scripts[i], nameWidth + 2) + PadRight(Duration(seconds[i]), 8)
+        if results[i] == "OK" && Length(outputs[i]) > 0 { line = line + outputs[i] }
+        Print(line)
+    }
+    return failed > 0 ? 1 | 0
+}
+
+// Runs the shot twice without encoding video, each writing a per-step trace,
+// and compares them. True when both runs matched at every step.
+bool VerifyShotRuns(string []& args, QuaxelShotSettings& settings, string shotPath)
+{
+    string [] traces = {".duck/verify/run-1.trace", ".duck/verify/run-2.trace"}
+    for run : 0; run < 2; run++ {
+        HellfeatherGame game()
+        bool skipMenu = false
+        if !ConfigureFromArgs(game, args, settings, shotPath, false, skipMenu) {
+            QuaxelProcess.Exit(2)
+            return false
+        }
+        game.Capture.Enabled = true
+        game.Capture.DiscardFrames = true
+        game.Capture.AudioPath = ""
+        game.Capture.ShotTracePath = traces[run]
+        Print("Verify run " + QuaxelUi.FormatInt(run + 1) + " of 2")
+        if !QuaxelEngine.Run(game) {
+            Print("Shot FAILED on verify run " + QuaxelUi.FormatInt(run + 1) + ": " + shotPath)
+            return false
+        }
+    }
+    return QuaxelShotTrace.Compare(traces[0], traces[1])
+}
+
+Main(string [] args)
+{
+    Print("Hellfeather / Quaxel")
+    // Only renders the score to a file; see Source/MusicExport.dk.
+    if HellfeatherMusicExport.Wanted(args) {
+        int exported = HellfeatherMusicExport.Run(args)
+        if exported != 0 { QuaxelProcess.Exit(exported) }
+        return
+    }
+    // A movie script is read first: its output, resolution, fps and audio lines
+    // are defaults the flags below override. --check only checks it; --live
+    // plays it in a window even when it names an output.
+    string shotPath = ""
+    bool checkOnly = false
+    bool live = false
+    bool verify = false
+    bool batch = false
+    string outDir = ""
+    string [] scripts
+    QuaxelShotSettings settings
+    for i : 0; i < args.Len; i++ {
+        if args[i] == "--shot-file" && i + 1 < args.Len { scripts += args[i + 1] }
+        if args[i] == "--check" {
+            checkOnly = true
+            if i + 1 < args.Len && !HellfeatherConsole.StartsWith(args[i + 1], "--") { scripts += args[i + 1] }
+        }
+        // Every .qshot in a folder, in name order, as one batch.
+        if args[i] == "--shot-dir" && i + 1 < args.Len {
+            batch = true
+            string [] found = QuaxelFiles.List(args[i + 1], ".qshot")
+            if found.Len == 0 {
+                Print("No .qshot files in " + args[i + 1])
+                QuaxelProcess.Exit(2)
+                return
+            }
+            for script : found { scripts += script }
+        }
+        if args[i] == "--out-dir" && i + 1 < args.Len { outDir = args[i + 1] }
+        if args[i] == "--live" { live = true }
+        if args[i] == "--verify" { verify = true }
+    }
+    if batch || scripts.Len > 1 {
+        int code = RunBatch(args, scripts, outDir, checkOnly, live, verify)
+        if code != 0 { QuaxelProcess.Exit(code) }
+        return
+    }
+    if scripts.Len == 1 { shotPath = scripts[0] }
+    if (checkOnly || verify) && Length(shotPath) == 0 {
+        Print(checkOnly ? "Expected --check SCRIPT.qshot" | "Expected --verify with --shot-file SCRIPT.qshot")
+        QuaxelProcess.Exit(2)
+        return
+    }
+    if Length(shotPath) > 0 {
+        // Every run is checked first, so a typo stops it before a long render.
+        HellfeatherGame checker()
+        QuaxelShotDirector validator
+        int problems = validator.Check(checker, shotPath)
+        if problems > 0 {
+            Print("Shot FAILED check: " + QuaxelUi.FormatInt(problems) + (problems == 1 ? " problem in " | " problems in ") + shotPath)
+            QuaxelProcess.Exit(2)
+            return
+        }
+        if checkOnly {
+            Print("Shot OK: " + shotPath)
+            return
+        }
+        if !settings.Read(shotPath) {
+            QuaxelProcess.Exit(2)
+            return
+        }
+    }
+    // Two runs of the script, compared step by step; nothing is rendered to a file.
+    if verify {
+        bool same = VerifyShotRuns(args, settings, shotPath)
+        if !same { QuaxelProcess.Exit(1) }
+        return
+    }
+    HellfeatherGame game()
+    bool skipMenu = false
+    if !ConfigureFromArgs(game, args, settings, shotPath, live, skipMenu) {
+        QuaxelProcess.Exit(2)
+        return
+    }
+    bool newWorld = game.NewWorldEachRun
+    // Exit codes: 0 success, 1 the run or its shot failed, 2 bad arguments or script.
+    if !QuaxelEngine.Run(game) {
+        if Length(shotPath) > 0 { Print("Shot FAILED: " + shotPath) }
+        QuaxelProcess.Exit(1)
+        return
+    }
+    if Length(shotPath) > 0 { Print("Shot OK: " + shotPath) }
     if game.Benchmark.Enabled { game.Benchmark.Report() }
     if !QuaxelPlatform.SupportsWindowing() {
         Print("Frames")
@@ -235,7 +541,10 @@ Main(string [] args)
         next.LoadSlot = fresh ? 0 | slot
         // A new character wakes in her house in Ravenford.
         if fresh { next.StartAt = "in-home" }
-        if !QuaxelEngine.Run(next) { return }
+        if !QuaxelEngine.Run(next) {
+            QuaxelProcess.Exit(1)
+            return
+        }
         again = next.Restart
         slot = next.NextSlot
         fresh = next.NextIsNew

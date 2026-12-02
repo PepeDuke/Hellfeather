@@ -1,0 +1,208 @@
+// Renders the score as it would play in a place and a fight to a WAV file,
+// without starting the game:
+//
+//     Hellfeather.exe --export-music Mill.wav --zone HobbsMill --enemies 6 --rank Magic
+//     Hellfeather.exe --export-music Menu.wav --zone menu --seconds 90
+//     Hellfeather.exe --export-music Deep.wav --zone UndercroftDeep --enemies 1 --rank Unique --health 0.3 --stems Stems/Deep-
+//
+// --zone picks the place's band (Source/MusicPalettes.dk) by its HellfeatherZone
+// name, or "menu"; levels below ground and rooms indoors are heard under a
+// roof. --enemies is how many fight her, all of --rank, each having noticed
+// her at half the music's reach; they make the danger as MusicDanger does and
+// all die through the fight, each mourned as MusicMourn does. --health 0..1 is
+// what she has left, which makes the fight harder. Every option of
+// QuaxelMusicExport (--seconds, --seed, --water, --danger, --kills, --tempo,
+// --prefer, --stems, ...) also works and wins over what these work out.
+HellfeatherMusicExport
+#{
+    bool Wanted(string []& args)
+    {
+        for i : 0; i < args.Len; i++ {
+            if args[i] == "--export-music" { return true }
+        }
+        return false
+    }
+
+    // Writes the piece. Exit codes: 0 written, 1 a file could not be written,
+    // 2 bad arguments.
+    int Run(string []& args)
+    {
+        QuaxelMusicScene scene
+        scene.Path = "Music.wav"
+        scene.Seconds = 180
+        if !ReadScene(args, scene) { return 2 }
+        return QuaxelMusicExport.Export(scene) ? 0 | 1
+    }
+
+    // Fills the scene from the command line: the game's options first, then
+    // the engine's over them.
+    bool ReadScene(string []& args, QuaxelMusicScene& scene)
+    {
+        bool menu = false
+        HellfeatherZone zone = HellfeatherZone.Any
+        int enemies = 0
+        HellfeatherEnemyRank rank = HellfeatherEnemyRank.Normal
+        float health = 1.0
+        for i : 0; i < args.Len; i++ {
+            string option = args[i]
+            if option == "--export-music" {
+                if i + 1 >= args.Len || QuaxelMusicExport.IsOption(args[i + 1]) { return Expected("--export-music FILE.wav") }
+                i++
+                scene.Path = args[i]
+            } else if option == "--zone" {
+                if i + 1 >= args.Len { return Expected("--zone NAME") }
+                i++
+                if QuaxelShot.Lower(args[i]) == "menu" { menu = true }
+                else if !ZoneNamed(args[i], zone) {
+                    string names = "menu"
+                    for each : HellfeatherZone { names = names + " " + (string)each.Name }
+                    return Expected("--zone one of: " + names)
+                }
+            } else if option == "--enemies" {
+                if i + 1 >= args.Len || !QuaxelMusicExport.ParseWhole(args[i + 1], enemies) || enemies > 100 { return Expected("--enemies 0 to 100") }
+                i++
+            } else if option == "--rank" {
+                if i + 1 >= args.Len || !RankNamed(args[i + 1], rank) { return Expected("--rank Normal, Magic, Rare or Unique") }
+                i++
+            } else if option == "--health" {
+                if i + 1 >= args.Len || !QuaxelShot.ParseFloat(args[i + 1], health) || health < 0.0 || health > 1.0 { return Expected("--health 0 to 1") }
+                i++
+            }
+        }
+        table : HellfeatherMusicTable.Read()
+        MusicPalette palette = table.Menu
+        if !menu {
+            int found = table.Find(zone.Value)
+            if found >= 0 { palette = table.Palettes[found] }
+        }
+        FromPalette(palette, scene)
+        if !menu && Roofed(zone) { scene.Context.Interior = 1.0 }
+        if enemies > 0 {
+            // Noticed her, at half the music's reach: twice the threat, half as near.
+            float danger = (float)enemies * HellfeatherGame.MusicThreat(rank)
+            danger *= 1.0 + (1.0 - health)
+            scene.Danger = Math.Clamp(danger, 0.0, 1.0)
+            scene.Kills = enemies
+            scene.KillWeight = KillWeight(rank)
+        }
+        for i : 0; i < args.Len; i++ {
+            string option = args[i]
+            if option == "--export-music" || option == "--zone" || option == "--enemies" || option == "--rank" || option == "--health" {
+                i++
+                continue
+            }
+            if option == "--help" || option == "-h" {
+                Usage()
+                return false
+            }
+            int read = QuaxelMusicExport.ReadArg(args, i, scene)
+            if read < 0 { return false }
+            if read == 0 { return Expected("a music option instead of " + option + "; --help lists them") }
+        }
+        if scene.Verbose {
+            Print("Zone: " + (menu ? "menu" | (string)zone.Name) + ", " + (string)scene.Mode.Name + ", " + QuaxelUi.FormatInt((int)(scene.Tempo + 0.5)) + " bpm")
+            if scene.Danger > 0.0 { Print("Fight: danger " + QuaxelUi.FormatInt((int)(scene.Danger * 100.0 + 0.5)) + "%, " + QuaxelUi.FormatInt(scene.Kills) + " killed") }
+        }
+        return true
+    }
+
+    // The palette's band, mode and tempo, as MusicPalette.ApplyTo gives them.
+    FromPalette(MusicPalette& palette, QuaxelMusicScene& scene)
+    {
+        scene.Mode = palette.Mode
+        scene.Tempo = palette.Tempo > 0.0 ? palette.Tempo | 72.0
+        for instrument : QuaxelMusicInstrument { scene.Prefer(instrument, palette.Weight(instrument)) }
+    }
+
+    // Whether the zone is a room indoors or a level below ground, where the
+    // game reports the music as under a roof.
+    bool Roofed(HellfeatherZone zone)
+    {
+        if zone == HellfeatherZone.Interior { return true }
+        for realm : HellfeatherRealm {
+            if HellfeatherRealm.IsBelow(realm) && HellfeatherRealm.HallZone(realm) == zone.Value { return true }
+        }
+        return false
+    }
+
+    // How much a kill of this rank weighs, as MusicMourn has it.
+    float KillWeight(HellfeatherEnemyRank rank)
+    {
+        if rank == HellfeatherEnemyRank.Magic { return 0.2 }
+        if rank == HellfeatherEnemyRank.Rare { return 0.5 }
+        if rank == HellfeatherEnemyRank.Unique { return 1.0 }
+        return 0.1
+    }
+
+    bool ZoneNamed(string text, HellfeatherZone& found)
+    {
+        string wanted = QuaxelShot.Lower(text)
+        for each : HellfeatherZone {
+            if QuaxelShot.Lower((string)each.Name) == wanted {
+                found = each
+                return true
+            }
+        }
+        return false
+    }
+
+    bool RankNamed(string text, HellfeatherEnemyRank& found)
+    {
+        string wanted = QuaxelShot.Lower(text)
+        for each : HellfeatherEnemyRank {
+            if QuaxelShot.Lower((string)each.Name) == wanted {
+                found = each
+                return true
+            }
+        }
+        return false
+    }
+
+    Usage()
+    {
+        Print("Hellfeather --export-music FILE.wav [options]")
+        Print("  --zone NAME               the place's band, a HellfeatherZone name or menu")
+        Print("  --enemies N               how many fight her; they all die through the fight")
+        Print("  --rank NAME               Normal, Magic, Rare or Unique")
+        Print("  --health 0..1             what she has left; lower makes the fight harder")
+        QuaxelMusicExport.Usage()
+    }
+
+    -bool Expected(string what)
+    {
+        Print("Expected " + what)
+        return false
+    }
+}
+T{
+    // A zone brings its band and a roof, and enemies their danger and kills.
+    ExportTakesTheZoneAndTheEnemies()
+    {
+        string [] args = {"--export-music", "x.wav", "--zone", "undercroftdeep", "--enemies", "3", "--rank", "Magic"}
+        QuaxelMusicScene scene
+        T.IsTrue(HellfeatherMusicExport.ReadScene(args, scene))
+        T.AreEqual(scene.Path, "x.wav")
+        T.IsTrue(scene.Mode == QuaxelMusicMode.Phrygian)
+        T.AreEqual(scene.Tempo, 58.0)
+        T.AreEqual(scene.Weights[QuaxelMusicInstrument.Drone.Value], 2.0)
+        T.AreEqual(scene.Context.Interior, 1.0)
+        T.AreEqual(scene.Danger, 0.36)
+        T.AreEqual(scene.Kills, 3)
+        T.AreEqual(scene.KillWeight, 0.2)
+    }
+
+    // The engine's options win over what the game works out.
+    ExportLetsTheEngineOptionsWin()
+    {
+        string [] args = {"--export-music", "x.wav", "--zone", "Ravenford", "--enemies", "2", "--kills", "0", "--tempo", "90", "--quiet"}
+        QuaxelMusicScene scene
+        T.IsTrue(HellfeatherMusicExport.ReadScene(args, scene))
+        T.IsTrue(scene.Mode == QuaxelMusicMode.Major)
+        T.AreEqual(scene.Tempo, 90.0)
+        T.AreEqual(scene.Kills, 0)
+        T.AreEqual(scene.Context.Interior, 0.0)
+        string [] bad = {"--export-music", "x.wav", "--zone", "Atlantis"}
+        QuaxelMusicScene other
+        T.IsFalse(HellfeatherMusicExport.ReadScene(bad, other))
+    }
+}
