@@ -47,21 +47,27 @@ if (-not (Test-Path -LiteralPath $exe)) { throw "Not built: $exe" }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
 
-$number = 0
-foreach ($sample in $samples) {
-    $number++
-    $base = Join-Path $OutDir ('{0:D2}-{1}' -f $number, $sample.Name)
-    $wav = "$base.wav"
-    $log = "$base.txt"
-    Write-Host "[$number/$($samples.Count)] $($sample.Name)"
-    $started = Get-Date
-    $output = & $exe --export-music $wav @($sample.Args) --seconds $Seconds --seed $Seed
-    $code = $LASTEXITCODE
-    $output | ForEach-Object { "$_" } | Set-Content -LiteralPath $log -Encoding utf8
-    if ($code) {
-        $output | ForEach-Object { Write-Host "    $_" }
-        throw "Export of $($sample.Name) failed ($code)"
+# From the project folder, where the game finds its assets (the recorded
+# instruments in Assets/Sounds/Instruments among them).
+Push-Location $root
+try {
+    $number = 0
+    foreach ($sample in $samples) {
+        $number++
+        $base = Join-Path $OutDir ('{0:D2}-{1}' -f $number, $sample.Name)
+        $wav = "$base.wav"
+        $log = "$base.txt"
+        Write-Host "[$number/$($samples.Count)] $($sample.Name)"
+        $started = Get-Date
+        $output = & $exe --export-music $wav @($sample.Args) --seconds $Seconds --seed $Seed
+        $code = $LASTEXITCODE
+        $output | ForEach-Object { "$_" } | Set-Content -LiteralPath $log -Encoding utf8
+        if ($code) {
+            $output | ForEach-Object { Write-Host "    $_" }
+            throw "Export of $($sample.Name) failed ($code)"
+        }
+        Write-Host ('    {0} ({1:N0} s)' -f $wav, ((Get-Date) - $started).TotalSeconds)
     }
-    Write-Host ('    {0} ({1:N0} s)' -f $wav, ((Get-Date) - $started).TotalSeconds)
 }
+finally { Pop-Location }
 Write-Host "Wrote $($samples.Count) samples to $OutDir"
