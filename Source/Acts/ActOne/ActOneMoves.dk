@@ -1,0 +1,413 @@
+// Act I's enemy moves: the drakes' charge, the hop and peck, the rush, the
+// crows' dive, spitting and bolts, the Ring-Keeper's pull, Mardra and her
+// brood, and the plain melee swings of the Fenmarch's men. The moves both acts
+// share, and the step that picks one, are in Source/Enemies/EnemyMoves.dk;
+// Act II's are in Source/Acts/ActTwo/ActTwoMoves.dk.
+
+// Goodwife Mardra Hobb, Brood-Mother of the Millpond, at the bottom of the
+// Undercroft. She stalks and buffets, and every few seconds either channels
+// her ring to drag the warrior in, or calls ducklings that grow into drakes if
+// left alive. Below half health she moults: feathers storm the hall and she
+// quickens. Striking her while the ring channels staggers her.
+HellfeatherGame : QuaxelGameInstance
+{
+    -float MardraEffectTimer
+
+    // One step of an Act I move once she is in sight; false for a move that
+    // is not Act I's own, which pecks.
+    -bool StepActOneMove(QuaxelWorld& world, int i, vec3 direction, float distance, float deltaSeconds)
+    {
+        HellfeatherMove move = Enemies[i].Move
+        if move == HellfeatherMove.Charge { StepCharge(world, i, direction, distance, deltaSeconds) }
+        else if move == HellfeatherMove.HopPeck { StepHop(world, i, direction, distance, deltaSeconds) }
+        else if move == HellfeatherMove.Rush { StepRush(world, i, direction, distance, deltaSeconds) }
+        else if move == HellfeatherMove.Spit { StepRanged(world, i, direction, distance, deltaSeconds, 3.5, 7.0, false) }
+        else if move == HellfeatherMove.Bolt { StepRanged(world, i, direction, distance, deltaSeconds, 7.0, 10.5, true) }
+        else if move == HellfeatherMove.RingPull { StepRingPull(world, i, direction, distance, deltaSeconds) }
+        else if move == HellfeatherMove.Brood { StepMardra(world, i, direction, distance, deltaSeconds) }
+        else if move == HellfeatherMove.Chained {
+            FaceAlong(world, Enemies[i].VisualNode, direction)
+            StepMelee(world, i, direction, distance, deltaSeconds, 0.7, 0.0, false)
+        }
+        else if move == HellfeatherMove.WingSlam { StepMelee(world, i, direction, distance, deltaSeconds, 0.8, 1.4, true) }
+        else if move == HellfeatherMove.PoleSwing { StepMelee(world, i, direction, distance, deltaSeconds, 1.2, 0.0, true) }
+        else if move == HellfeatherMove.SackSwing {
+            if Enemies[i].Health * 4 < Enemies[i].MaxHealth {
+                // Drops the sack and runs, mouthing apologies.
+                Enemies[i].Fled = true
+                NextPhase(i, 0)
+                return true
+            }
+            StepMelee(world, i, direction, distance, deltaSeconds, 0.8, 0.0, true)
+        }
+        else if move == HellfeatherMove.Shield { StepMelee(world, i, direction, distance, deltaSeconds, 0.45, 0.0, true) }
+        else { return false }
+        return true
+    }
+
+    // The Road Drake: puff up, then a straight charge along a locked line.
+    -StepCharge(QuaxelWorld& world, int i, vec3 direction, float distance, float deltaSeconds)
+    {
+        int visual = Enemies[i].VisualNode
+        int phase = Enemies[i].Phase
+        if phase == 0 {
+            FaceAlong(world, visual, direction)
+            if distance > 5.5 || Enemies[i].Cooldown > 0.0 {
+                if distance > Enemies[i].Reach {
+                    Stride(world, i, direction, Enemies[i].Speed * Pace(i), deltaSeconds)
+                    world.PlayClip(visual, "walk")
+                } else { world.PlayClip(visual, "idle") }
+                return
+            }
+            NextPhase(i, 1)
+            WindUp(world, i, 1.0)
+            vec3 feet = world.GetPosition(Enemies[i].Node)
+            world.StartEffect(QuaxelEffectStyle.Dust(), feet, vec3(0.0, 1.0, 0.0))
+            return
+        }
+        if phase == 1 {
+            // Puffed up and holding the lean-back pose.
+            QuaxelAnimator animator = world.GetAnimator(visual)
+            if animator.Frame >= 1 { world.SetAnimationSpeed(visual, 0.0) }
+            if Enemies[i].PhaseTime < 1.0 {
+                FaceAlong(world, visual, direction)
+                Enemies[i].Aim = direction
+                return
+            }
+            NextPhase(i, 2)
+            Enemies[i].Strikes = 0
+            world.SetAnimationSpeed(visual, 2.0)
+            world.PlayClip(visual, "walk")
+            return
+        }
+        if phase == 2 {
+            vec3 before = world.GetPosition(Enemies[i].Node)
+            Stride(world, i, Enemies[i].Aim, HellfeatherMoves.ChargeSpeed, deltaSeconds)
+            vec3 after = world.GetPosition(Enemies[i].Node)
+            if Enemies[i].Strikes == 0 {
+                if SkeletonHitByMelee(world, i, 0.3, Enemies[i].Damage, true) {
+                    Enemies[i].Strikes = 1
+                } else if PlayerGap(world, i) < Enemies[i].Radius + PlayerRadius() + 0.3 {
+                    Enemies[i].Strikes = 1
+                    HitPlayer(world, i)
+                    Knock(world, after, 1.2)
+                }
+            }
+            bool blocked = Math.Hypot(after.X - before.X, after.Z - before.Z) < 0.01
+            if Enemies[i].PhaseTime >= 0.6 || blocked {
+                NextPhase(i, 3)
+                world.SetAnimationSpeed(visual, 1.0)
+                world.PlayClip(visual, "idle")
+            }
+            return
+        }
+        // Turning around: the moment to hit it.
+        if Enemies[i].PhaseTime >= 1.2 {
+            NextPhase(i, 0)
+            Enemies[i].Cooldown = 1.0
+        }
+    }
+
+    // Rooks and brood drakes: hop in, peck once, hop back out.
+    -StepHop(QuaxelWorld& world, int i, vec3 direction, float distance, float deltaSeconds)
+    {
+        int visual = Enemies[i].VisualNode
+        int phase = Enemies[i].Phase
+        if phase == 0 {
+            FaceAlong(world, visual, direction)
+            if distance > 2.8 {
+                Stride(world, i, direction, Enemies[i].Speed * Pace(i), deltaSeconds)
+                world.PlayClip(visual, "walk")
+                return
+            }
+            if Enemies[i].Cooldown > 0.0 {
+                world.PlayClip(visual, "idle")
+                return
+            }
+            NextPhase(i, 1)
+            world.PlayClip(visual, "walk")
+            return
+        }
+        if phase == 1 {
+            FaceAlong(world, visual, direction)
+            Stride(world, i, direction, HellfeatherMoves.HopSpeed, deltaSeconds)
+            if distance <= Enemies[i].Reach || Enemies[i].PhaseTime > 0.45 {
+                NextPhase(i, 2)
+                WindUp(world, i, 0.2)
+            }
+            return
+        }
+        if phase == 2 {
+            if StrikeNow(world, i) { Land(world, i, Enemies[i].Reach, Enemies[i].Damage, 0.0) }
+            if !Attacking(world, i) { NextPhase(i, 3) }
+            return
+        }
+        // Back out of reach, facing her still.
+        Stride(world, i, direction * -1.0, HellfeatherMoves.HopSpeed * 0.8, deltaSeconds)
+        world.PlayClip(visual, "walk")
+        if Enemies[i].PhaseTime > 0.35 {
+            NextPhase(i, 0)
+            Enemies[i].Cooldown = 1.1
+        }
+    }
+
+    // The Black-Honey Fiend: a sprint, two slashes, then a pause for breath.
+    -StepRush(QuaxelWorld& world, int i, vec3 direction, float distance, float deltaSeconds)
+    {
+        int visual = Enemies[i].VisualNode
+        int phase = Enemies[i].Phase
+        if phase == 0 {
+            FaceAlong(world, visual, direction)
+            if distance > 8.0 || Enemies[i].Cooldown > 0.0 {
+                world.PlayClip(visual, "idle")
+                return
+            }
+            NextPhase(i, 1)
+            return
+        }
+        if phase == 1 {
+            FaceAlong(world, visual, direction)
+            world.SetAnimationSpeed(visual, 1.8)
+            world.PlayClip(visual, "walk")
+            Stride(world, i, direction, HellfeatherMoves.RushSpeed, deltaSeconds)
+            if distance <= Enemies[i].Reach || Enemies[i].PhaseTime > 2.0 {
+                NextPhase(i, 2)
+                Enemies[i].Strikes = 0
+                WindUp(world, i, 0.25)
+            }
+            return
+        }
+        if phase == 2 {
+            if StrikeNow(world, i) {
+                Land(world, i, Enemies[i].Reach, Enemies[i].Damage, 0.0)
+                Enemies[i].Strikes++
+            }
+            if !Attacking(world, i) {
+                if Enemies[i].Strikes < 2 {
+                    FaceAlong(world, visual, direction)
+                    WindUp(world, i, 0.15)
+                } else {
+                    NextPhase(i, 3)
+                    world.PlayClip(visual, "idle")
+                }
+            }
+            return
+        }
+        // Doubled over, catching its breath.
+        if Enemies[i].PhaseTime >= 1.6 {
+            NextPhase(i, 0)
+            Enemies[i].Cooldown = 0.5
+        }
+    }
+
+    // The Gallows Rook: caws from its perch, swoops along a line, flies back.
+    -StepDive(QuaxelWorld& world, int i, vec3 player, float deltaSeconds)
+    {
+        int visual = Enemies[i].VisualNode
+        QuaxelTransform transform = world.GetTransform(Enemies[i].Node)
+        vec3 at = transform.Position
+        vec3 offset = vec3(player.X - at.X, 0.0, player.Z - at.Z)
+        float distance = offset.Length()
+        int phase = Enemies[i].Phase
+        if phase == 0 {
+            world.PlayClip(visual, "idle")
+            if distance > Enemies[i].Notice || Enemies[i].Cooldown > 0.0 { return }
+            FaceAlong(world, visual, Math.Normalize(offset))
+            NextPhase(i, 1)
+            WindUp(world, i, 0.7)
+            return
+        }
+        if phase == 1 {
+            // The caw. The line is set where she stands when it ends.
+            Enemies[i].Aim = vec3(player.X, 0.0, player.Z)
+            FaceAlong(world, visual, Math.Normalize(offset))
+            if Enemies[i].PhaseTime < 0.7 { return }
+            vec3 line = Math.Normalize(vec3(Enemies[i].Aim.X - at.X, 0.0, Enemies[i].Aim.Z - at.Z))
+            Enemies[i].Aim = vec3(Enemies[i].Aim.X + line.X * 2.0, 0.0, Enemies[i].Aim.Z + line.Z * 2.0)
+            Enemies[i].Strikes = 0
+            NextPhase(i, 2)
+            world.SetAnimationSpeed(visual, 1.0)
+            world.PlayClip(visual, "walk")
+            return
+        }
+        // Swooping to the end of the line, then home along the ground.
+        vec3 target = phase == 2 ? Enemies[i].Aim | Enemies[i].Home
+        vec3 toward = vec3(target.X - at.X, 0.0, target.Z - at.Z)
+        float left = toward.Length()
+        float speed = phase == 2 ? HellfeatherMoves.DiveSpeed | 4.0
+        if left > 0.05 {
+            vec3 along = toward * (1.0 / left)
+            float step = Math.Min(left, speed * deltaSeconds)
+            transform.Position = vec3(at.X + along.X * step, 0.0, at.Z + along.Z * step)
+            transform.Position.Y = Terrain.GroundY(transform.Position.X, transform.Position.Z) + Enemies[i].Radius
+            world.SetTransform(Enemies[i].Node, transform)
+            FaceAlong(world, visual, along)
+        }
+        if phase == 2 && Enemies[i].Strikes == 0 && PlayerGap(world, i) < 0.9 {
+            Enemies[i].Strikes = 1
+            HitPlayer(world, i)
+        }
+        if left <= 0.05 || Enemies[i].PhaseTime > 4.0 {
+            if phase == 2 { NextPhase(i, 3) }
+            else {
+                NextPhase(i, 0)
+                Enemies[i].Cooldown = 1.5
+            }
+        }
+    }
+
+    // Pond Drakes and Bladelock Arbalists: hold a band of distance, wind up, shoot.
+    -StepRanged(QuaxelWorld& world, int i, vec3 direction, float distance, float deltaSeconds, float nearest, float farthest, bool bolt)
+    {
+        int visual = Enemies[i].VisualNode
+        FaceAlong(world, visual, direction)
+        if Enemies[i].Phase == 1 {
+            // Aiming. The line follows her until just before the shot.
+            float aimSeconds = bolt ? 1.0 | 0.6
+            if Enemies[i].PhaseTime < aimSeconds - 0.2 { Enemies[i].Aim = direction }
+            if Enemies[i].PhaseTime < aimSeconds { return }
+            vec3 from = world.GetPosition(Enemies[i].Node)
+            Fire(world, from + Enemies[i].Aim * 0.6, Enemies[i].Aim, bolt, Enemies[i].Kind)
+            world.SetAnimationSpeed(visual, 1.0)
+            NextPhase(i, 0)
+            Enemies[i].Cooldown = bolt ? 2.5 | 2.6
+            return
+        }
+        if distance < nearest {
+            Stride(world, i, direction * -1.0, Enemies[i].Speed, deltaSeconds)
+            world.PlayClip(visual, "walk")
+        } else if distance > farthest {
+            Stride(world, i, direction, Enemies[i].Speed, deltaSeconds)
+            world.PlayClip(visual, "walk")
+        } else if Enemies[i].Cooldown > 0.0 {
+            world.PlayClip(visual, "idle")
+        } else {
+            NextPhase(i, 1)
+            Enemies[i].Aim = direction
+            WindUp(world, i, bolt ? 1.0 | 0.6)
+        }
+    }
+
+    // The Ring-Keeper Warden: the ring glows, she is pulled in, the cleaver falls.
+    -StepRingPull(QuaxelWorld& world, int i, vec3 direction, float distance, float deltaSeconds)
+    {
+        int visual = Enemies[i].VisualNode
+        int phase = Enemies[i].Phase
+        if phase == 1 {
+            FaceAlong(world, visual, direction)
+            if Enemies[i].PhaseTime < 0.9 { return }
+            // Pulls her to just inside his reach.
+            Knock(world, world.GetPosition(Enemies[i].Node), -Math.Max(0.0, Math.Min(3.0, distance - Enemies[i].Reach * 0.7)))
+            NextPhase(i, 2)
+            WindUp(world, i, 0.5)
+            return
+        }
+        if phase == 2 {
+            if StrikeNow(world, i) { Land(world, i, Enemies[i].Reach + 0.2, Enemies[i].Damage, 0.0) }
+            if !Attacking(world, i) {
+                NextPhase(i, 0)
+                Enemies[i].Cooldown = 1.2
+                Enemies[i].Strikes = 0
+            }
+            return
+        }
+        // Every so often the ring, otherwise an ordinary chop.
+        Enemies[i].Strikes++
+        if distance > Enemies[i].Reach && distance < 7.0 && Enemies[i].PhaseTime > 6.0 && !Attacking(world, i) {
+            NextPhase(i, 1)
+            WindUp(world, i, 0.9)
+            world.StartEffect(QuaxelEffectStyle.Sparks(), world.GetPosition(Enemies[i].Node) + vec3(0.0, 0.6, 0.0), vec3(0.0, 1.0, 0.0))
+            return
+        }
+        StepMelee(world, i, direction, distance, deltaSeconds, 0.5, 0.0, true)
+    }
+
+    -StepMardra(QuaxelWorld& world, int i, vec3 direction, float distance, float deltaSeconds)
+    {
+        int visual = Enemies[i].VisualNode
+        // After the Moult, below half health, she is faster, calls a bigger
+        // brood that grows sooner, and pulls and calls more often.
+        bool moulted = Enemies[i].Health * 2 < Enemies[i].MaxHealth
+        float pace = moulted ? 1.45 | 1.0
+        if moulted {
+            if !Quests.MardraMoulted {
+                Quests.MardraMoulted = true
+                Banner.Show("The Moult", 3.0)
+            }
+            MardraEffectTimer -= deltaSeconds
+            if MardraEffectTimer <= 0.0 {
+                ShedFeathers(world, world.GetPosition(Enemies[i].Node), 5.0, 4.0, 3)
+                MardraEffectTimer = 0.25
+            }
+        }
+        int phase = Enemies[i].Phase
+        if phase == 1 {
+            // Ring Pull, channelled. A hit now staggers her; see StrikeEnemies.
+            FaceAlong(world, visual, direction)
+            if Enemies[i].PhaseTime < 1.6 { return }
+            Knock(world, world.GetPosition(Enemies[i].Node), -Math.Max(0.0, Math.Min(5.0, distance - Enemies[i].Reach * 0.8)))
+            NextPhase(i, 0)
+            // The cleaver follows the pull at once.
+            WindUp(world, i, 0.3)
+            return
+        }
+        if phase == 2 {
+            // Brood Call.
+            if Enemies[i].PhaseTime < 1.0 { return }
+            vec3 at = world.GetPosition(Enemies[i].Node)
+            int brood = moulted ? 5 | 3
+            for n : 0; n < brood; n++ {
+                float angle = (float)n * 6.2831853 / (float)brood + Enemies[i].PhaseTime
+                int duckling = AddScripted(world, "Duckling", at.X + Math.Cos(angle) * 2.5, at.Z + Math.Sin(angle) * 2.5)
+                if duckling >= 0 { Enemies[duckling].GrowTimer = moulted ? 8.0 | 11.0 }
+            }
+            NextPhase(i, 0)
+            return
+        }
+        Enemies[i].Strikes++
+        if Enemies[i].PhaseTime > 5.5 / pace && !Attacking(world, i) {
+            // Alternates between the ring and the brood.
+            bool ring = (Enemies[i].Aim.X == 0.0)
+            Enemies[i].Aim = ring ? vec3(1.0, 0.0, 0.0) | vec3(0.0, 0.0, 0.0)
+            if ring {
+                NextPhase(i, 1)
+                WindUp(world, i, 1.6)
+                world.StartEffect(QuaxelEffectStyle.Sparks(), world.GetPosition(Enemies[i].Node) + vec3(0.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0))
+                Banner.Show("Mardra pulls at the ring", 1.5)
+            } else {
+                NextPhase(i, 2)
+                world.PlayClip(visual, "idle")
+                Banner.Show("Mardra calls her brood", 1.5)
+            }
+            return
+        }
+        if Attacking(world, i) {
+            if StrikeNow(world, i) { Land(world, i, Enemies[i].Reach, Enemies[i].Damage, 1.0) }
+            return
+        }
+        FaceAlong(world, visual, direction)
+        if distance > Enemies[i].Reach {
+            Stride(world, i, direction, Enemies[i].Speed * pace, deltaSeconds)
+            world.PlayClip(visual, "walk")
+        } else if Enemies[i].Cooldown > 0.0 {
+            world.PlayClip(visual, "idle")
+        } else {
+            WindUp(world, i, 0.5)
+            Enemies[i].Cooldown = moulted ? 0.9 | 1.15
+        }
+    }
+
+    // A duckling of the brood left alive too long becomes a Brood Drake.
+    -GrowDuckling(QuaxelWorld& world, int i)
+    {
+        if Enemies[i].Health <= 0 || !Enemies[i].Awake { return }
+        vec3 at = world.GetPosition(Enemies[i].Node)
+        Enemies[i].Health = 0
+        Enemies[i].LootDropped = true
+        world.DestroyNode(Enemies[i].Node)
+        Enemies[i].Awake = false
+        Enemies[i].Node = 0
+        Enemies[i].VisualNode = 0
+        AddScripted(world, "BroodDrake", at.X, at.Z)
+    }
+}

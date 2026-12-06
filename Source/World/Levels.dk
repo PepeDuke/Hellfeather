@@ -1,0 +1,200 @@
+// How the warrior goes between levels in both acts: the Fenmarch and the
+// Thornmere overland, the dungeons below each, and the rooms indoors. Each
+// level's enemies are kept as she left them, and each act says where she
+// comes out and what waits there (Source/Acts/ActOne/ActOneCast.dk,
+// Source/Acts/ActTwo/ActTwoCast.dk).
+HellfeatherGame : QuaxelGameInstance
+{
+    -vec3 Flat(vec3 point) { return vec3(point.X, 0.0, point.Z) }
+
+    // The first placement of a volume, or -1.
+    int PlacementOf(int volume)
+    {
+        if volume < 0 { return -1 }
+        for i : 0; i < Terrain.Placements.Len; i++ {
+            if Terrain.Placements[i].Volume == volume { return i }
+        }
+        return -1
+    }
+
+    // The middle of the first clearing of a zone, or the origin.
+    -vec3 ZoneMiddle(HellfeatherZone zone)
+    {
+        for site : Terrain.Layout.Sites {
+            if site.Module == zone { return Terrain.WorldPoint(site.X, site.Z) }
+        }
+        return vec3(0.0, 0.0, 0.0)
+    }
+
+    // How far a placed model reaches from its center along X or Z, in world
+    // units, from its voxels; Half's square when it was not placed.
+    -float ReachOf(QuaxelWorld& world, int placement, int half, bool alongZ)
+    {
+        if placement < 0 { return (float)half * QuaxelTerrain.Cell }
+        ivec3 cells = world.VolumeCells(Terrain.Placements[placement].Volume)
+        return (float)(alongZ ? cells.Z | cells.X) * Terrain.Placements[placement].VoxelSize * 0.5
+    }
+
+    // The nearest open ground to a point, in rings outward, once the terrain
+    // there has been built. The point itself if nothing is open.
+    vec3 OpenNear(vec3 point)
+    {
+        if !Terrain.CircleBlocked(point.X, point.Z, PlayerRadius() + 0.1) { return point }
+        for ring : 1; ring <= 24; ring++ {
+            float distance = (float)ring * 0.5
+            for step : 0; step < 16; step++ {
+                float angle = (float)step * 0.39269908
+                float x = point.X + Math.Cos(angle) * distance
+                float z = point.Z + Math.Sin(angle) * distance
+                if !Terrain.CircleBlocked(x, z, PlayerRadius() + 0.1) { return vec3(x, 0.0, z) }
+            }
+        }
+        return point
+    }
+
+    // The farthest clearing from the landing, by passes.
+    -vec3 Deepest()
+    {
+        int best = 0
+        for i : 0; i < Terrain.Layout.Sites.Len; i++ {
+            if Terrain.Layout.Sites[i].Depth > Terrain.Layout.Sites[best].Depth { best = i }
+        }
+        return Terrain.WorldPoint(Terrain.Layout.Sites[best].X, Terrain.Layout.Sites[best].Z)
+    }
+
+    // Moves her to another level: the old one's enemies, shots and ravens go,
+    // the terrain is built again around where she arrives, and the new one is
+    // filled. Down is true when she came by a way down.
+    bool Travel(QuaxelWorld& world, HellfeatherRealm realm, bool down)
+    {
+        vec3 arrival = ArrivalActOne(realm, down, HellfeatherRealm.Landing(realm) + vec3(0.0, 0.0, 1.5))
+        return TravelTo(world, realm, arrival, down)
+    }
+
+    // Each level's enemies while she is away, kept as she left them: the slain
+    // stay slain. Each kept enemy and encounter is marked with its level, and
+    // a kept encounter's First indexes KeptEnemies.
+    -EnemyController [] KeptEnemies
+    -int [] KeptEnemyRealm
+    -EnemyEncounter [] KeptEncounters
+    -int [] KeptEncounterRealm
+    -bool [32] Kept
+
+    // Travel to a chosen point of a level.
+    bool TravelTo(QuaxelWorld& world, HellfeatherRealm realm, vec3 arrival, bool down)
+    {
+        Talk.Close()
+        Shop.Open = false
+        Stash.Open = false
+        ClearEnemyAfflictions(world)
+        KeepLevel(Terrain.Realm)
+        ClearShots(world)
+        Ravens.Clear(world)
+        Featherfall.Stop(world)
+        ClearDebris(world)
+        Terrain.Realm = realm
+        bool inside = HellfeatherRealm.IsInterior(realm)
+        QuaxelTerrainConfig config = realm == HellfeatherRealm.Fenmarch ? FenmarchConfig() | (inside ? HellfeatherRealm.Interior(realm) | HellfeatherRealm.Undercroft(realm))
+        if realm == HellfeatherRealm.Thornmere { config = HellfeatherRealm.ThornmereConfig(TerrainSeed()) }
+        else if HellfeatherRealm.IsActTwo(realm) && !inside { config = HellfeatherRealm.Below(realm) }
+        // The levels below change with the world too; rooms indoors do not.
+        if !inside && realm != HellfeatherRealm.Fenmarch && realm != HellfeatherRealm.Thornmere { config.Seed = Reseed(config.Seed) }
+        ReadyActTwoTerrain()
+        Hindrance.Clear()
+        if !Terrain.Reconfigure(world, config, arrival) { return false }
+        arrival = OpenNear(arrival)
+        QuaxelTransform transform = world.GetTransform(PlayerNode)
+        transform.Position = StandingAt(arrival.X, arrival.Z, PlayerRadius())
+        world.SetTransform(PlayerNode, transform)
+        if realm == HellfeatherRealm.Fenmarch { SetUpFenmarchRavens(world) }
+        else if realm == HellfeatherRealm.Thornmere { SetUpThornmere(world) }
+        else if HellfeatherRealm.IsActTwo(realm) && !inside { SetUpBelowActTwo(world, realm) }
+        else if !inside { SetUpUndercroft(world, realm) }
+        bool fresh = !ReturnToLevel(realm)
+        // Nothing hostile comes indoors.
+        if fresh && !inside {
+            PopulateEnemies()
+            AddUniques()
+        }
+        ArriveActOne(world, realm, fresh, arrival)
+        if HellfeatherRealm.IsActTwo(realm) { ArriveActTwo(world, realm, fresh && !inside, arrival) }
+        if !HellfeatherRealm.IsOverland(realm) { Banner.Show(HellfeatherZoneNames.RealmName(realm), 2.5) }
+        return UpdateSpawns(world, world.GetPosition(PlayerNode))
+    }
+
+    // Moves the level's enemies and their encounters into its keeping.
+    -KeepLevel(HellfeatherRealm realm)
+    {
+        int r = realm
+        int start = (int)KeptEnemies.Len
+        for enemy : Enemies {
+            KeptEnemies += enemy
+            KeptEnemyRealm += r
+        }
+        for encounter : Spawner.Encounters {
+            EnemyEncounter kept = encounter
+            kept.First += start
+            KeptEncounters += kept
+            KeptEncounterRealm += r
+        }
+        Kept[r] = true
+        Spawner.Encounters.Clear()
+        Enemies.Clear()
+    }
+
+    // Brings back what a level held when she left it. False the first time,
+    // when there is nothing kept and the level must be rolled.
+    -bool ReturnToLevel(HellfeatherRealm realm)
+    {
+        int r = realm
+        if !Kept[r] { return false }
+        // A level's enemies were kept together, in one run.
+        int start = (int)KeptEnemies.Len
+        int count = 0
+        for i : 0; i < KeptEnemyRealm.Len; i++ {
+            if KeptEnemyRealm[i] != r { continue }
+            start = Math.Min(start, (int)i)
+            count++
+        }
+        for i : 0; i < KeptEncounters.Len; i++ {
+            if KeptEncounterRealm[i] != r { continue }
+            EnemyEncounter encounter = KeptEncounters[i]
+            int first = encounter.First
+            encounter.First = (int)Enemies.Len
+            for k : first; k < first + encounter.Count; k++ {
+                EnemyController enemy = KeptEnemies[k]
+                Enemies += enemy
+            }
+            Spawner.Encounters += encounter
+        }
+        for i : (int)KeptEncounters.Len - 1; i >= 0; i-- {
+            if KeptEncounterRealm[i] == r {
+                KeptEncounters -= [i]
+                KeptEncounterRealm -= [i]
+            } else if KeptEncounters[i].First >= start + count {
+                KeptEncounters[i].First -= count
+            }
+        }
+        for n : 0; n < count; n++ {
+            KeptEnemies -= [start]
+            KeptEnemyRealm -= [start]
+        }
+        Kept[r] = false
+        return true
+    }
+
+    // Whether the warrior is out in the wild, where feathers fall.
+    -bool InTheWild(vec3 player)
+    {
+        // At the encampment the feathers burn up before they land.
+        if Terrain.Realm == HellfeatherRealm.Thornmere { return !InCamp(player) }
+        return Terrain.Realm == HellfeatherRealm.Fenmarch && Math.Hypot(player.X, player.Z) > Ravenford.Wall + 6.0
+    }
+
+    // The uniques of the level she is on, when its enemies are first rolled.
+    // Act II's come as she arrives (ArriveActTwo).
+    AddUniques()
+    {
+        AddActOneUniques()
+    }
+}
