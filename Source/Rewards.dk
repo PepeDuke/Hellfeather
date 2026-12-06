@@ -1,0 +1,283 @@
+// Quest rewards wait in a window of their own: each item sits in a slot, and
+// she lifts it onto the cursor and drops it into her bag herself. A reward
+// that lets her choose ("one of three runes") drops the rest once she takes
+// one. A reward she leaves behind stays with whoever gave it: talking to
+// them again opens the window again. Unclaimed rewards are saved.
+
+// One reward from one person, waiting to be taken.
+HellfeatherReward
+{
+    HellfeatherPerson Person = HellfeatherPerson.None
+    HellfeatherItems [3] Items
+    int Count
+    // Only one of the items may be taken.
+    bool PickOne
+}
+
+// The window. It shows the reward at Index of the game's list; the game hands
+// it the reward each frame and carries out what was clicked.
+HellfeatherRewardWindow
+{
+    bool Open
+    // Which of the game's rewards is shown.
+    int Index = -1
+    // Who gives it, for the title.
+    string Giver
+    // The slot clicked this frame, or -1; the game moves it to the cursor.
+    int Taken = -1
+    -bool MouseHeld = true
+    -int Scale = 1
+    -int PanelX
+    -int PanelY
+
+    Show(int index, string giver)
+    {
+        Open = true
+        Index = index
+        Giver = giver
+        Taken = -1
+        MouseHeld = true
+    }
+
+    Close()
+    {
+        Open = false
+        Index = -1
+        Taken = -1
+    }
+
+    bool OverPanel(int mouseX, int mouseY)
+    {
+        if !Open { return false }
+        int x = mouseX / Scale
+        int y = mouseY / Scale
+        return x >= PanelX && y >= PanelY && x < PanelX + HellfeatherRewardWindow.Width && y < PanelY + HellfeatherRewardWindow.Height
+    }
+
+    bool Captures(int mouseX, int mouseY) { return OverPanel(mouseX, mouseY) }
+
+    -bool Inside(int px, int py, int x, int y, int w, int h) { return px >= x && py >= y && px < x + w && py < y + h }
+
+    // The top left of a slot, in UI grid pixels.
+    -int SlotX(int slot, int count)
+    {
+        int size = HellfeatherRewardWindow.SlotSize
+        int gap = HellfeatherRewardWindow.SlotGap
+        int all = count * size + (count - 1) * gap
+        return PanelX + (HellfeatherRewardWindow.Width - all) / 2 + slot * (size + gap)
+    }
+
+    -int SlotY() { return PanelY + 34 }
+
+    // Draws the reward and notes a click. Held is the item on the cursor: a
+    // slot can be taken only with an empty hand.
+    Update(QuaxelUi& ui, int width, int height, int mouseX, int mouseY, bool down, HellfeatherReward reward, HellfeatherItems held)
+    {
+        bool pressed = down && !MouseHeld
+        MouseHeld = down
+        Taken = -1
+        if !Open { return }
+        Scale = ui.ScaleFor(width, height)
+        int gridHeight = height / Scale
+        int wide = HellfeatherRewardWindow.Width
+        int tall = HellfeatherRewardWindow.Height
+        // On the left, like the shop, with the bag open on the right.
+        PanelX = HellfeatherInventoryScreen.Margin
+        PanelY = Math.Max(2, (gridHeight - tall) / 2 - 10)
+        int px = mouseX / Scale
+        int py = mouseY / Scale
+        ui.OverlayRect(PanelX - 1, PanelY - 1, wide + 2, tall + 2, 0xFF5A4636)
+        ui.OverlayRect(PanelX, PanelY, wide, tall, 0xF00C0A0A)
+        string title = "A reward from " + Giver
+        ui.OverlayText(PanelX + (wide - (int)Length(title) * 6) / 2, PanelY + 6, title, 0xFFE0B860)
+        string ask = reward.PickOne ? "Choose one and drag it to your bag" | "Drag it to your bag"
+        if reward.Count > 1 && !reward.PickOne { ask = "Drag them to your bag" }
+        ui.OverlayText(PanelX + (wide - (int)Length(ask) * 6) / 2, PanelY + 18, ask, 0xFFA89880)
+        int cell = HellfeatherInventoryArt.Cell
+        int size = HellfeatherRewardWindow.SlotSize
+        int hovered = -1
+        for i : 0; i < reward.Count; i++ {
+            int x = SlotX(i, reward.Count)
+            int y = SlotY()
+            bool over = Inside(px, py, x, y, size, size)
+            if over { hovered = i }
+            bool can = held == HellfeatherItems.None
+            ui.OverlayRect(x, y, size, size, over && can ? (uint)0xFFC8963C | (uint)0xFF4A3C30)
+            ui.OverlayRect(x + 1, y + 1, size - 2, size - 2, over && can ? (uint)0xF0301A10 | (uint)0xF0161210)
+            HellfeatherItems item = reward.Items[i]
+            HellfeatherItemKind kind = HellfeatherItems.Get(item)
+            int w = kind.Width * cell
+            int h = kind.Height * cell
+            int ix = x + (size - w) / 2
+            int iy = y + (size - h) / 2
+            ui.OverlayOutlinedSprite(ix, iy, HellfeatherInventoryArt.IconX(item), HellfeatherInventoryArt.IconY(item), w, h, HellfeatherInventoryArt.IconOutline)
+            if over && pressed && can { Taken = i }
+        }
+        // What the hovered item is.
+        int infoY = SlotY() + size + 8
+        if hovered >= 0 {
+            HellfeatherItemKind kind = HellfeatherItems.Get(reward.Items[hovered])
+            ui.OverlayText(PanelX + (wide - (int)Length(kind.Name) * 6) / 2, infoY, kind.Name, HellfeatherItemMods.NameColor(reward.Items[hovered], HellfeatherRarity.Common))
+            ui.OverlayText(PanelX + (wide - (int)Length(kind.Detail) * 6) / 2, infoY + 11, kind.Detail, 0xFFC8CCD4)
+        } else if held != HellfeatherItems.None {
+            string full = "Put down what you hold first"
+            ui.OverlayText(PanelX + (wide - (int)Length(full) * 6) / 2, infoY, full, 0xFF8C8880)
+        }
+        // Later: closes, and the reward waits with the giver.
+        int laterY = PanelY + tall - 20
+        bool overLater = Inside(px, py, PanelX + 4, laterY, wide - 8, 16)
+        ui.OverlayRect(PanelX + 4, laterY, wide - 8, 16, overLater ? (uint)0xFFC8963C | (uint)0xFF4A3C30)
+        ui.OverlayRect(PanelX + 5, laterY + 1, wide - 10, 14, 0xE0100C0B)
+        string later = "Later"
+        ui.OverlayText(PanelX + (wide - (int)Length(later) * 6) / 2, laterY + 5, later, overLater ? (uint)0xFFF4D894 | (uint)0xFFA89880)
+        if overLater && pressed { Close() }
+    }
+}
+#{
+    // In UI grid pixels.
+    #int Width = 196
+    #int Height = 150
+    #int SlotSize = 56
+    #int SlotGap = 6
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    // Rewards given and not yet taken, at most one per person at a time.
+    HellfeatherReward [] Rewards
+    HellfeatherRewardWindow RewardWindow
+
+    // Index of the person's waiting reward, or -1.
+    int RewardOf(HellfeatherPerson person)
+    {
+        for i : 0; i < Rewards.Len; i++ {
+            if Rewards[i].Person == person { return (int)i }
+        }
+        return -1
+    }
+
+    bool HasReward(HellfeatherPerson person) { return RewardOf(person) >= 0 }
+
+    // Puts items up as a reward from a person and opens the window on it. A
+    // reward of theirs still waiting gets the new items too.
+    OfferReward(HellfeatherPerson person, HellfeatherItems a, HellfeatherItems b, HellfeatherItems c, bool pickOne)
+    {
+        int index = RewardOf(person)
+        if index < 0 {
+            HellfeatherReward reward
+            reward.Person = person
+            reward.PickOne = pickOne
+            Rewards += reward
+            index = (int)Rewards.Len - 1
+        }
+        HellfeatherItems [3] items = {a, b, c}
+        for item : items {
+            if item == HellfeatherItems.None || Rewards[index].Count >= 3 { continue }
+            Rewards[index].Items[Rewards[index].Count] = item
+            Rewards[index].Count++
+        }
+        OpenReward(person)
+    }
+
+    // Opens the window on the person's reward, and the bag beside it.
+    OpenReward(HellfeatherPerson person)
+    {
+        int index = RewardOf(person)
+        if index < 0 { return }
+        Talk.Close()
+        Shop.Open = false
+        Stash.Open = false
+        Inventory.Open = true
+        RewardWindow.Show(index, PersonName(person))
+    }
+
+    // A short name for the window's title.
+    string PersonName(HellfeatherPerson person)
+    {
+        int spot = People.FindPerson(person)
+        if spot >= 0 { return People.Spots[spot].Title }
+        return (string)person.Name
+    }
+
+    // Takes one item of a reward onto the cursor. False with a full hand.
+    bool TakeReward(int index, int slot)
+    {
+        if Inventory.Items.Held != HellfeatherItems.None { return false }
+        HellfeatherItems item = RemoveReward(index, slot)
+        if item == HellfeatherItems.None { return false }
+        Inventory.Items.ReplaceHeld(item)
+        return true
+    }
+
+    // Takes a reward's item straight into the bag, as the tests do. False
+    // when the bag has no room; the reward then stays.
+    bool TakeRewardIntoBag(HellfeatherPerson person, int slot)
+    {
+        int index = RewardOf(person)
+        if index < 0 || slot < 0 || slot >= Rewards[index].Count { return false }
+        HellfeatherItemMods none
+        none.Clear()
+        if !Inventory.Items.AddWith(Rewards[index].Items[slot], none) { return false }
+        RemoveReward(index, slot)
+        return true
+    }
+
+    // Takes an item out of a reward and returns it. A pick-one reward is spent
+    // at once; otherwise the reward goes when its last item does.
+    -HellfeatherItems RemoveReward(int index, int slot)
+    {
+        if index < 0 || index >= Rewards.Len || slot < 0 || slot >= Rewards[index].Count { return HellfeatherItems.None }
+        HellfeatherItems item = Rewards[index].Items[slot]
+        if Rewards[index].PickOne { Rewards[index].Count = 0 }
+        else {
+            for i : slot; i < Rewards[index].Count - 1; i++ { Rewards[index].Items[i] = Rewards[index].Items[i + 1] }
+            Rewards[index].Count--
+            Rewards[index].Items[Rewards[index].Count] = HellfeatherItems.None
+        }
+        if Rewards[index].Count == 0 {
+            Rewards -= [index]
+            RewardWindow.Close()
+        }
+        return item
+    }
+
+    // Runs each frame before the bag, so the item lifted is drawn over it.
+    -UpdateRewardWindow(QuaxelUi& ui, int width, int height, int mouseX, int mouseY, bool down)
+    {
+        if RewardWindow.Open && (RewardWindow.Index < 0 || RewardWindow.Index >= Rewards.Len) { RewardWindow.Close() }
+        // Closing the bag sets the reward aside for later.
+        if RewardWindow.Open && !Inventory.Open { RewardWindow.Close() }
+        HellfeatherReward shown
+        if RewardWindow.Open { shown = Rewards[RewardWindow.Index] }
+        RewardWindow.Update(ui, width, height, mouseX, mouseY, down, shown, Inventory.Items.Held)
+        if RewardWindow.Taken >= 0 { TakeReward(RewardWindow.Index, RewardWindow.Taken) }
+    }
+}
+T{
+    APickOneRewardIsSpentByTakingOne()
+    {
+        HellfeatherGame game()
+        game.OfferReward(HellfeatherPerson.Matthew, HellfeatherItems.RuneCleave, HellfeatherItems.RuneDash, HellfeatherItems.RuneWarCry, true)
+        T.IsTrue(game.HasReward(HellfeatherPerson.Matthew))
+        T.IsTrue(game.RewardWindow.Open)
+        T.IsTrue(game.TakeReward(0, 1))
+        T.IsTrue(game.Inventory.Items.Held == HellfeatherItems.RuneDash)
+        T.IsFalse(game.HasReward(HellfeatherPerson.Matthew))
+        T.IsFalse(game.RewardWindow.Open)
+    }
+
+    ARewardLeftBehindWaitsWithTheGiver()
+    {
+        HellfeatherGame game()
+        game.OfferReward(HellfeatherPerson.Agnet, HellfeatherItems.BlankRune, HellfeatherItems.BlankRune, HellfeatherItems.BlankRune, false)
+        game.RewardWindow.Close()
+        T.IsTrue(game.HasReward(HellfeatherPerson.Agnet))
+        T.IsTrue(game.TakeRewardIntoBag(HellfeatherPerson.Agnet, 0))
+        T.AreEqual(game.Inventory.Items.CountOf(HellfeatherItems.BlankRune), 1)
+        T.IsTrue(game.HasReward(HellfeatherPerson.Agnet))
+        T.IsTrue(game.TakeRewardIntoBag(HellfeatherPerson.Agnet, 0))
+        T.IsTrue(game.TakeRewardIntoBag(HellfeatherPerson.Agnet, 0))
+        T.IsFalse(game.HasReward(HellfeatherPerson.Agnet))
+        T.AreEqual(game.Inventory.Items.CountOf(HellfeatherItems.BlankRune), 3)
+    }
+}

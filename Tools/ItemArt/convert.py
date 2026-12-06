@@ -181,6 +181,38 @@ def convert(image, width, height, colors, codes, shadows=True, fill=False, line=
     return smooth(strip_edge_lines(grid))
 
 
+def join_tips(rows):
+    """A bow's limb and its string meet at both ends, which the scale-down can
+    leave apart. The top of each half of the picture is joined to the top of
+    the other, and the bottoms the same, by a line in the limb's color."""
+    grid = [list(r) for r in rows]
+    cells = [(x, y) for y, row in enumerate(grid) for x, c in enumerate(row) if c != '.']
+    if not cells:
+        return rows
+    top = min(y for _, y in cells)
+    bottom = max(y for _, y in cells)
+
+    def line(a, b):
+        steps = max(abs(b[0] - a[0]), abs(b[1] - a[1]))
+        code = grid[a[1]][a[0]] if grid[a[1]][a[0]] != 'k' else grid[b[1]][b[0]]
+        for i in range(1, steps):
+            x = round(a[0] + (b[0] - a[0]) * i / steps)
+            y = round(a[1] + (b[1] - a[1]) * i / steps)
+            if grid[y][x] == '.':
+                grid[y][x] = code
+
+    # Each end: the cells in its three outermost rows, split at their own
+    # middle; the outermost cell of each side, nearest the middle, are the tips.
+    for end, rank in ((top, 1), (bottom, -1)):
+        near = [c for c in cells if abs(c[1] - end) <= 2]
+        middle = (min(x for x, _ in near) + max(x for x, _ in near)) / 2
+        left = [c for c in near if c[0] < middle]
+        right = [c for c in near if c[0] >= middle]
+        if left and right:
+            line(min(left, key=lambda c: (rank * c[1], -c[0])), min(right, key=lambda c: (rank * c[1], c[0])))
+    return [''.join(r) for r in grid]
+
+
 def smooth(rows, passes=2):
     """A lone cell whose neighbours mostly agree on another color takes theirs."""
     grid = [list(r) for r in rows]
@@ -305,10 +337,13 @@ def main():
     pad = '.' * MARGIN
 
     def picture(name, item, width, height):
-        image = prepare(Image.open(ROOT / 'Assets/ItemArt' / f'{name}.png').convert('RGB'), item)
+        # An item may be drawn from another's image, recolored by its own palette.
+        image = prepare(Image.open(ROOT / 'Assets/ItemArt' / f"{item.get('image', name)}.png").convert('RGB'), item)
         codes = [c for c in item.get('colors', ''.join(colors)) if c in colors]
         # Pale steel touching the background can pass for shadow; such items set "shadow": false.
-        return convert(image, width, height, colors, codes, item.get('shadow', True), item.get('fill', False), item.get('line', LINE))
+        rows = convert(image, width, height, colors, codes, item.get('shadow', True), item.get('fill', False), item.get('line', LINE))
+        # A bow's string meets its limb at both ends.
+        return join_tips(rows) if item.get('join_tips', False) else rows
 
     def framed(rows, width):
         return [pad * (width + 2)] * MARGIN + [pad + r + pad for r in rows] + [pad * (width + 2)] * MARGIN

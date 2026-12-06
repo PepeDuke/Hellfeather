@@ -1,0 +1,690 @@
+// Bows, quivers and arrows, and the Hunt runes that shoot them.
+//
+// A bow takes both hands: it is worn in the main hand, and the off hand takes
+// only a quiver while it is worn. Putting on a bow sends a shield or wand to
+// the bag; putting on anything else in either hand sends the bow, or the
+// quiver, there too, and nothing changes when the bag has no room.
+//
+// A quiver has pockets like a belt, two to four by its tier, each holding one
+// kind of arrow up to ArrowStack. Every shot takes an arrow from the first
+// pocket that has one and adds that arrow's bonus. With none left she still
+// shoots plain arrows: arrows add damage and an element, they never stop her.
+// Picked-up arrows fill the quiver's pockets first, then the bag.
+
+HellfeatherArrows
+#{
+    // How many arrows one bag cell or quiver pocket holds.
+    #int Stack = 40
+}
+
+HellfeatherItems
+#{
+    bool IsBow(HellfeatherItems item) { return item == HellfeatherItems.HuntingBow || item == HellfeatherItems.Longbow || item == HellfeatherItems.Ravenbow }
+
+    bool IsQuiver(HellfeatherItems item) { return item == HellfeatherItems.HideQuiver || item == HellfeatherItems.FletchedQuiver || item == HellfeatherItems.RavenQuiver }
+
+    bool IsArrow(HellfeatherItems item) { return item == HellfeatherItems.FireArrows || item == HellfeatherItems.FrostArrows || item == HellfeatherItems.BarbedArrows || item == HellfeatherItems.BoneArrows }
+
+    bool IsBowItem(HellfeatherItems item) { return IsBow(item) || IsQuiver(item) || IsArrow(item) }
+
+    // How many arrow pockets a quiver opens.
+    int QuiverPockets(HellfeatherItems quiver)
+    {
+        if quiver == HellfeatherItems.HideQuiver { return 2 }
+        if quiver == HellfeatherItems.FletchedQuiver { return 3 }
+        if quiver == HellfeatherItems.RavenQuiver { return 4 }
+        return 0
+    }
+
+    // The flat damage a quiver adds to every arrow.
+    int QuiverDamage(HellfeatherItems quiver)
+    {
+        if quiver == HellfeatherItems.HideQuiver { return 2 }
+        if quiver == HellfeatherItems.FletchedQuiver { return 5 }
+        if quiver == HellfeatherItems.RavenQuiver { return 9 }
+        return 0
+    }
+
+    // What one arrow adds to the shot that takes it.
+    ArrowBonus(HellfeatherItems arrow, int& physical, int& fire, int& cold, bool& burn)
+    {
+        if arrow == HellfeatherItems.FireArrows {
+            fire += 6
+            burn = true
+        }
+        if arrow == HellfeatherItems.FrostArrows { cold += 7 }
+        if arrow == HellfeatherItems.BarbedArrows { physical += 8 }
+        if arrow == HellfeatherItems.BoneArrows {
+            physical += 4
+            cold += 4
+        }
+    }
+
+    // The color an arrow's head and trail take, as 0xRRGGBB.
+    int ArrowTint(HellfeatherItems arrow)
+    {
+        if arrow == HellfeatherItems.FireArrows { return 0xF07818 }
+        if arrow == HellfeatherItems.FrostArrows { return 0x6CC8F8 }
+        if arrow == HellfeatherItems.BarbedArrows { return 0xC0C8CC }
+        if arrow == HellfeatherItems.BoneArrows { return 0xE8DEC4 }
+        return 0x98A2A8
+    }
+
+    // A quiver's kind, worn in the off hand: it adds its damage to every arrow.
+    -HellfeatherItemKind MakeQuiver(string title, string detail, int price, HellfeatherItems item)
+    {
+        kind : Make(title, detail, 1, 3, HellfeatherGear.Shield, price)
+        kind.Bonus.BowDamage = QuiverDamage(item)
+        return kind
+    }
+}
+
+HellfeatherStats
+{
+    // Flat damage the quiver adds to each arrow.
+    int BowDamage
+}
+
+HellfeatherItemMods
+{
+    // Fills a quiver's pockets with arrows: a pocket of the same kind first,
+    // then an empty one. Returns how many did not fit.
+    int StoreArrows(int pockets, HellfeatherItems arrow, int amount)
+    {
+        for pass : 0; pass < 2; pass++ {
+            for p : 0; p < Math.Min(pockets, 4); p++ {
+                if amount <= 0 { return 0 }
+                bool same = Potions[p] == arrow && Arrows[p] > 0
+                bool empty = Potions[p] == HellfeatherItems.None || Arrows[p] <= 0
+                if (pass == 0 && !same) || (pass == 1 && !empty) { continue }
+                int take = Math.Min(HellfeatherArrows.Stack - (same ? Arrows[p] | 0), amount)
+                if take <= 0 { continue }
+                Arrows[p] = (same ? Arrows[p] | 0) + take
+                Potions[p] = arrow
+                amount -= take
+            }
+        }
+        return amount
+    }
+
+    // How many more of an arrow the pockets have room for.
+    int ArrowRoom(int pockets, HellfeatherItems arrow)
+    {
+        int room = 0
+        for p : 0; p < Math.Min(pockets, 4); p++ {
+            if Potions[p] == HellfeatherItems.None || Arrows[p] <= 0 { room += HellfeatherArrows.Stack }
+            else if Potions[p] == arrow { room += HellfeatherArrows.Stack - Arrows[p] }
+        }
+        return room
+    }
+
+    // Takes one arrow from the first pocket that has any, or gives None.
+    HellfeatherItems TakeArrow(int pockets)
+    {
+        for p : 0; p < Math.Min(pockets, 4); p++ {
+            if Potions[p] == HellfeatherItems.None || Arrows[p] <= 0 { continue }
+            arrow : Potions[p]
+            Arrows[p]--
+            if Arrows[p] <= 0 { Potions[p] = HellfeatherItems.None }
+            return arrow
+        }
+        return HellfeatherItems.None
+    }
+
+    // A new quiver takes over the arrows of the one it replaces, as many as
+    // its pockets hold; the rest stay in the old one.
+    TakeArrowsFrom(HellfeatherItemMods& from, int fromPockets, int pockets)
+    {
+        for p : 0; p < Math.Min(fromPockets, 4); p++ {
+            if from.Potions[p] == HellfeatherItems.None || from.Arrows[p] <= 0 { continue }
+            int rest = StoreArrows(pockets, from.Potions[p], from.Arrows[p])
+            from.Arrows[p] = rest
+            if rest <= 0 { from.Potions[p] = HellfeatherItems.None }
+        }
+    }
+}
+
+HellfeatherInventory
+{
+    bool BowWorn() { return HellfeatherItems.IsBow(Equipped[HellfeatherSlot.MainHand]) }
+
+    // The quiver's open pockets: none without a bow and a quiver.
+    int QuiverSlots() { return BowWorn() ? HellfeatherItems.QuiverPockets(Equipped[HellfeatherSlot.OffHand]) | 0 }
+
+    HellfeatherItems QuiverArrow(int pocket)
+    {
+        if pocket < 0 || pocket >= QuiverSlots() || EquippedMods[HellfeatherSlot.OffHand].Arrows[pocket] <= 0 { return HellfeatherItems.None }
+        return EquippedMods[HellfeatherSlot.OffHand].Potions[pocket]
+    }
+
+    int QuiverCount(int pocket)
+    {
+        if QuiverArrow(pocket) == HellfeatherItems.None { return 0 }
+        return EquippedMods[HellfeatherSlot.OffHand].Arrows[pocket]
+    }
+
+    // Every arrow in the quiver, of all kinds.
+    int ArrowsInQuiver()
+    {
+        int total = 0
+        for p : 0; p < QuiverSlots(); p++ { total += QuiverCount(p) }
+        return total
+    }
+
+    int QuiverRoom(HellfeatherItems arrow) { return EquippedMods[HellfeatherSlot.OffHand].ArrowRoom(QuiverSlots(), arrow) }
+
+    // Puts arrows in the quiver. Returns how many did not fit.
+    int PutInQuiver(HellfeatherItems arrow, int amount)
+    {
+        if !HellfeatherItems.IsArrow(arrow) { return amount }
+        return EquippedMods[HellfeatherSlot.OffHand].StoreArrows(QuiverSlots(), arrow, amount)
+    }
+
+    // One arrow for a shot, or None when the quiver is empty.
+    HellfeatherItems TakeArrow() { return EquippedMods[HellfeatherSlot.OffHand].TakeArrow(QuiverSlots()) }
+
+    // How many of an arrow the bag could take: room in its stacks and in
+    // every free cell.
+    int BagArrowRoom(HellfeatherItems arrow)
+    {
+        int room = 0
+        for entry : Bag {
+            if entry.Item == arrow { room += HellfeatherArrows.Stack - entry.Mods.Amount() }
+        }
+        for x : 0; x < HellfeatherInventory.Columns; x++ {
+            for y : 0; y < HellfeatherInventory.Rows; y++ {
+                if IsFree(arrow, x, y) { room += HellfeatherArrows.Stack }
+            }
+        }
+        return room
+    }
+
+    // Arrows go to the quiver first and the bag after, all of them or none.
+    -bool AddArrows(HellfeatherItems arrow, int amount)
+    {
+        if QuiverRoom(arrow) + BagArrowRoom(arrow) < amount { return false }
+        int rest = PutInQuiver(arrow, amount)
+        return rest <= 0 || AddStack(arrow, rest) == 0
+    }
+
+    // A click on a quiver pocket: arrows on the cursor go in, as many as it
+    // holds, or swap with arrows of another kind; with nothing on the cursor
+    // the pocket's arrows are lifted.
+    bool ClickQuiverPocket(int pocket)
+    {
+        if pocket < 0 || pocket >= QuiverSlots() { return false }
+        inside : QuiverArrow(pocket)
+        int count = QuiverCount(pocket)
+        if Held == HellfeatherItems.None {
+            if inside == HellfeatherItems.None { return false }
+            Held = inside
+            HeldMods.Clear()
+            HeldMods.Stack = count
+            EquippedMods[HellfeatherSlot.OffHand].Potions[pocket] = HellfeatherItems.None
+            EquippedMods[HellfeatherSlot.OffHand].Arrows[pocket] = 0
+            return true
+        }
+        if !HellfeatherItems.IsArrow(Held) { return false }
+        if inside == HellfeatherItems.None || inside == Held {
+            int move = Math.Min(HellfeatherArrows.Stack - count, HeldMods.Amount())
+            if move <= 0 { return false }
+            EquippedMods[HellfeatherSlot.OffHand].Potions[pocket] = Held
+            EquippedMods[HellfeatherSlot.OffHand].Arrows[pocket] = count + move
+            if move >= HeldMods.Amount() { ClearHeld() }
+            else { HeldMods.Stack = HeldMods.Amount() - move }
+            return true
+        }
+        // Another kind: the two swap.
+        int held = HeldMods.Amount()
+        EquippedMods[HellfeatherSlot.OffHand].Potions[pocket] = Held
+        EquippedMods[HellfeatherSlot.OffHand].Arrows[pocket] = Math.Min(held, HellfeatherArrows.Stack)
+        Held = inside
+        HeldMods.Clear()
+        HeldMods.Stack = count
+        return true
+    }
+
+    // The other hand's slot a change to a hand would empty, or -1: a bow
+    // pushes out a shield or wand, anything but a bow pushes out a quiver,
+    // and anything but a quiver in the off hand pushes out the bow.
+    int DisplacedBy(HellfeatherSlot slot, HellfeatherItems held)
+    {
+        main : Equipped[HellfeatherSlot.MainHand]
+        off : Equipped[HellfeatherSlot.OffHand]
+        if slot == HellfeatherSlot.MainHand {
+            if HellfeatherItems.IsBow(held) && off != HellfeatherItems.None && !HellfeatherItems.IsQuiver(off) { return HellfeatherSlot.OffHand.Value }
+            if !HellfeatherItems.IsBow(held) && HellfeatherItems.IsQuiver(off) && (held != HellfeatherItems.None || main != HellfeatherItems.None) { return HellfeatherSlot.OffHand.Value }
+        }
+        if slot == HellfeatherSlot.OffHand && held != HellfeatherItems.None && !HellfeatherItems.IsQuiver(held) && HellfeatherItems.IsBow(main) { return HellfeatherSlot.MainHand.Value }
+        return -1
+    }
+
+    // Moves what a slot wears to the bag. False, changing nothing, without room.
+    bool StowSlot(HellfeatherSlot slot)
+    {
+        item : Equipped[slot]
+        if item == HellfeatherItems.None { return true }
+        if !PlaceNew(item, EquippedMods[slot]) { return false }
+        Equipped[slot] = HellfeatherItems.None
+        EquippedMods[slot].Clear()
+        return true
+    }
+}
+
+// An arrow in flight. A falling one is a Volley arrow coming down from above,
+// which strikes all around where it lands. A piercing one goes through every
+// enemy in its way, each once.
+HellfeatherArrowShot
+{
+    int Node
+    vec3 Position
+    vec3 Velocity
+    float Life
+    int Physical
+    int Fire
+    int Cold
+    bool Burn
+    bool Pierce
+    bool Falling
+    int [16] Hit
+    int HitCount
+}
+
+HellfeatherRunes
+#{
+    // Arrow speed in world units per second, and how long one flies.
+    #float ArrowSpeed = 24.0
+    #float ArrowLife = 0.8
+    #float VolleyReach = 7.0
+    #float VolleyMaxReach = 14.0
+    #float VolleyRadius = 2.6
+    #float VolleyBlast = 1.1
+    #float MultishotSpread = 0.26
+
+    int PiercingPercent(int power) { return Math.Max(1, power * 110 / 100) }
+
+    int MultishotPercent(int power) { return Math.Max(1, power * 55 / 100) }
+
+    int VolleyArrows(int power) { return Math.Max(6, 10 * power / 100) }
+
+    int VolleyPercent(int power) { return Math.Max(1, power * 45 / 100) }
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    HellfeatherArrowShot [] ArrowShots
+    -int ArrowVolume = -1
+    -QuaxelRandom VolleyRandom
+
+    bool BowEquipped() { return Inventory.Items.BowWorn() }
+
+    // A shot's damage: the bow's roll at Percent of the weapon, the quiver's
+    // bonus, her elements, and what the arrow taken adds. Takes the arrow.
+    -int ArrowDamage(int percent, int combo, int& fire, int& cold, bool& burn)
+    {
+        stats : Stats()
+        HellfeatherDamageRange range = stats.Damage().Times(percent).Times(combo)
+        if WarCrySeconds > 0.0 { range = range.Times(200) }
+        int physical = Math.Max(1, range.Roll(CombatRoll())) + stats.BowDamage
+        fire = stats.FireDamage
+        cold = stats.ColdDamage
+        burn = false
+        HellfeatherItems.ArrowBonus(Inventory.Items.TakeArrow(), physical, fire, cold, burn)
+        return physical
+    }
+
+    // Where she shoots: at the mouse, else at the nearest enemy in range,
+    // else ahead.
+    -vec3 BowAim(QuaxelWorld& world, vec3 direction)
+    {
+        vec3 aim = vec3(0.0, 0.0, 0.0)
+        if TryMouseAim(world, aim) { return aim }
+        vec3 origin = world.GetPosition(PlayerNode)
+        int near = NearestLivingEnemy(world, origin, HellfeatherRunes.ArrowSpeed * HellfeatherRunes.ArrowLife)
+        if near >= 0 {
+            vec3 enemy = world.GetPosition(Enemies[near].Node)
+            vec3 toward = vec3(enemy.X - origin.X, 0.0, enemy.Z - origin.Z)
+            if toward.Length() > 0.05 { return Math.Normalize(toward) }
+        }
+        return AimDirection(world, direction)
+    }
+
+    // A thin arrow: a wooden shaft along +Z, a steel head and pale fletching.
+    -int ArrowModel(QuaxelWorld& world)
+    {
+        if ArrowVolume >= 0 { return ArrowVolume }
+        int volume = world.CreateVolume(3, 3, 12)
+        if volume < 0 { return -1 }
+        for z : 1; z < 10; z++ { world.SetVoxel(volume, 1, 1, z, HellfeatherArt.Rgb(z % 3 == 0 ? 0x6b4326 | 0x96683a)) }
+        world.SetVoxel(volume, 1, 1, 10, HellfeatherArt.Rgb(0xd9e1e4))
+        world.SetVoxel(volume, 1, 1, 11, HellfeatherArt.Rgb(0xd9e1e4))
+        world.SetVoxel(volume, 0, 1, 10, HellfeatherArt.Rgb(0x98a2a8))
+        world.SetVoxel(volume, 2, 1, 10, HellfeatherArt.Rgb(0x98a2a8))
+        for z : 0; z < 3; z++ {
+            world.SetVoxel(volume, 0, 1, z, HellfeatherArt.Rgb(0xd8cfb8))
+            world.SetVoxel(volume, 2, 1, z, HellfeatherArt.Rgb(0xd8cfb8))
+            world.SetVoxel(volume, 1, 2, z, HellfeatherArt.Rgb(0xa8946c))
+        }
+        ArrowVolume = volume
+        return volume
+    }
+
+    -SpawnArrow(QuaxelWorld& world, vec3 start, vec3 velocity, int physical, int fire, int cold, bool burn, bool pierce, bool falling)
+    {
+        int node = world.CreateNode()
+        QuaxelTransform pose = QuaxelTransform.Make(start, vec3(0.06, 0.06, 0.06))
+        vec3 flat = vec3(velocity.X, 0.0, velocity.Z)
+        if flat.Length() > 0.01 {
+            flat = Math.Normalize(flat)
+            pose.FacingX = flat.X
+            pose.FacingZ = flat.Z
+        }
+        // A falling arrow points down: pitched until its head, +Z, faces -Y.
+        if falling {
+            quat down = quat.FromEuler(1.5707963, 0.0, 0.0)
+            vec3 head = down.Rotate(vec3(0.0, 0.0, 1.0))
+            pose.Rotation = head.Y < 0.0 ? down | quat.FromEuler(-1.5707963, 0.0, 0.0)
+        }
+        world.AttachTransform(node, pose)
+        world.SetCatchesEffects(node, false)
+        int volume = ArrowModel(world)
+        if volume >= 0 { world.AttachVoxels(node, volume) }
+        HellfeatherArrowShot shot
+        shot.Node = node
+        shot.Position = start
+        shot.Velocity = velocity
+        shot.Life = falling ? 2.0 | HellfeatherRunes.ArrowLife
+        shot.Physical = physical
+        shot.Fire = fire
+        shot.Cold = cold
+        shot.Burn = burn
+        shot.Pierce = pierce
+        shot.Falling = falling
+        ArrowShots += shot
+    }
+
+    // Where an arrow leaves the bow: at chest height, a little ahead of her.
+    -vec3 BowHand(QuaxelWorld& world, vec3 dir) { return world.GetPosition(PlayerNode) + dir * 0.5 + vec3(0.0, 0.45, 0.0) }
+
+    // Her plain attack with a bow worn: one arrow where she aims.
+    -ShootBasic(QuaxelWorld& world)
+    {
+        vec3 dir = BowAim(world, vec3(0.0, 0.0, 0.0))
+        FaceAimed(world, dir)
+        int fire = 0
+        int cold = 0
+        bool burn = false
+        int physical = ArrowDamage(100, 100, fire, cold, burn)
+        SpawnArrow(world, BowHand(world, dir), dir * HellfeatherRunes.ArrowSpeed, physical, fire, cold, burn, false, false)
+        Sfx.Play(world, HellfeatherSound.BowShot)
+    }
+
+    // The point on her ground plane under the mouse, as Fireball's aim finds
+    // it, or under the test override. False without a window.
+    bool TryMouseGround(QuaxelWorld& world, vec3& point)
+    {
+        vec3 origin = world.GetPosition(PlayerNode)
+        if HasMouseAimOverride {
+            point = vec3(origin.X + MouseAimOverride.X, origin.Y, origin.Z + MouseAimOverride.Z)
+            return true
+        }
+        int width = 0
+        int height = 0
+        if !QuaxelPlatform.GetWindowSize(width, height) || width <= 0 || height <= 0 || CameraNode == 0 || !world.Has(CameraNode, QuaxelComponents.Camera) { return false }
+        int mouseX = 0
+        int mouseY = 0
+        QuaxelPlatform.GetMousePosition(mouseX, mouseY)
+        QuaxelCamera camera = world.GetCamera(CameraNode)
+        camera.UpdateBounds(width, height)
+        mat4 screen = camera.ViewProjection(world.WorldPosition(CameraNode))
+        if screen.Determinant() (0.0)== 0.0 { return false }
+        mat4 inv = screen.Inverse()
+        float ndcX = (float)mouseX / (float)width * 2.0 - 1.0
+        float ndcY = (float)mouseY / (float)height * 2.0 - 1.0
+        vec4 nearW = inv * vec4(ndcX, ndcY, 0.0, 1.0)
+        vec4 farW = inv * vec4(ndcX, ndcY, 1.0, 1.0)
+        vec3 ray = vec3(farW.X - nearW.X, farW.Y - nearW.Y, farW.Z - nearW.Z)
+        if Math.Abs(ray.Y) < 0.0001 { return false }
+        float t = (origin.Y - nearW.Y) / ray.Y
+        point = vec3(nearW.X + ray.X * t, origin.Y, nearW.Z + ray.Z * t)
+        return true
+    }
+
+    -FaceAimed(QuaxelWorld& world, vec3 dir)
+    {
+        for controller : Controllers { FaceAlong(world, controller.VisualNode, dir) }
+    }
+
+    // Piercing Shot: one fast arrow that goes through every enemy in line.
+    -CastPiercingShot(QuaxelWorld& world, vec3 direction)
+    {
+        int combo = Combo.Trigger(HellfeatherAction.PiercingShot)
+        int power = RunePower(HellfeatherAction.PiercingShot)
+        vec3 dir = BowAim(world, direction)
+        int fire = 0
+        int cold = 0
+        bool burn = false
+        int physical = ArrowDamage(HellfeatherRunes.PiercingPercent(power), combo, fire, cold, burn)
+        SpawnArrow(world, BowHand(world, dir), dir * HellfeatherRunes.ArrowSpeed * 1.25, physical, fire, cold, burn, true, false)
+        PlayAimedCast(world, direction, dir)
+        Sfx.Play(world, HellfeatherSound.BowShot)
+    }
+
+    // Multishot: five arrows in a fan. They share the one arrow taken.
+    -CastMultishot(QuaxelWorld& world, vec3 direction)
+    {
+        int combo = Combo.Trigger(HellfeatherAction.Multishot)
+        int power = RunePower(HellfeatherAction.Multishot)
+        vec3 dir = BowAim(world, direction)
+        int fire = 0
+        int cold = 0
+        bool burn = false
+        int physical = ArrowDamage(HellfeatherRunes.MultishotPercent(power), combo, fire, cold, burn)
+        for n : -2; n <= 2; n++ {
+            vec3 spread = TurnLeftXZ(dir, (float)n * HellfeatherRunes.MultishotSpread)
+            SpawnArrow(world, BowHand(world, spread), spread * HellfeatherRunes.ArrowSpeed, physical, fire, cold, burn, false, false)
+        }
+        PlayAimedCast(world, direction, dir)
+        Sfx.Play(world, HellfeatherSound.BowShot)
+    }
+
+    // Volley: arrows rain down around a spot ahead of her, one after another.
+    // They share the one arrow taken.
+    -CastVolley(QuaxelWorld& world, vec3 direction)
+    {
+        int power = RunePower(HellfeatherAction.Volley)
+        vec3 dir = BowAim(world, direction)
+        vec3 feet = world.GetPosition(PlayerNode)
+        // On the ground under the mouse, as far as the bow reaches. Without a
+        // window, a spot ahead of her, onto an enemy near it.
+        vec3 target = feet + dir * HellfeatherRunes.VolleyReach
+        vec3 pointed = vec3(0.0, 0.0, 0.0)
+        if TryMouseGround(world, pointed) {
+            vec3 offset = vec3(pointed.X - feet.X, 0.0, pointed.Z - feet.Z)
+            if offset.Length() > HellfeatherRunes.VolleyMaxReach { offset = Math.Normalize(offset) * HellfeatherRunes.VolleyMaxReach }
+            target = feet + offset
+        } else {
+            int near = NearestLivingEnemy(world, target, HellfeatherRunes.VolleyRadius * 1.5)
+            if near >= 0 { target = world.GetPosition(Enemies[near].Node) }
+        }
+        int fire = 0
+        int cold = 0
+        bool burn = false
+        int physical = ArrowDamage(HellfeatherRunes.VolleyPercent(power), 100, fire, cold, burn)
+        int count = HellfeatherRunes.VolleyArrows(power)
+        VolleyRandom.Begin((uint)(StepsSimulated * 7919 + 13))
+        for n : 0; n < count; n++ {
+            float angle = VolleyRandom.Unit() * 6.2831853
+            float distance = Math.Sqrt(VolleyRandom.Unit()) * HellfeatherRunes.VolleyRadius
+            float x = target.X + Math.Cos(angle) * distance
+            float z = target.Z + Math.Sin(angle) * distance
+            // Higher ones land later, so the rain falls over half a second.
+            float height = 6.0 + (float)n * 0.9
+            vec3 start = vec3(x, Terrain.GroundY(x, z) + height, z)
+            SpawnArrow(world, start, vec3(0.0, -18.0, 0.0), physical, fire, cold, burn, false, true)
+        }
+        PlayAimedCast(world, direction, dir)
+        Sfx.Play(world, HellfeatherSound.BowShot)
+    }
+
+    // The three Hunt skills, or false for anything else.
+    -bool TryUseBowSkill(QuaxelWorld& world, HellfeatherAction action, vec3 direction)
+    {
+        if action != HellfeatherAction.PiercingShot && action != HellfeatherAction.Multishot && action != HellfeatherAction.Volley { return false }
+        if !BowEquipped() {
+            Banner.Show("Requires a bow", 1.2)
+            return true
+        }
+        if !Perform(action) { return true }
+        if action == HellfeatherAction.PiercingShot { CastPiercingShot(world, direction) }
+        if action == HellfeatherAction.Multishot { CastMultishot(world, direction) }
+        if action == HellfeatherAction.Volley { CastVolley(world, direction) }
+        return true
+    }
+
+    -bool ArrowHitBefore(int shot, int enemy)
+    {
+        for h : 0; h < ArrowShots[shot].HitCount; h++ { if ArrowShots[shot].Hit[h] == enemy { return true } }
+        return false
+    }
+
+    -StrikeWithArrow(QuaxelWorld& world, int shot, int enemy)
+    {
+        DamageEnemyDirect(world, enemy, ArrowShots[shot].Position, ArrowShots[shot].Physical, ArrowShots[shot].Fire, ArrowShots[shot].Cold, 0, ArrowShots[shot].Burn)
+        if ArrowShots[shot].HitCount < 16 {
+            ArrowShots[shot].Hit[ArrowShots[shot].HitCount] = enemy
+            ArrowShots[shot].HitCount++
+        }
+    }
+
+    StepArrowShots(QuaxelWorld& world, float deltaSeconds)
+    {
+        int s = 0
+        while s < ArrowShots.Len {
+            ArrowShots[s].Life -= deltaSeconds
+            ArrowShots[s].Position = ArrowShots[s].Position + ArrowShots[s].Velocity * deltaSeconds
+            vec3 at = ArrowShots[s].Position
+            bool done = ArrowShots[s].Life <= 0.0
+            if ArrowShots[s].Falling {
+                // It strikes everything close around where it lands.
+                if at.Y <= Terrain.GroundY(at.X, at.Z) + 0.1 {
+                    bool landed = false
+                    for i : 0; i < Enemies.Len; i++ {
+                        if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
+                        if GroundDistance(at, world.GetPosition(Enemies[i].Node)) > HellfeatherRunes.VolleyBlast + Enemies[i].Radius { continue }
+                        StrikeWithArrow(world, s, i)
+                        landed = true
+                    }
+                    if landed { Sfx.Play(world, HellfeatherSound.ArrowHit) }
+                    done = true
+                }
+            } else {
+                for i : 0; i < Enemies.Len; i++ {
+                    if done { break }
+                    if !Enemies[i].Awake || Enemies[i].Health <= 0 || ArrowHitBefore(s, i) { continue }
+                    if GroundDistance(at, world.GetPosition(Enemies[i].Node)) > 0.25 + Enemies[i].Radius { continue }
+                    StrikeWithArrow(world, s, i)
+                    Sfx.Play(world, HellfeatherSound.ArrowHit)
+                    if !ArrowShots[s].Pierce { done = true }
+                }
+                if Terrain.IsBlocked(at.X, at.Z) { done = true }
+            }
+            if done {
+                world.DestroyNode(ArrowShots[s].Node)
+                ArrowShots -= [s]
+                continue
+            }
+            QuaxelTransform pose = world.GetTransform(ArrowShots[s].Node)
+            pose.Position = at
+            world.SetTransform(ArrowShots[s].Node, pose)
+            s++
+        }
+    }
+
+    ClearArrowShots(QuaxelWorld& world)
+    {
+        for shot : ArrowShots { world.DestroyNode(shot.Node) }
+        ArrowShots.Clear()
+    }
+}
+T{
+    BowsTakeBothHands()
+    {
+        HellfeatherInventory bag
+        bag.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.RoundShield
+        bag.Held = HellfeatherItems.HuntingBow
+        T.IsTrue(bag.ClickSlot(HellfeatherSlot.MainHand))
+        T.AreEqual(bag.Equipped[HellfeatherSlot.MainHand], HellfeatherItems.HuntingBow)
+        T.AreEqual(bag.Equipped[HellfeatherSlot.OffHand], HellfeatherItems.None)
+        T.AreEqual(bag.CountOf(HellfeatherItems.RoundShield), 1)
+        // A quiver goes on over the bow, and a shield in its place sends the bow away.
+        bag.Held = HellfeatherItems.HideQuiver
+        T.IsTrue(bag.Accepts(HellfeatherSlot.OffHand, HellfeatherItems.HideQuiver))
+        T.IsTrue(bag.ClickSlot(HellfeatherSlot.OffHand))
+        T.AreEqual(bag.QuiverSlots(), 2)
+        // Taking the bow off sends the quiver to the bag.
+        T.IsTrue(bag.ClickSlot(HellfeatherSlot.MainHand))
+        T.IsTrue(bag.Held == HellfeatherItems.HuntingBow)
+        T.AreEqual(bag.Equipped[HellfeatherSlot.OffHand], HellfeatherItems.None)
+        T.AreEqual(bag.CountOf(HellfeatherItems.HideQuiver), 1)
+        // Without a bow there is nowhere for a quiver.
+        T.IsFalse(bag.Accepts(HellfeatherSlot.OffHand, HellfeatherItems.HideQuiver))
+    }
+
+    ArrowsFillTheQuiverThenTheBagInStacksOfForty()
+    {
+        HellfeatherInventory bag
+        bag.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.HuntingBow
+        bag.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.HideQuiver
+        T.AreEqual(HellfeatherItems.StackMost(HellfeatherItems.FireArrows), 40)
+        HellfeatherItemMods pile
+        pile.Clear()
+        pile.Stack = 30
+        T.IsTrue(bag.AddWith(HellfeatherItems.FireArrows, pile))
+        pile.Stack = 25
+        T.IsTrue(bag.AddWith(HellfeatherItems.FireArrows, pile))
+        T.AreEqual(bag.QuiverCount(0), 40)
+        T.AreEqual(bag.QuiverCount(1), 15)
+        pile.Stack = 40
+        T.IsTrue(bag.AddWith(HellfeatherItems.FrostArrows, pile))
+        // The second pocket holds fire arrows, so frost goes to the bag.
+        T.AreEqual(bag.AmountOf(HellfeatherItems.FrostArrows), 40)
+        T.AreEqual(bag.ArrowsInQuiver(), 55)
+        T.IsTrue(bag.TakeArrow() == HellfeatherItems.FireArrows)
+        T.AreEqual(bag.QuiverCount(0), 39)
+    }
+
+    ArrowsAddTheirBonusAndPlainShotsStillWork()
+    {
+        int physical = 10
+        int fire = 0
+        int cold = 0
+        bool burn = false
+        HellfeatherItems.ArrowBonus(HellfeatherItems.None, physical, fire, cold, burn)
+        T.AreEqual(physical, 10)
+        HellfeatherItems.ArrowBonus(HellfeatherItems.FireArrows, physical, fire, cold, burn)
+        T.AreEqual(fire, 6)
+        T.IsTrue(burn)
+        HellfeatherStats stats
+        HellfeatherStats.AddItem(stats, HellfeatherItems.Longbow)
+        HellfeatherStats.AddItem(stats, HellfeatherItems.FletchedQuiver)
+        T.IsTrue(stats.Ranged)
+        T.AreEqual(stats.WeaponMin, 12)
+        T.AreEqual(stats.BowDamage, 5)
+    }
+
+    AQuiverClickTakesAndGivesArrows()
+    {
+        HellfeatherInventory bag
+        bag.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.HuntingBow
+        bag.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.HideQuiver
+        bag.PutInQuiver(HellfeatherItems.BarbedArrows, 12)
+        T.IsTrue(bag.ClickQuiverPocket(0))
+        T.IsTrue(bag.Held == HellfeatherItems.BarbedArrows)
+        T.AreEqual(bag.HeldMods.Amount(), 12)
+        T.AreEqual(bag.ArrowsInQuiver(), 0)
+        T.IsTrue(bag.ClickQuiverPocket(1))
+        T.IsTrue(bag.Held == HellfeatherItems.None)
+        T.AreEqual(bag.QuiverCount(1), 12)
+    }
+}

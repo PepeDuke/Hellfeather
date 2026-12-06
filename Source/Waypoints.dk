@@ -77,6 +77,9 @@ HellfeatherGame : QuaxelGameInstance
     // Per waypoint: its flames, smoke, and the node carrying its light.
     -int [] WaypointFlames
     -int [] WaypointSmokes
+    // Where each fire's flame and smoke were started. The effects bake what they
+    // collide with when they start, so a fire whose point moves starts again.
+    -vec3 [] WaypointFireAt
     // The hum of each lit fire on this level, from a node of its own, and that node.
     -long [] WaypointHums
     -int [] WaypointHumNodes
@@ -90,6 +93,7 @@ HellfeatherGame : QuaxelGameInstance
         Waypoints.Clear()
         WaypointFlames.Clear()
         WaypointSmokes.Clear()
+        WaypointFireAt.Clear()
         WaypointHums.Clear()
         WaypointHumNodes.Clear()
         WaypointLights.Clear()
@@ -126,6 +130,7 @@ HellfeatherGame : QuaxelGameInstance
         Waypoints += waypoint
         WaypointFlames += -1
         WaypointSmokes += -1
+        WaypointFireAt += vec3(0.0, 0.0, 0.0)
         WaypointHums += (long)0
         WaypointHumNodes += 0
         WaypointLights += 0
@@ -193,7 +198,12 @@ HellfeatherGame : QuaxelGameInstance
             }
             if !Waypoints[i].Generated { People.Spots[spot].Feet.Y = Terrain.GroundY(Waypoints[i].Feet.X, Waypoints[i].Feet.Z) }
             if !Waypoints[i].Lit && PlayerHealth > 0 && Math.Hypot(Waypoints[i].Feet.X - player.X, Waypoints[i].Feet.Z - player.Z) <= HellfeatherWaypoints.LightReach { LightWaypoint(i) }
-            if Waypoints[i].Lit && (People.Spots[spot].Visual != 0 || Waypoints[i].Generated) { BurnWaypoint(world, i, People.Spots[spot].Visual, People.Spots[spot].Feet) }
+            // Not until the ground under it has streamed in: a flame started over a
+            // missing chunk is placed and baked against the wrong voxels. Only its
+            // own chunks count: streaming elsewhere as she walks must not put it
+            // out, or the quick flame keeps dying while the slow smoke lingers.
+            bool grounded = Terrain.HasChunksWithin(Waypoints[i].Feet, 1)
+            if Waypoints[i].Lit && grounded && (People.Spots[spot].Visual != 0 || Waypoints[i].Generated) { BurnWaypoint(world, i, People.Spots[spot].Visual, People.Spots[spot].Feet) }
             else { QuenchWaypoint(world, i) }
         }
     }
@@ -239,9 +249,23 @@ HellfeatherGame : QuaxelGameInstance
         float rise = feathers ? (float)ActTwoPieces.Tall[HellfeatherActTwoPiece.FeatherFire] * 2.0 * HellfeatherArt.FineVoxel * 0.8 | 3.0 * HellfeatherArt.FineVoxel
         vec3 point = feet + vec3(0.0, rise, 0.0)
         vec3 up = vec3(0.0, 1.0, 0.0)
+        // The fire moved since it was lit, as when the ground settled under it:
+        // start it again where it is, since effects collide where they began.
+        if world.IsEffectPlaying(WaypointFlames[i]) && !(WaypointFireAt[i] (0.05)== point) {
+            world.EndEffect(WaypointFlames[i])
+            world.EndEffect(WaypointSmokes[i])
+            WaypointFlames[i] = -1
+            WaypointSmokes[i] = -1
+        }
         vec3 tint = feathers ? vec3(0.62, 0.30, 1.0) | vec3(0.25, 0.55, 1.0)
-        if !world.IsEffectPlaying(WaypointFlames[i]) { WaypointFlames[i] = world.StartEffect(feathers ? HellfeatherWaypoints.FeatherFlame() | HellfeatherWaypoints.Flame(), point, up) }
-        if !world.IsEffectPlaying(WaypointSmokes[i]) { WaypointSmokes[i] = world.StartEffect(HellfeatherWaypoints.Smoke(), point + vec3(0.0, 0.5, 0.0), up) }
+        bool flameOut = !world.IsEffectPlaying(WaypointFlames[i])
+        bool smokeOut = !world.IsEffectPlaying(WaypointSmokes[i])
+        if flameOut || smokeOut {
+            WaypointFireAt[i] = point
+            vec3 free = FreeFirePoint(world, point)
+            if flameOut { WaypointFlames[i] = world.StartEffect(feathers ? HellfeatherWaypoints.FeatherFlame() | HellfeatherWaypoints.Flame(), free, up) }
+            if smokeOut { WaypointSmokes[i] = world.StartEffect(HellfeatherWaypoints.Smoke(), free + vec3(0.0, 0.5, 0.0), up) }
+        }
         // A low hum around the fire, heard as she comes near.
         if WaypointHum > 0 && WaypointHumNodes[i] == 0 {
             int hum = world.CreateNode()
@@ -275,6 +299,19 @@ HellfeatherGame : QuaxelGameInstance
             world.SetPointLight(visual, light)
             WaypointLights[i] = visual
         }
+    }
+
+    // The point itself, or the first one above it, a voxel at a time, that is
+    // not inside a log or the ground: a flame born inside a voxel is caught at
+    // once and never shows, while its smoke, higher up, still does.
+    -vec3 FreeFirePoint(QuaxelWorld& world, vec3 point)
+    {
+        vec3 at = point
+        for n : 0; n < 12; n++ {
+            if !world.IsSolidAt(at) { return at }
+            at.Y += HellfeatherArt.FineVoxel
+        }
+        return point
     }
 
     -QuenchWaypoint(QuaxelWorld& world, int i)
@@ -326,6 +363,42 @@ HellfeatherGame : QuaxelGameInstance
     }
 }
 T{
+    // Ground streaming in far off as she walks does not put out a lit fire: a
+    // chunk mid-build elsewhere used to quench it every step, so its quick
+    // flame never showed while its slow smoke lingered.
+    ALitFireKeepsBurningWhileFarGroundStreams()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int hill = -1
+        for i : 0; i < game.Waypoints.Len; i++ {
+            if game.Waypoints[i].Name == "Orra's Hill" { hill = (int)i }
+        }
+        T.IsTrue(hill >= 0)
+        vec3 fire = game.Waypoints[hill].Feet
+        int calls = 0
+        while !game.Terrain.IsReadyWithin(fire, 1) && calls < 4000 {
+            T.IsTrue(game.Terrain.Stream(world, fire, 100000))
+            calls++
+        }
+        game.LightWaypoint(hill)
+        game.StepWaypoints(world, fire)
+        int flame = game.WaypointFlames[hill]
+        T.IsTrue(world.IsEffectPlaying(flame))
+        // Start a chunk far away and leave it half built.
+        vec3 far = fire + vec3(60.0, 0.0, 0.0)
+        steps : 0
+        while game.Terrain.IsReadyWithin(fire, 1) && steps < 200 {
+            T.IsTrue(game.Terrain.Stream(world, far, 50))
+            steps++
+        }
+        T.IsFalse(game.Terrain.IsReadyWithin(fire, 1))
+        game.StepWaypoints(world, fire)
+        T.AreEqual(game.WaypointFlames[hill], flame)
+        T.IsTrue(world.IsEffectPlaying(flame))
+    }
+
     TheFenmarchFiresArePlacedWithTheTerrainClearOfItsBuildings()
     {
         HellfeatherGame game()
@@ -412,6 +485,10 @@ T{
         game.WaypointWindow.Chosen = ford
         game.ApplyWaypointChoice(world)
         T.IsFalse(game.WaypointWindow.Open)
+        // The journey waits for the loading screen to be drawn.
+        T.IsTrue(game.TravelPending())
+        game.RunPendingTravel(world)
+        T.IsFalse(game.TravelPending())
         vec3 there = world.GetPosition(game.PlayerNode)
         T.IsTrue(Math.Hypot(there.X - fire.X, there.Z - fire.Z) < 4.0)
     }

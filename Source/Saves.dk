@@ -317,6 +317,12 @@ HellfeatherSaves
             out.BeginArray("potions")
             for potion : mods.Potions { out.Text("", potion.Name) }
             out.EndArray()
+            // A quiver's pockets hold stacks: how many arrows each.
+            if HellfeatherItems.IsQuiver(item) {
+                out.BeginArray("arrows")
+                for count : mods.Arrows { out.Int("", count) }
+                out.EndArray()
+            }
         }
         if mods.Count > 0 {
             out.BeginArray("mods")
@@ -349,8 +355,14 @@ HellfeatherSaves
         int pocket = 0
         for entry : json.First(json.Find(node, "potions")); entry >= 0 && pocket < 4; entry = json.Next(entry) {
             HellfeatherItems potion = HellfeatherItems.None
-            if ItemNamed(json.AsText(entry), potion) && HellfeatherItems.IsPotion(potion) { mods.Potions[pocket] = potion }
+            if ItemNamed(json.AsText(entry), potion) && (HellfeatherItems.IsPotion(potion) || HellfeatherItems.IsArrow(potion)) { mods.Potions[pocket] = potion }
             pocket++
+        }
+        int pile = 0
+        for entry : json.First(json.Find(node, "arrows")); entry >= 0 && pile < 4; entry = json.Next(entry) {
+            mods.Arrows[pile] = Math.Clamp(json.AsInt(entry, 0), 0, HellfeatherArrows.Stack)
+            if mods.Arrows[pile] == 0 { mods.Potions[pile] = HellfeatherItems.None }
+            pile++
         }
         int list = json.Find(node, "mods")
         for entry : json.First(list); entry >= 0; entry = json.Next(entry) {
@@ -490,6 +502,19 @@ HellfeatherGame : QuaxelGameInstance
         QuestFields(io, quests)
         io.Out.EndObject()
 
+        // Rewards left with the people who gave them.
+        io.Out.BeginArray("rewards")
+        for reward : Rewards {
+            io.Out.BeginObject("")
+            io.Out.Text("person", reward.Person.Name)
+            io.Out.Bool("pickOne", reward.PickOne)
+            io.Out.BeginArray("items")
+            for i : 0; i < reward.Count; i++ { io.Out.Text("", reward.Items[i].Name) }
+            io.Out.EndArray()
+            io.Out.EndObject()
+        }
+        io.Out.EndArray()
+
         io.Out.BeginArray("litWaypoints")
         for waypoint : Waypoints {
             if waypoint.Lit { io.Out.Text("", (name)waypoint.Name) }
@@ -541,6 +566,7 @@ HellfeatherGame : QuaxelGameInstance
         io.Int("framesCut", q.FramesCut)
         io.Bool("pilgrimsTold", q.PilgrimsTold)
         io.Int("cutscenesSeen", q.CutscenesSeen)
+        io.Int("tutorialSeen", q.TutorialSeen)
     }
 
     // Loads the slot over the starting kit. Runs in Prepare before the world
@@ -563,10 +589,59 @@ HellfeatherGame : QuaxelGameInstance
             QuestFields(io, quests)
             Quests = quests
         }
+        LoadRewards(io.In)
         SavedLit.Clear()
         int lit = io.In.Find(0, "litWaypoints")
         for entry : io.In.First(lit); entry >= 0; entry = io.In.Next(entry) { SavedLit += (string)io.In.AsText(entry) }
         return true
+    }
+
+    // Rewards still waiting with their givers. An old save has none.
+    -LoadRewards(QuaxelJson& json)
+    {
+        Rewards.Clear()
+        int list = json.Find(0, "rewards")
+        for entry : json.First(list); entry >= 0; entry = json.Next(entry) {
+            HellfeatherReward reward
+            name who = json.Text(entry, "person")
+            for each : HellfeatherPerson {
+                if each.Name == who { reward.Person = each }
+            }
+            if reward.Person == HellfeatherPerson.None { continue }
+            reward.PickOne = json.Bool(entry, "pickOne", false)
+            for item : json.First(json.Find(entry, "items")); item >= 0; item = json.Next(item) {
+                HellfeatherItems found = HellfeatherItems.None
+                if reward.Count < 3 && HellfeatherSaves.ItemNamed(json.AsText(item), found) && found != HellfeatherItems.None {
+                    reward.Items[reward.Count] = found
+                    reward.Count++
+                }
+            }
+            if reward.Count > 0 { Rewards += reward }
+        }
+    }
+
+    // Gear saved in a slot it no longer goes in, as a wand from before wands
+    // moved to the main hand: into the slot it belongs in when that is free,
+    // else into the bag. Where neither has room it stays worn.
+    -RehomeMisworn()
+    {
+        for slot : HellfeatherSlot {
+            HellfeatherItems item = Inventory.Items.Equipped[slot]
+            if item == HellfeatherItems.None || Inventory.Items.Accepts(slot, item) { continue }
+            HellfeatherItemMods mods = Inventory.Items.EquippedMods[slot]
+            bool moved = false
+            for other : HellfeatherSlot {
+                if moved || other == slot || Inventory.Items.Equipped[other] != HellfeatherItems.None || !Inventory.Items.Accepts(other, item) { continue }
+                Inventory.Items.Equipped[other] = item
+                Inventory.Items.EquippedMods[other] = mods
+                moved = true
+            }
+            if !moved { moved = Inventory.Items.AddWith(item, mods) }
+            if moved {
+                Inventory.Items.Equipped[slot] = HellfeatherItems.None
+                Inventory.Items.EquippedMods[slot].Clear()
+            }
+        }
     }
 
     -LoadInventory(QuaxelJson& json)
@@ -606,6 +681,7 @@ HellfeatherGame : QuaxelGameInstance
                 else if !Inventory.Items.AddWith(item, mods) { Print("A saved item did not fit in the bag") }
             }
         }
+        RehomeMisworn()
         HellfeatherItems held = HellfeatherItems.None
         HellfeatherItemMods heldMods
         if HellfeatherSaves.ReadItem(json, json.Find(inventory, "held"), held, heldMods) {
@@ -733,6 +809,22 @@ HellfeatherGame : QuaxelGameInstance
     }
 }
 T{
+    // A wand saved in the off hand, from before wands went in the main hand,
+    // moves there on load, and a shield stays beside it.
+    AWandSavedInTheOffHandMovesToTheMainHand()
+    {
+        HellfeatherGame game()
+        game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.BoneWand
+        game.RehomeMisworn()
+        T.AreEqual(game.Inventory.Items.Equipped[HellfeatherSlot.MainHand], HellfeatherItems.BoneWand)
+        T.AreEqual(game.Inventory.Items.Equipped[HellfeatherSlot.OffHand], HellfeatherItems.None)
+        // With the main hand taken it goes to the bag instead.
+        game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.EmberWand
+        game.RehomeMisworn()
+        T.AreEqual(game.Inventory.Items.Equipped[HellfeatherSlot.OffHand], HellfeatherItems.None)
+        T.IsTrue(game.Inventory.Items.CountOf(HellfeatherItems.EmberWand) == 1)
+    }
+
     ACharacterSavesAndLoadsWhatSheCarriesAndHasDone()
     {
         HellfeatherSaves.Folder = ".duck/test-saves"
@@ -765,6 +857,7 @@ T{
         kept.Count = 1
         game.Stash.Chest.PutWithAt(HellfeatherItems.KiteShield, kept, 3, 2)
         int bagged = (int)game.Inventory.Items.Bag.Len
+        game.OfferReward(HellfeatherPerson.Matthew, HellfeatherItems.RuneCleave, HellfeatherItems.RuneDash, HellfeatherItems.RuneWarCry, true)
         T.IsTrue(game.SaveCharacter())
 
         HellfeatherSaveSummary summary = HellfeatherSaves.ReadSummary(3)
@@ -800,6 +893,12 @@ T{
         T.AreEqual(loaded.Stash.Chest.EntryAt(3, 2), 0)
         T.AreEqual(loaded.Stash.Chest.Entries[0].Item, HellfeatherItems.KiteShield)
         T.AreEqual(loaded.Stash.Chest.Entries[0].Mods.Values[0], 4)
+        // Matthew still holds the runes she left with him.
+        T.AreEqual(loaded.Rewards.Len, (long)1)
+        T.IsTrue(loaded.Rewards[0].Person == HellfeatherPerson.Matthew)
+        T.IsTrue(loaded.Rewards[0].PickOne)
+        T.AreEqual(loaded.Rewards[0].Count, 3)
+        T.IsTrue(loaded.Rewards[0].Items[1] == HellfeatherItems.RuneDash)
         T.IsTrue(HellfeatherSaves.Delete(3))
         T.IsFalse(HellfeatherSaves.Exists(3))
         HellfeatherSaves.Folder = "Saves"

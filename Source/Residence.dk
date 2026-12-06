@@ -50,6 +50,35 @@ HellfeatherHome
     // The level its door stands on.
     HellfeatherRealm DoorRealm(HellfeatherResidence residence) { return residence == HellfeatherResidence.PilgrimTent ? HellfeatherRealm.Thornmere | HellfeatherRealm.Fenmarch }
 
+    // Gold to make it hers. The Ravenford house is hers from the start.
+    int Price(HellfeatherResidence residence) { return residence == HellfeatherResidence.PilgrimTent ? 750 | 0 }
+
+    // Over its door while it is for sale.
+    string SaleTitle(HellfeatherResidence residence)
+    {
+        if residence == HellfeatherResidence.PilgrimTent { return "A pilgrim's tent (for sale)" }
+        return Title(residence)
+    }
+
+    // What the seller says of the inside.
+    string Inside(HellfeatherResidence residence)
+    {
+        if residence == HellfeatherResidence.PilgrimTent { return "Oiled canvas over a trodden floor: a cot, a hearth fire that would answer to the waypoints, and a strongbox for whatever she cannot carry." }
+        return "A timber room with a hearth and a chest."
+    }
+
+    // The residence whose inside a level is. False for any other level.
+    bool OfRealm(HellfeatherRealm realm, HellfeatherResidence& found)
+    {
+        for residence : HellfeatherResidence {
+            if Realm(residence) == realm {
+                found = residence
+                return true
+            }
+        }
+        return false
+    }
+
     // The hearth that burns as the Home waypoint, against the back wall.
     vec3 Hearth(HellfeatherResidence residence) { return HellfeatherRealm.InRoom(Realm(residence), -1.0, -2.6) }
 
@@ -465,6 +494,7 @@ HellfeatherGame : QuaxelGameInstance
             int chest = People.Add(HellfeatherSpotKind.Stash, "Personal chest", inside, HellfeatherHome.ChestSpot(residence))
             People.Spots[chest].Shown = residence == Residence
         }
+        RefreshHomeDoors()
     }
 
     // The Home fire, at her residence's hearth. It burns from the start.
@@ -492,12 +522,8 @@ HellfeatherGame : QuaxelGameInstance
         HellfeatherRealm inside = HellfeatherHome.Realm(residence)
         for i : 0; i < People.Spots.Len; i++ {
             if People.Spots[i].Kind == HellfeatherSpotKind.Stash { People.Spots[i].Shown = People.Spots[i].Realm == inside }
-            if People.Spots[i].Kind == HellfeatherSpotKind.Entrance && HellfeatherRealm.IsOverland(People.Spots[i].Realm) {
-                for other : HellfeatherResidence {
-                    if People.Spots[i].Leads == HellfeatherHome.Realm(other) { People.Spots[i].Shown = other == residence }
-                }
-            }
         }
+        RefreshHomeDoors()
         int home = HomeWaypoint()
         if home < 0 { return }
         int spot = SpotOfWaypoint(home)
@@ -507,6 +533,68 @@ HellfeatherGame : QuaxelGameInstance
             People.Spots[spot].Realm = inside
             People.Spots[spot].Feet = Waypoints[home].Feet
         }
+    }
+
+    // Shows her own residence's door, and the doors of those for sale under a
+    // sale title. One she has moved out of and cannot buy back is hidden.
+    RefreshHomeDoors()
+    {
+        for i : 0; i < People.Spots.Len; i++ {
+            if People.Spots[i].Kind != HellfeatherSpotKind.Entrance || !HellfeatherRealm.IsOverland(People.Spots[i].Realm) { continue }
+            HellfeatherResidence other = HellfeatherResidence.RavenfordHouse
+            if !HellfeatherHome.OfRealm(People.Spots[i].Leads, other) { continue }
+            bool owned = other == Residence
+            People.Spots[i].Shown = owned || HellfeatherHome.Price(other) > 0
+            People.Spots[i].Title = owned ? HellfeatherHome.Title(other) | HellfeatherHome.SaleTitle(other)
+        }
+    }
+
+    // The residence a door leads into when it is for sale, as a click on it
+    // offers to sell; false for her own door and every other.
+    bool HomeForSale(int spot, HellfeatherResidence& residence)
+    {
+        if spot < 0 || spot >= People.Spots.Len || People.Spots[spot].Kind != HellfeatherSpotKind.Entrance { return false }
+        if !HellfeatherHome.OfRealm(People.Spots[spot].Leads, residence) { return false }
+        return residence != Residence && HellfeatherHome.Price(residence) > 0
+    }
+
+    // At the door of a residence for sale: what is inside, the price, and
+    // whether to buy it, look inside first, or leave.
+    -OfferHome(int spot, HellfeatherResidence residence)
+    {
+        Talk.Begin(HellfeatherHome.SaleTitle(residence), spot, false)
+        Talk.Narrate(HellfeatherHome.Inside(residence))
+        Talk.Narrate("It would be yours for " + QuaxelUi.FormatInt(HellfeatherHome.Price(residence)) + " gold. Your Home fire and chest would move here; only one place can be home.")
+        Talk.Offer("Buy it (" + QuaxelUi.FormatInt(HellfeatherHome.Price(residence)) + " gold)", HellfeatherReply.BuyHome)
+        Talk.Offer("Look inside first", HellfeatherReply.TryHome)
+        Talk.Offer("Leave", HellfeatherReply.Leave)
+    }
+
+    // Buys the residence at a door. False when she cannot pay.
+    bool BuyHome(int spot)
+    {
+        HellfeatherResidence residence = HellfeatherResidence.RavenfordHouse
+        if !HomeForSale(spot, residence) { return false }
+        int price = HellfeatherHome.Price(residence)
+        if Inventory.Items.Gold < price {
+            Banner.Show("Not enough gold: " + QuaxelUi.FormatInt(price) + " needed", 2.5)
+            return false
+        }
+        Inventory.Items.Gold -= price
+        MoveInto(residence)
+        Banner.Show(HellfeatherHome.Title(residence) + ". Home is here now", 3.0)
+        return true
+    }
+
+    // Steps inside a residence for sale without buying it. Nothing in it is
+    // hers: the chest stays shut and the hearth is cold.
+    bool TryHome(QuaxelWorld& world, int spot)
+    {
+        HellfeatherResidence residence = HellfeatherResidence.RavenfordHouse
+        if !HomeForSale(spot, residence) { return false }
+        if !EnterInterior(world, spot) { return false }
+        Banner.Show("Just looking. Buy it at the door", 3.0)
+        return true
     }
 
     // Opens the chest on the left with the bag beside it on the right.
