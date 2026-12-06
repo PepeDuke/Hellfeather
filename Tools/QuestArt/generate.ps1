@@ -1,6 +1,6 @@
 # Generates the quest log's reference images with the local ComfyUI pixel-art
 # workflow and stores them as Assets/QuestArt/<Name>.png. Run convert.py
-# afterwards to turn them into Source/QuestPictures.dk.
+# afterwards to turn them into Source/Story/QuestPictures.dk.
 #   ./generate.ps1                       every quest icon and the niche
 #   ./generate.ps1 -Only Dark,Niche      some of them
 #   ./generate.ps1 -Only Dark -Seed 11   another variation

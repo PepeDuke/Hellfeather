@@ -1,4 +1,4 @@
-"""Builds the ambient raven, Assets/Raven.qvox, which Source/Ravens.dk sets on
+"""Builds the ambient raven, Assets/Raven.qvox, which Source/World/Ravens.dk sets on
 roofs, perches and gibbets and flies off when Wren comes close.
 
 It is a figure.py rig on the enemies' Bird, with two sets of wings: folded

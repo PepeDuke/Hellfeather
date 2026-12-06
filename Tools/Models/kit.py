@@ -241,7 +241,7 @@ def octagon_corners(center, radius, turn=0.0):
 
 
 def perch(model, at):
-    """Marks a spot where the game's live ravens (Source/Ravens.dk) may land:
+    """Marks a spot where the game's live ravens (Source/World/Ravens.dk) may land:
     the cell above `at` that a bird's feet would stand in. buildings.py writes
     these out as the model's sockets."""
     model.perches.append(tuple(float(v) for v in at))

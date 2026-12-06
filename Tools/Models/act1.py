@@ -494,7 +494,7 @@ def linear(channel):
 # Act I's enemies, whose models call for their sounds: `attack` on the frame
 # before the blow lands, and `death` as they start to fall. The game's
 # AnimationCall plays the kind's Voice. Blows land on frame 2 unless the kind's
-# StrikeFrame in Source/EnemyData.dk says otherwise.
+# StrikeFrame in Source/Enemies/EnemyData.dk says otherwise.
 ACT1_ENEMIES = ('EvilDuck', 'RoadDrake', 'CarrionRook', 'TitheStray', 'ReedDuck', 'Duckling',
                 'MoultedGander', 'BlackHoneyLeech', 'OldGreyneck', 'PilgrimPenitent', 'BlackHoneyFiend',
                 'GallowsRook', 'PondDrake', 'MillhandThrall', 'Cuffman', 'BladelockArbalist',

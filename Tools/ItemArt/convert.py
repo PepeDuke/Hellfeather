@@ -1,4 +1,4 @@
-"""Turns the item reference images in Assets/ItemArt into Source/ItemPictures.dk.
+"""Turns the item reference images in Assets/ItemArt into Source/Items/ItemPictures.dk.
 
 Each image is cut out from its background, scaled down to fit the item's sprite
 (its bag footprint, 16 pixels per cell) less a one-pixel margin, and every cell
@@ -6,14 +6,14 @@ takes the nearest color the item may use. The dark outline of the source art is
 dropped at the edges: the game draws a one-pixel border around icons in the UI
 shader, so pictures carry only their colors.
 
-The palette is read from ColorOf in Source/ItemArt.dk and the footprints from
-HellfeatherItems.Get in Source/Inventory.dk, so neither is repeated here.
+The palette is read from ColorOf in Source/Items/ItemArt.dk and the footprints from
+HellfeatherItems.Get in Source/Items/Inventory.dk, so neither is repeated here.
 
 Runes are made of two parts from items.json: a stone, sized in bag cells and
 stretched to fill them, and a symbol, sized in pixels. The symbol lies centered on
 the stone with a dark groove carved around it, so one stone serves many runes.
 
-    python Tools/ItemArt/convert.py              write Source/ItemPictures.dk
+    python Tools/ItemArt/convert.py              write Source/Items/ItemPictures.dk
     python Tools/ItemArt/convert.py --preview p  also save a preview PNG
 """
 import argparse
@@ -34,15 +34,31 @@ COVERAGE = 0.5     # share of a cell the item must cover to fill it
 
 
 def palette():
-    text = (ROOT / 'Source/ItemArt.dk').read_text(encoding='utf-8')
+    text = (ROOT / 'Source/Items/ItemArt.dk').read_text(encoding='utf-8')
     found = re.findall(r'if code == (\d+) \{ return 0x([0-9a-fA-F]{6}) \}', text)
     return {chr(int(code)): tuple(int(value[i:i + 2], 16) for i in (0, 2, 4)) for code, value in found}
 
 
+# Kinds whose maker fixes the footprint rather than taking it: (width, height).
+FIXED_FOOTPRINT = {'MakeWand': (1, 3), 'MakeQuiver': (1, 3)}
+
+
 def footprints():
-    text = (ROOT / 'Source/Inventory.dk').read_text(encoding='utf-8')
-    found = re.findall(r'item == HellfeatherItems\.(\w+) \{ return Make(?:Weapon)?\("[^"]*", "[^"]*"(?:\s*\+[^,]*)?, (\d+), (\d+),', text)
-    return {name: (int(w), int(h)) for name, w, h in found}
+    """Each item's (width, height) from HellfeatherItems.Get.
+
+    Make takes a title, a note (possibly joined with +) and then the footprint;
+    MakeWeapon and MakeArmor take the title and then the footprint; an item set
+    up over several lines starts with `kind : Make(...)`.
+    """
+    text = (ROOT / 'Source/Items/Inventory.dk').read_text(encoding='utf-8')
+    found = re.findall(r'item == HellfeatherItems\.(\w+) \{\s*(?:return |kind : )(Make\w*)\("[^"]*"((?:, "[^"]*"(?:\s*\+[^,]*)?)?)(?:, (\d+), (\d+),)?', text)
+    sizes = {}
+    for name, maker, _note, w, h in found:
+        if maker in FIXED_FOOTPRINT:
+            sizes[name] = FIXED_FOOTPRINT[maker]
+        elif w:
+            sizes[name] = (int(w), int(h))
+    return sizes
 
 
 def distance(a, b):
@@ -368,7 +384,7 @@ def main():
         if (len(stone[0]), len(stone)) != (sizes[name][0] * CELL, sizes[name][1] * CELL):
             raise SystemExit(f'{name} is {sizes[name]} cells but its stone {rune["stone"]} is not')
         pictures[name] = lay_symbol(stone, parts[rune['glyph']])
-    write_duck(pictures, ROOT / 'Source/ItemPictures.dk')
+    write_duck(pictures, ROOT / 'Source/Items/ItemPictures.dk')
     if args.preview:
         save_preview(pictures, colors, args.preview)
 

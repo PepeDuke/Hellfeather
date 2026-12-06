@@ -1,6 +1,6 @@
 # Rebuilds Hellfeather and renders a fixed set of music samples into one
 # folder, so changes to the score (Quaxel's Source/Core/Music) or the palettes
-# (Source/MusicPalettes.dk) can be heard side by side. Each sample is a WAV and
+# (Source/Audio/MusicPalettes.dk) can be heard side by side. Each sample is a WAV and
 # a .txt of the sections and events the export printed, with their times.
 #
 #     ./Tools/Music/render-samples.ps1

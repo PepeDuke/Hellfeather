@@ -1,6 +1,6 @@
 # Generates the item reference images with the local ComfyUI pixel-art workflow and
 # stores them as Assets/ItemArt/<Item>.png. Run convert.py afterwards to turn them
-# into Source/ItemPictures.dk.
+# into Source/Items/ItemPictures.dk.
 #   ./generate.ps1                      every item
 #   ./generate.ps1 -Only Ring,Amulet    some items
 #   ./generate.ps1 -Only Ring -Seed 11  another variation

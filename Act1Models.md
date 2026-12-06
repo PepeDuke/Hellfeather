@@ -140,7 +140,7 @@ Buildings stand in town or in a zone clearing. Ravenford's buildings currently w
 
 ## 5. Props
 
-Reeds and shrines are already code-built in `Source/Fenmarch.dk`. Swap in models if you want better ones.
+Reeds and shrines are already code-built in `Source/Acts/ActOne/Fenmarch.dk`. Swap in models if you want better ones.
 
 | File | Where | Look |
 |---|---|---|
@@ -174,4 +174,4 @@ These are pictures, not sculpts. Each one becomes both the inventory icon and th
 
 ---
 
-**Priority if you go in order:** Wren rework → the four Ford Road enemies → Fennick Water → Orra's Hill → Mill enemies → Mardra and the Undercroft → NPCs → buildings. Enemies come first because they're on screen the most and already have a slot waiting in `Source/EnemyData.dk`.
+**Priority if you go in order:** Wren rework → the four Ford Road enemies → Fennick Water → Orra's Hill → Mill enemies → Mardra and the Undercroft → NPCs → buildings. Enemies come first because they're on screen the most and already have a slot waiting in `Source/Enemies/EnemyData.dk`.

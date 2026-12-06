@@ -190,7 +190,7 @@ def drowned_cart():
 
 # Act I: the waymarks lining every road over Orra's Hill, 32 x 64 x 22 voxels
 # at a sixteenth of a unit, as the sheet-cut models they replace were. Live
-# ravens (Source/Ravens.dk) land on their perch sockets.
+# ravens (Source/World/Ravens.dk) land on their perch sockets.
 
 def feather_shrine():
     """A wayside feather shrine: a fieldstone foot, a squared post, and a little

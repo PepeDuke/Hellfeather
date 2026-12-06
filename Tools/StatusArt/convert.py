@@ -1,4 +1,4 @@
-"""Turns the HUD's status and buff icons into Source/StatusPictures.dk.
+"""Turns the HUD's status and buff icons into Source/Combat/StatusPictures.dk.
 
 Each image (made with the pixel-art skill, see the skill's game-asset notes) is
 cut out from its plain background, cropped to the icon, scaled to SIZE x SIZE
@@ -6,7 +6,7 @@ pixels and reduced to a few colors. The UI shader draws the one-pixel outline
 around it, so the picture carries only its colors and the atlas keeps a clear
 one-pixel margin around each icon.
 
-    python Tools/StatusArt/convert.py              write Source/StatusPictures.dk
+    python Tools/StatusArt/convert.py              write Source/Combat/StatusPictures.dk
     python Tools/StatusArt/convert.py --preview p  also save an enlarged preview PNG
 """
 import argparse
@@ -118,8 +118,8 @@ def main():
         for i, c in enumerate(colors):
             lines.append(f'        if icon == HellfeatherStatusIcon.{name} && code == {ord(CODES[i])} {{ return 0x{c[0]:02x}{c[1]:02x}{c[2]:02x} }}')
     lines += ['        return 0', '    }', '}', '']
-    (ROOT / 'Source/StatusPictures.dk').write_text('\n'.join(lines), encoding='utf-8')
-    print('wrote Source/StatusPictures.dk')
+    (ROOT / 'Source/Combat/StatusPictures.dk').write_text('\n'.join(lines), encoding='utf-8')
+    print('wrote Source/Combat/StatusPictures.dk')
     if args.preview:
         scale = 16
         sheet = Image.new('RGB', ((SIZE + 2) * scale * len(names), (SIZE + 2) * scale), (40, 36, 32))

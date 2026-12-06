@@ -1,4 +1,4 @@
-"""Turns the quest log's reference images in Assets/QuestArt into Source/QuestPictures.dk.
+"""Turns the quest log's reference images in Assets/QuestArt into Source/Story/QuestPictures.dk.
 
 Quest icons are converted like item icons (see Tools/ItemArt/convert.py): cut out
 from the background, scaled into a 32-pixel square less a one-pixel margin for the
@@ -8,7 +8,7 @@ The niche is stretched to fill its whole slot with no margin, since it is painte
 straight onto the panel's stone. Its opening comes out empty or dark; either way
 it is filled with the darkest color, so every icon sits in a deep recess.
 
-    python Tools/QuestArt/convert.py              write Source/QuestPictures.dk
+    python Tools/QuestArt/convert.py              write Source/Story/QuestPictures.dk
     python Tools/QuestArt/convert.py --preview p  also save a preview PNG
 """
 import argparse
@@ -124,7 +124,7 @@ def main():
         rows = picture(name, entry, inner, inner)
         icons[name] = [pad * ICON] * itemart.MARGIN + [pad + r + pad for r in rows] + [pad * ICON] * itemart.MARGIN
     niche = fill_opening(picture('Niche', config['parts']['Niche'], NICHE, NICHE))
-    write_duck(icons, niche, ROOT / 'Source/QuestPictures.dk')
+    write_duck(icons, niche, ROOT / 'Source/Story/QuestPictures.dk')
     if args.preview:
         save_preview(icons, niche, colors, args.preview)
 

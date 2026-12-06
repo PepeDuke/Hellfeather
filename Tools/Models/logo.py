@@ -13,7 +13,7 @@ small fixed palette, at the buildings' 0.0625 voxel; the front faces +Z.
                                              with the name left off below 64
 
 The game does not use the model yet; the main menu still spells the name in
-plain voxel capitals (HellfeatherMenuArt.Title in Source/Menus.dk).
+plain voxel capitals (HellfeatherMenuArt.Title in Source/UI/Menus/Menus.dk).
 """
 import argparse
 import io
