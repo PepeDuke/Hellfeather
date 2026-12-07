@@ -5,6 +5,10 @@ RavenfordVolumes
 {
     int WallAlongX
     int WallAlongZ
+    // A run of the +Z wall with its inner parapet opened where the stair lands.
+    int WallStairRun
+    // The stair up to the walk, hugging the +Z wall's inner face.
+    int WallStair
     int Gate
     int GuardTower
     int Bastion
@@ -26,8 +30,10 @@ RavenfordVolumes
     RavenfordVolumes Build(QuaxelWorld& world)
     {
         RavenfordVolumes made
-        made.WallAlongX = RavenfordWalls.Straight(world, true)
-        made.WallAlongZ = RavenfordWalls.Straight(world, false)
+        made.WallAlongX = RavenfordWalls.Straight(world, true, 0, 0)
+        made.WallAlongZ = RavenfordWalls.Straight(world, false, 0, 0)
+        made.WallStairRun = RavenfordWalls.Straight(world, true, RavenfordWalls.StairOpenFrom, RavenfordWalls.StairOpenFrom + RavenfordWalls.StairLanding)
+        made.WallStair = RavenfordWalls.Stair(world)
         made.Gate = RavenfordWalls.Gate(world)
         made.GuardTower = RavenfordWalls.GuardTower(world)
         made.Bastion = RavenfordWalls.Bastion(world)
@@ -44,6 +50,7 @@ RavenfordVolumes
         bool built = made.WallAlongX >= 0 && made.WallAlongZ >= 0 && made.Gate >= 0 && made.GuardTower >= 0 && made.Bastion >= 0
         built = built && made.Blacksmith >= 0 && made.Tavern >= 0 && made.Store >= 0 && made.Alchemist >= 0
         built = built && made.Warehouse >= 0 && made.Stable >= 0 && made.Campfire >= 0 && made.Crate >= 0 && made.Barrel >= 0 && made.Rail >= 0
+        built = built && made.WallStairRun >= 0 && made.WallStair >= 0
         for i : 0; i < 2; i++ {
             made.Houses[i] = RavenfordBuildings.House(world, i)
             made.Stalls[i] = RavenfordBuildings.Stall(world, i)
@@ -113,23 +120,50 @@ RavenfordArt
     int WallColor(WallStyle style, int run, int y, int depth)
     {
         if style == WallStyle.Stone { return HellfeatherArt.StoneColor(run, y, depth) }
-        int panel = run % 20
-        int floor = y % 26
-        if panel < 3 || floor < 3 { return TimberColor(run, y, depth) }
-        int rise = ((run / 20 + y / 26) & 1) == 0 ? floor - 3 | 25 - floor
-        if Math.Abs(panel - 3 - rise * 17 / 23) <= 1 { return TimberColor(run, y, depth) }
+        if FrameTimber(run, y) { return TimberColor(run, y, depth) }
         return HellfeatherArt.Rgb(HellfeatherArt.Shade(0xc0b49c, 84 + HellfeatherArt.Hash(run / 2, y / 2, depth) % 20))
     }
 
-    // Paints the +X, +Z and top faces of a box.
+    -bool FrameTimber(int run, int y)
+    {
+        int panel = run % 20
+        int floor = y % 26
+        if panel < 3 || floor < 3 { return true }
+        int rise = ((run / 20 + y / 26) & 1) == 0 ? floor - 3 | 25 - floor
+        return Math.Abs(panel - 3 - rise * 17 / 23) <= 1
+    }
+
+    // How far a wall's face stands out: 0 at a sunken mortar joint, 1 flush,
+    // 2 for a proud stone or a timber standing off the daub.
+    int WallRelief(WallStyle style, int run, int y)
+    {
+        if style == WallStyle.Stone { return HellfeatherArt.StoneRelief(run, y) }
+        return FrameTimber(run, y) ? 2 | 1
+    }
+
+    // Paints the +X, +Z and top faces of a box, two voxels thick.
     Shell(QuaxelWorld& world, int volume, int x0, int y0, int z0, int x1, int y1, int z1, WallStyle style)
+    {
+        Faces(world, volume, x0, y0, z0, x1, y1, z1, style, false)
+    }
+
+    // A Shell whose joints sink one voxel and whose proud stones or timbers stand
+    // one voxel past X1 and Z1, so the volume needs room beyond them.
+    RaisedShell(QuaxelWorld& world, int volume, int x0, int y0, int z0, int x1, int y1, int z1, WallStyle style)
+    {
+        Faces(world, volume, x0, y0, z0, x1, y1, z1, style, true)
+    }
+
+    -Faces(QuaxelWorld& world, int volume, int x0, int y0, int z0, int x1, int y1, int z1, WallStyle style, bool raised)
     {
         for y : y0; y < y1; y++ {
             for x : x0; x < x1; x++ {
-                for z : z1 - 2; z < z1; z++ { world.SetVoxel(volume, x, y, z, WallColor(style, x, y, z)) }
+                int reach = raised ? z1 - 1 + WallRelief(style, x, y) | z1
+                for z : z1 - 2; z < reach; z++ { world.SetVoxel(volume, x, y, z, WallColor(style, x, y, z)) }
             }
             for z : z0; z < z1; z++ {
-                for x : x1 - 2; x < x1; x++ { world.SetVoxel(volume, x, y, z, WallColor(style, z, y, x)) }
+                int reach = raised ? x1 - 1 + WallRelief(style, z, y) | x1
+                for x : x1 - 2; x < reach; x++ { world.SetVoxel(volume, x, y, z, WallColor(style, z, y, x)) }
             }
         }
         for x : x0; x < x1; x++ {
@@ -226,6 +260,55 @@ RavenfordArt
                 else { world.SetVoxel(volume, depth, y + v, position + u, color) }
             }
         }
+    }
+
+    // A plank door set back into a RaisedShell wall, in a timber frame that
+    // stands out past the stones. OnZ puts it on a face looking along +Z, else
+    // +X. Face is the wall's Z1 or X1, Position the opening's low edge along the
+    // wall and Y0 its sill. Anything jutting out across the opening, as a ledge,
+    // is cleared. A width of 4n - 1 gives whole boards.
+    Doorway(QuaxelWorld& world, int volume, bool onZ, int position, int y0, int face, int width, int height)
+    {
+        int end = position + width
+        int top = y0 + height
+        int iron = HellfeatherArt.Rgb(0x24201c)
+        for u : position; u < end; u++ {
+            int board = u - position
+            for y : y0; y < top; y++ {
+                for d : face - 1; d <= face + 3; d++ { Put(world, volume, onZ, u, y, d, -1) }
+                int color = HellfeatherArt.Rgb(0x1a120b)
+                if board % 4 != 3 {
+                    int tone = ((board / 4) & 1) == 0 ? 0x5c4024 | 0x4b3520
+                    color = HellfeatherArt.Rgb(HellfeatherArt.Shade(tone, 86 + HellfeatherArt.Hash(u, y / 2, 7) % 24))
+                }
+                Put(world, volume, onZ, u, y, face - 2, color)
+                // Strap hinges stand off the boards.
+                if (y - y0 == 3 || top - y == 4) && board < width - 2 { Put(world, volume, onZ, u, y, face - 1, iron) }
+            }
+        }
+        Put(world, volume, onZ, end - 3, y0 + height / 2, face - 1, iron)
+        for d : face - 2; d <= face; d++ {
+            for y : y0; y < top + 2; y++ {
+                for u : position - 3; u < end + 3; u++ {
+                    // The jambs either side, and the lintel across the top.
+                    bool jamb = (u >= position - 2 && u < position) || (u >= end && u < end + 2)
+                    if y < top && !jamb { continue }
+                    Put(world, volume, onZ, u, y, d, TimberColor(u, y / 3, d))
+                }
+            }
+        }
+        // A worn stone step.
+        int step = HellfeatherArt.Rgb(0x6b6358)
+        for u : position - 1; u < end + 1; u++ {
+            for d : face - 1; d < face + 2; d++ { Put(world, volume, onZ, u, y0, d, step) }
+        }
+    }
+
+    // One voxel at U along a wall, Y up it and D out of it.
+    -Put(QuaxelWorld& world, int volume, bool onZ, int u, int y, int d, int color)
+    {
+        if onZ { world.SetVoxel(volume, u, y, d, color) }
+        else { world.SetVoxel(volume, d, y, u, color) }
     }
 
     // A roof sloping down toward +Z, on posts at its low edge. Tone 0 is shingled.
@@ -332,23 +415,32 @@ RavenfordWalls
     #int ArchCenter = 96
     #int ArchHalf = 38
     #int ArchSpring = 30
+    // The gate towers' doors onto the walks.
+    #int DoorWidth = 11
+    #int DoorHeight = 17
 
     // Six world units of crenellated wall, in two orientations because models
-    // are placed without rotation.
-    int Straight(QuaxelWorld& world, bool alongX)
+    // are placed without rotation. The inner parapet is left open from OpenFrom
+    // to OpenTo along the run, where a stair comes up.
+    int Straight(QuaxelWorld& world, bool alongX, int openFrom, int openTo)
     {
         int width = alongX ? RunLength | RunDepth
         int depth = alongX ? RunDepth | RunLength
         int volume = world.CreateVolume(width, RunHeight, depth)
         if volume < 0 { return -1 }
-        RavenfordArt.Shell(world, volume, 0, 0, 0, width, WalkHeight, depth, RavenfordArt.WallStyle.Stone)
+        // The face the camera sees sits a voxel in from the volume's edge, leaving
+        // the edge for proud stones. Runs meet end to end, so the ends stay whole.
+        RavenfordArt.RaisedShell(world, volume, 0, 0, 0, alongX ? width | width - 1, WalkHeight, alongX ? depth - 1 | depth, RavenfordArt.WallStyle.Stone)
         for run : 0; run < RunLength; run++ {
             if run % 16 >= 11 { continue }
             for y : WalkHeight; y < RunHeight; y++ {
                 for across : 0; across < 5; across++ {
+                    // The merlons' mortar sinks like the wall's.
+                    if across == 0 && HellfeatherArt.StoneRelief(run, y) == 0 { continue }
                     int x = alongX ? run | RunDepth - 1 - across
                     int z = alongX ? RunDepth - 1 - across | run
                     world.SetVoxel(volume, x, y, z, HellfeatherArt.StoneColor(run, y, across))
+                    if run >= openFrom && run < openTo { continue }
                     int backX = alongX ? run | across
                     int backZ = alongX ? across | run
                     world.SetVoxel(volume, backX, y, backZ, HellfeatherArt.StoneColor(run, y, across + 9))
@@ -383,8 +475,12 @@ RavenfordWalls
     {
         int volume = world.CreateVolume(GateWidth, GateHeight, GateDepth)
         if volume < 0 { return -1 }
-        Tower(world, volume, 2)
-        Tower(world, volume, 134)
+        // Each tower opens on the walk beside it, for the guards: the left one
+        // onto the span over the arch, the right one onto the wall's walk. The
+        // wall runs stand centered in the gate's depth, their walk between the
+        // merlons at Z 25 to 38.
+        Tower(world, volume, 2, 88, 22)
+        Tower(world, volume, 134, WalkHeight, 27)
         Span(world, volume)
         Portcullis(world, volume)
         Banner(world, volume, 16)
@@ -392,21 +488,28 @@ RavenfordWalls
         return volume
     }
 
-    -Tower(QuaxelWorld& world, int volume, int x0)
+    // A tower with a guards' door on its +X face, its sill at DoorY and its
+    // opening from DoorZ.
+    -Tower(QuaxelWorld& world, int volume, int x0, int doorY, int doorZ)
     {
         int x1 = x0 + 56
-        RavenfordArt.Shell(world, volume, x0, 0, 8, x1, 92, 56, RavenfordArt.WallStyle.Stone)
+        RavenfordArt.RaisedShell(world, volume, x0, 0, 8, x1, 92, 56, RavenfordArt.WallStyle.Stone)
         for x : x0 - 3; x < x1 + 3; x++ {
             for z : 5; z < 59; z++ {
                 for y : 92; y < 95; y++ { world.SetVoxel(volume, x, y, z, RavenfordArt.TimberColor(x, y, z)) }
             }
         }
-        RavenfordArt.Shell(world, volume, x0 + 2, 95, 10, x1 - 2, 112, 54, RavenfordArt.WallStyle.Frame)
+        RavenfordArt.RaisedShell(world, volume, x0 + 2, 95, 10, x1 - 2, 112, 54, RavenfordArt.WallStyle.Frame)
         RavenfordArt.Panel(world, volume, true, x0 + 10, 99, 54, 12, 10, RavenfordArt.Opening.Window)
         RavenfordArt.Panel(world, volume, true, x0 + 34, 99, 54, 12, 10, RavenfordArt.Opening.Window)
-        RavenfordArt.Panel(world, volume, false, 18, 99, x1 - 2, 12, 10, RavenfordArt.Opening.Window)
-        RavenfordArt.Panel(world, volume, false, 36, 99, x1 - 2, 12, 10, RavenfordArt.Opening.Window)
+        int [2] windows = {18, 36}
+        for window : windows {
+            // A door rising into the watch room takes the window's place.
+            bool blocked = doorY + DoorHeight + 2 > 99 && window < doorZ + DoorWidth + 2 && window + 12 > doorZ - 2
+            if !blocked { RavenfordArt.Panel(world, volume, false, window, 99, x1 - 2, 12, 10, RavenfordArt.Opening.Window) }
+        }
         RavenfordArt.Pyramid(world, volume, x0 + 28, 32, 32, 112, 16)
+        RavenfordArt.Doorway(world, volume, false, doorZ, doorY, x1, DoorWidth, DoorHeight)
     }
 
     -Span(QuaxelWorld& world, int volume)
@@ -415,9 +518,13 @@ RavenfordWalls
         for x : 58; x < 134; x++ {
             for y : 0; y < 88; y++ {
                 if InArch(x, y) { continue }
-                for z : 16; z < 48; z++ {
+                // The face: sunken joints and proud stones as on the towers, and
+                // the arch's trim standing a voxel out all round.
+                bool trim = InArchTrim(x, y)
+                int reach = trim ? 49 | 47 + HellfeatherArt.StoneRelief(x, y)
+                for z : 16; z < reach; z++ {
                     int color = HellfeatherArt.StoneColor(x, y, z)
-                    if InArchTrim(x, y) && z >= 46 { color = HellfeatherArt.Rgb(HellfeatherArt.Shade(arch, 88 + HellfeatherArt.Hash(x / 5, y / 5, 7) % 26)) }
+                    if trim && z >= 46 { color = HellfeatherArt.Rgb(HellfeatherArt.Shade(arch, 88 + HellfeatherArt.Hash(x / 5, y / 5, 7) % 26)) }
                     world.SetVoxel(volume, x, y, z, color)
                 }
             }
@@ -456,14 +563,16 @@ RavenfordWalls
     {
         int volume = world.CreateVolume(80, 160, 80)
         if volume < 0 { return -1 }
-        RavenfordArt.Shell(world, volume, 14, 0, 14, 66, 56, 66, RavenfordArt.WallStyle.Stone)
+        // The stone base clears the wall runs' merlons, which end at its middle.
+        int base = BastionTop
+        RavenfordArt.RaisedShell(world, volume, 14, 0, 14, 66, base, 66, RavenfordArt.WallStyle.Stone)
         int [2] posts = {16, 58}
         for a : 0; a < 2; a++ {
-            for b : 0; b < 2; b++ { RavenfordArt.Timber(world, volume, posts[a], 56, posts[b], posts[a] + 6, 100, posts[b] + 6) }
+            for b : 0; b < 2; b++ { RavenfordArt.Timber(world, volume, posts[a], base, posts[b], posts[a] + 6, 100, posts[b] + 6) }
         }
         for i : 0; i < 42; i++ {
-            int up = 56 + i * 44 / 42
-            int down = 100 - i * 44 / 42
+            int up = base + i * (100 - base) / 42
+            int down = 100 - i * (100 - base) / 42
             RavenfordArt.Timber(world, volume, 18 + i, up, 60, 21 + i, up + 3, 63)
             RavenfordArt.Timber(world, volume, 18 + i, down, 60, 21 + i, down + 3, 63)
             RavenfordArt.Timber(world, volume, 60, up, 18 + i, 63, up + 3, 21 + i)
@@ -481,26 +590,173 @@ RavenfordWalls
     // The corner nearest the camera stays low so it hides nothing inside the town.
     int Bastion(QuaxelWorld& world)
     {
-        int volume = world.CreateVolume(80, 72, 80)
+        // Twice the height it is placed with, so it stands on the ground.
+        int volume = world.CreateVolume(80, 80, 80)
         if volume < 0 { return -1 }
-        RavenfordArt.Shell(world, volume, 10, 0, 10, 70, 60, 70, RavenfordArt.WallStyle.Stone)
-        for i : 10; i < 70; i++ {
-            if i % 14 >= 9 { continue }
-            HellfeatherArt.StoneBox(world, volume, i, 60, 64, i + 1, 72, 70)
-            HellfeatherArt.StoneBox(world, volume, 64, 60, i, 70, 72, i + 1)
-            HellfeatherArt.StoneBox(world, volume, i, 60, 10, i + 1, 72, 15)
-            HellfeatherArt.StoneBox(world, volume, 10, 60, i, 15, 72, i + 1)
+        // The roof clears the wall runs' merlons, which end at its middle.
+        RavenfordArt.RaisedShell(world, volume, 10, 0, 10, 70, BastionTop, 70, RavenfordArt.WallStyle.Stone)
+        // Flagstones, in a grid of slabs with dark joints.
+        for x : 10; x < 70; x++ {
+            for z : 10; z < 70; z++ {
+                int color = HellfeatherArt.Rgb(0x1c1917)
+                // Every other row of slabs is offset by half a slab.
+                int across = z - 10 + (((x - 10) / 10) & 1) * 5
+                if (x - 10) % 10 != 0 && across % 10 != 0 {
+                    int slab = HellfeatherArt.Hash((x - 10) / 10, across / 10, 13)
+                    int tone = (slab & 3) == 0 ? 0x6b6358 | 0x5a544c
+                    color = HellfeatherArt.Rgb(HellfeatherArt.Shade(tone, 88 + HellfeatherArt.Hash(x, z, 5) % 16))
+                }
+                world.SetVoxel(volume, x, BastionTop - 1, z, color)
+            }
+        }
+        Hatch(world, volume, 40, BastionTop - 1, 26, 12)
+        // Five merlons a side, a square one at each corner, with gaps of five.
+        int y0 = BastionTop
+        for k : 0; k < 5; k++ {
+            int a = 10 + k * 13
+            if k == 0 || k == 4 {
+                for b : 0; b < 2; b++ {
+                    int c = b == 0 ? 10 | 62
+                    Merlon(world, volume, a, y0, c, a + 8, c + 8, k * 7 + b)
+                }
+                continue
+            }
+            Merlon(world, volume, a, y0, 64, a + 8, 70, k * 7 + 2)
+            Merlon(world, volume, a, y0, 10, a + 8, 16, k * 7 + 3)
+            Merlon(world, volume, 64, y0, a, 70, a + 8, k * 7 + 4)
+            Merlon(world, volume, 10, y0, a, 16, a + 8, k * 7 + 5)
         }
         return volume
     }
 
+    // The bastion's roof, a little above the wall runs' merlons at 64.
+    #int BastionTop = 66
+
+    // The trapdoor down into a tower, set flush in its floor at Y: boards along
+    // Z in a timber rim, two iron straps across, and a ring to lift it by.
+    -Hatch(QuaxelWorld& world, int volume, int x0, int y, int z0, int size)
+    {
+        int iron = HellfeatherArt.Rgb(0x24201c)
+        for x : x0; x < x0 + size; x++ {
+            for z : z0; z < z0 + size; z++ {
+                bool rim = x < x0 + 2 || x >= x0 + size - 2 || z < z0 + 2 || z >= z0 + size - 2
+                int color = rim ? RavenfordArt.TimberColor(x, y, z) | RavenfordArt.PlankColor(z, x - x0 + 5)
+                world.SetVoxel(volume, x, y, z, color)
+                // The straps sit proud of the boards.
+                if !rim && (z == z0 + 3 || z == z0 + size - 4) { world.SetVoxel(volume, x, y + 1, z, iron) }
+            }
+        }
+        int middle = z0 + size / 2
+        world.SetVoxel(volume, x0 + size - 4, y + 1, middle - 1, iron)
+        world.SetVoxel(volume, x0 + size - 4, y + 1, middle, iron)
+        world.SetVoxel(volume, x0 + size - 3, y + 1, middle - 1, iron)
+        world.SetVoxel(volume, x0 + size - 3, y + 1, middle, iron)
+    }
+
+    // A merlon of two courses, each a single dressed stone, with the joint
+    // between them sunk a voxel all round. Seed picks the stones.
+    -Merlon(QuaxelWorld& world, int volume, int x0, int y0, int z0, int x1, int z1, int seed)
+    {
+        for y : y0; y < y0 + 12; y++ {
+            int course = (y - y0) / 6
+            bool joint = y > y0 && (y - y0) % 6 == 0
+            int tone = 0x5a544c
+            int pick = HellfeatherArt.Hash(seed, course, 19)
+            if (pick & 3) == 0 { tone = 0x6b6358 }
+            if (pick & 7) == 1 { tone = 0x47423c }
+            for x : x0; x < x1; x++ {
+                for z : z0; z < z1; z++ {
+                    bool edge = x == x0 || x == x1 - 1 || z == z0 || z == z1 - 1
+                    if joint && edge { continue }
+                    int color = joint ? HellfeatherArt.Rgb(0x1c1917) | HellfeatherArt.Rgb(HellfeatherArt.Shade(tone, 90 + HellfeatherArt.Hash(x, y, z) % 14))
+                    world.SetVoxel(volume, x, y, z, color)
+                }
+            }
+        }
+    }
+
+    // One side of the bridge: a low parapet of coursed stone under a coping a
+    // voxel wider, between square pillars at each end and in the middle.
     int Rail(QuaxelWorld& world)
     {
-        int volume = world.CreateVolume(8, 16, 96)
+        int volume = world.CreateVolume(8, RailHeight * 2, 96)
         if volume < 0 { return -1 }
         for z : 0; z < 96; z++ {
-            int top = 8 + (z % 16 < 5 ? 8 | 0)
-            HellfeatherArt.StoneBox(world, volume, 1, 0, z, 7, top, z + 1)
+            for y : 0; y < 10; y++ {
+                // Joints sunk a voxel on both faces.
+                int relief = HellfeatherArt.StoneRelief(z, y)
+                for x : 1; x < 7; x++ {
+                    if (x == 1 || x == 6) && relief == 0 && y > 0 { continue }
+                    world.SetVoxel(volume, x, y, z, HellfeatherArt.StoneColor(z, y, x))
+                }
+            }
+            for x : 0; x < 8; x++ {
+                for y : 10; y < 12; y++ {
+                    int color = HellfeatherArt.Rgb(0x2a2622)
+                    if z % 12 != 0 { color = HellfeatherArt.Rgb(HellfeatherArt.Shade(0x7a7266, 88 + HellfeatherArt.Hash(z / 12, x, 3) % 16)) }
+                    world.SetVoxel(volume, x, y, z, color)
+                }
+            }
+        }
+        int [3] pillars = {0, 43, 86}
+        for n : 0; n < 3; n++ {
+            int z0 = pillars[n]
+            Merlon(world, volume, 0, 0, z0, 8, z0 + 10, 40 + n * 2)
+            Merlon(world, volume, 0, 12, z0, 8, z0 + 10, 41 + n * 2)
+            // A capstone, then a shallow pyramid.
+            for step : 0; step < 4; step++ {
+                int inset = step == 0 ? 0 | step
+                int color = HellfeatherArt.Rgb(HellfeatherArt.Shade(0x7a7266, 96 - step * 6))
+                HellfeatherArt.Box(world, volume, inset, 24 + step, z0 + inset, 8 - inset, 25 + step, z0 + 10 - inset, color)
+            }
+        }
+        return volume
+    }
+
+    // Half the rail volume's height, as it is placed.
+    #int RailHeight = 14
+
+    // The stair up to the walk of the +Z wall, against its inner face. It
+    // climbs toward -X to a landing level with the walk at its -X end. Only
+    // the faces the camera sees are painted: the treads and the risers.
+    #int StairLanding = 16
+    #int StairRise = 4
+    #int StairSteps = 13
+    #int StairDepth = 16
+    // Where the landing meets the run, along the run that opens for it.
+    #int StairOpenFrom = 16
+
+    int StairLength() { return StairLanding + StairSteps * StairRise }
+    // The stair's placed height: half its volume's, so it stands on the ground.
+    int WallHeightHalf() { return WalkHeight / 2 }
+
+    // The height of the stair's top at X, from the ground.
+    -int StairTop(int x)
+    {
+        if x < StairLanding { return WalkHeight }
+        if x >= StairLength() { return 0 }
+        return WalkHeight - ((x - StairLanding) / StairRise + 1) * StairRise
+    }
+
+    int Stair(QuaxelWorld& world)
+    {
+        int length = StairLength()
+        int volume = world.CreateVolume(length, WalkHeight, StairDepth)
+        if volume < 0 { return -1 }
+        for x : 0; x < length; x++ {
+            int top = StairTop(x)
+            int next = StairTop(x + 1)
+            int step = x < StairLanding ? 0 | (x - StairLanding) / StairRise + 1
+            for z : 0; z < StairDepth; z++ {
+                // The riser, coursed like the wall it climbs.
+                for y : next; y < top - 2; y++ { world.SetVoxel(volume, x, y, z, HellfeatherArt.StoneColor(z + x, y, x)) }
+                // The tread: a slab per step, the landing laid in two, with a
+                // dark nosing where it drops to the next.
+                int slab = x < StairLanding ? x / 8 | 0
+                int color = HellfeatherArt.Rgb(HellfeatherArt.Shade(0x6e675c, 88 + HellfeatherArt.Hash(step, slab, z / 8) % 16))
+                if z % 8 == 7 || (top > next && x < length - 1 && x % StairRise == StairRise - 1) { color = HellfeatherArt.Rgb(0x2a2622) }
+                for y : Math.Max(top - 2, 0); y < top; y++ { world.SetVoxel(volume, x, y, z, color) }
+            }
         }
         return volume
     }
@@ -671,14 +927,14 @@ RavenfordBuildings
     {
         int volume = world.CreateVolume(72, 76, 72)
         if volume < 0 { return -1 }
-        RavenfordArt.Shell(world, volume, 10, 0, 12, 62, 18, 56, RavenfordArt.WallStyle.Stone)
-        RavenfordArt.Shell(world, volume, 10, 18, 12, 64, 36, 58, RavenfordArt.WallStyle.Frame)
+        RavenfordArt.RaisedShell(world, volume, 10, 0, 12, 62, 18, 56, RavenfordArt.WallStyle.Stone)
+        RavenfordArt.RaisedShell(world, volume, 10, 18, 12, 64, 36, 58, RavenfordArt.WallStyle.Frame)
         // The jetty beam under the upper floor, on both faces the camera sees.
         RavenfordArt.Timber(world, volume, 10, 17, 56, 64, 19, 58)
         RavenfordArt.Timber(world, volume, 62, 17, 12, 64, 19, 58)
         if variant == 0 { RavenfordArt.RoofAlongX(world, volume, 10, 64, 12, 58, 36, 4, RavenfordArt.WallStyle.Frame, 85) }
         else { RavenfordArt.RoofAlongZ(world, volume, 10, 64, 12, 58, 36, 4, RavenfordArt.WallStyle.Frame, 85) }
-        RavenfordArt.Panel(world, volume, true, 18, 0, 56, 12, 17, RavenfordArt.Opening.Door)
+        RavenfordArt.Doorway(world, volume, true, 19, 0, 56, 11, 15)
         RavenfordArt.Panel(world, volume, true, 40, 5, 56, 12, 10, RavenfordArt.Opening.Window)
         RavenfordArt.Panel(world, volume, false, 28, 5, 62, 12, 10, RavenfordArt.Opening.Window)
         RavenfordArt.Panel(world, volume, true, 20, 22, 58, 12, 11, RavenfordArt.Opening.Window)
@@ -699,7 +955,8 @@ RavenfordBuildings
         RavenfordArt.Timber(world, volume, 41, 0, 6, 44, 40, 9)
         RavenfordArt.Table(world, volume, 8, 18, 40, 36, 14)
         RavenfordArt.Goods(world, volume, 10, 19, 38, 35, 14, variant)
-        RavenfordArt.Crate(world, volume, 36, 0, 37, 8)
+        // Beside the table on the open side, clear of the awning posts.
+        RavenfordArt.Crate(world, volume, 40, 0, 26, 8)
         return volume
     }
 

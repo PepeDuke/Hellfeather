@@ -4,6 +4,11 @@
 //     Hellfeather.exe --export-music Mill.wav --zone HobbsMill --enemies 6 --rank Magic
 //     Hellfeather.exe --export-music Menu.wav --zone menu --seconds 90
 //     Hellfeather.exe --export-music Deep.wav --zone UndercroftDeep --enemies 1 --rank Unique --health 0.3 --stems Stems/Deep-
+//     Hellfeather.exe --export-music Mardra.wav --boss Mardra
+//
+// --boss plays a boss's fight (MusicPalette.Boss) below ground at full
+// danger: her theme from the start, its second phase from halfway and its
+// last chord 15 seconds before the end; --phase and --finale move them.
 //
 // --zone picks the place's band (Source/Audio/MusicPalettes.dk) by its HellfeatherZone
 // name, or "menu"; levels below ground and rooms indoors are heard under a
@@ -45,6 +50,7 @@ HellfeatherMusicExport
         int enemies = 0
         HellfeatherEnemyRank rank = HellfeatherEnemyRank.Normal
         float health = 1.0
+        string boss = ""
         for i : 0; i < args.Len; i++ {
             string option = args[i]
             if option == "--export-music" {
@@ -66,6 +72,10 @@ HellfeatherMusicExport
             } else if option == "--rank" {
                 if i + 1 >= args.Len || !RankNamed(args[i + 1], rank) { return Expected("--rank Normal, Magic, Rare or Unique") }
                 i++
+            } else if option == "--boss" {
+                if i + 1 >= args.Len { return Expected("--boss KIND") }
+                i++
+                boss = args[i]
             } else if option == "--health" {
                 if i + 1 >= args.Len || !QuaxelShot.ParseFloat(args[i + 1], health) || health < 0.0 || health > 1.0 { return Expected("--health 0 to 1") }
                 i++
@@ -77,8 +87,27 @@ HellfeatherMusicExport
             int found = table.Find(zone.Value)
             if found >= 0 { palette = table.Palettes[found] }
         }
+        int first = -1
+        int second = -1
+        if boss != "" {
+            first = table.FindBoss(boss, 1)
+            second = table.FindBoss(boss, 2)
+            if first < 0 { return Expected("--boss the kind of a boss with music, such as Mardra") }
+            palette = table.Bosses[first]
+            scene.Seed = (uint)palette.Seed
+        }
         FromPalette(palette, scene)
         if !menu && Roofed(zone) { scene.Context.Interior = 1.0 }
+        if first >= 0 {
+            scene.Context.Interior = 1.0
+            scene.Danger = 1.0
+            scene.FightStart = 0
+            scene.FightEnd = 100000
+            if second >= 0 && second != first {
+                scene.PhaseMode = table.Bosses[second].Mode
+                scene.PhaseTempo = table.Bosses[second].Tempo
+            }
+        }
         if enemies > 0 {
             // Noticed her, at half the music's reach: twice the threat, half as near.
             float danger = (float)enemies * HellfeatherGame.MusicThreat(rank)
@@ -89,7 +118,7 @@ HellfeatherMusicExport
         }
         for i : 0; i < args.Len; i++ {
             string option = args[i]
-            if option == "--export-music" || option == "--zone" || option == "--enemies" || option == "--rank" || option == "--health" {
+            if option == "--export-music" || option == "--zone" || option == "--enemies" || option == "--rank" || option == "--health" || option == "--boss" {
                 i++
                 continue
             }
@@ -101,7 +130,13 @@ HellfeatherMusicExport
             if read < 0 { return false }
             if read == 0 { return Expected("a music option instead of " + option + "; --help lists them") }
         }
+        // Her fight's turns, unless the engine's options placed them.
+        if first >= 0 {
+            if scene.PhaseAt < 0 && second >= 0 && second != first { scene.PhaseAt = scene.Seconds / 2 }
+            if scene.FinaleAt < 0 { scene.FinaleAt = Math.Max(1, scene.Seconds - 15) }
+        }
         if scene.Verbose {
+            if first >= 0 { Print("Boss: " + boss) }
             Print("Zone: " + (menu ? "menu" | (string)zone.Name) + ", " + (string)scene.Mode.Name + ", " + QuaxelUi.FormatInt((int)(scene.Tempo + 0.5)) + " bpm")
             if scene.Danger > 0.0 { Print("Fight: danger " + QuaxelUi.FormatInt((int)(scene.Danger * 100.0 + 0.5)) + "%, " + QuaxelUi.FormatInt(scene.Kills) + " killed") }
         }
@@ -169,6 +204,7 @@ HellfeatherMusicExport
         Print("  --enemies N               how many fight her; they all die through the fight")
         Print("  --rank NAME               Normal, Magic, Rare or Unique")
         Print("  --health 0..1             what she has left; lower makes the fight harder")
+        Print("  --boss KIND               a boss's fight, as Mardra: her theme, its phases and last chord")
         QuaxelMusicExport.Usage()
     }
 
@@ -205,6 +241,20 @@ T{
         T.AreEqual(scene.Tempo, 90.0)
         T.AreEqual(scene.Kills, 0)
         T.AreEqual(scene.Context.Interior, 0.0)
+        // A boss's fight: her band and theme at full danger, her second
+        // phase halfway and her last chord near the end.
+        string [] fight = {"--export-music", "x.wav", "--boss", "Mardra", "--seconds", "120"}
+        QuaxelMusicScene boss
+        T.IsTrue(HellfeatherMusicExport.ReadScene(fight, boss))
+        T.IsTrue(boss.Ensemble == QuaxelMusicEnsemble.Battle)
+        T.IsTrue(boss.Mode == QuaxelMusicMode.Phrygian)
+        T.IsTrue(boss.PhaseMode == QuaxelMusicMode.HarmonicMinor)
+        T.AreEqual(boss.Danger, 1.0)
+        T.AreEqual(boss.PhaseAt, 60)
+        T.AreEqual(boss.FinaleAt, 105)
+        string [] stranger = {"--export-music", "x.wav", "--boss", "EvilDuck"}
+        QuaxelMusicScene none
+        T.IsFalse(HellfeatherMusicExport.ReadScene(stranger, none))
         string [] bad = {"--export-music", "x.wav", "--zone", "Atlantis"}
         QuaxelMusicScene other
         T.IsFalse(HellfeatherMusicExport.ReadScene(bad, other))

@@ -10,12 +10,19 @@ HellfeatherGame : QuaxelGameInstance
     // is playing: a HellfeatherZone value, MenuPlace, or NoPlace before any.
     -HellfeatherMusicTable MusicTable
     -int MusicPlace = HellfeatherGame.NoPlace
+    // The boss whose music plays (her index in Enemies, or -1), the phase of
+    // her fight it plays, and the seconds her last chord has left to ring.
+    -int MusicBoss = -1
+    -int MusicBossPhase
+    -float MusicFinaleTimer
 
     -StartMusic(QuaxelWorld& world)
     {
         MusicTable = HellfeatherMusicTable.Read()
         world.Music.SetSampleFolder(HellfeatherSounds.MusicSamples)
         MusicPlace = HellfeatherGame.NoPlace
+        MusicBoss = -1
+        MusicFinaleTimer = 0.0
         StepMusicPalette(world)
         world.Music.Start(WorldSeed)
         MusicSampleTimer = 0.0
@@ -34,11 +41,20 @@ HellfeatherGame : QuaxelGameInstance
 
     // Gives the score the band of the place she is in when that changes,
     // heard from its next section.
+    // After a boss's fight the place's band starts afresh.
     -StepMusicPalette(QuaxelWorld& world)
     {
+        if StepMusicBoss(world) { return }
         int place = MusicZone()
         if place == MusicPlace { return }
+        bool afresh = MusicPlace == HellfeatherGame.AfterBoss
         MusicPlace = place
+        ApplyPlaceMusic(world, place)
+        if afresh { world.Music.Start(WorldSeed) }
+    }
+
+    -ApplyPlaceMusic(QuaxelWorld& world, int place)
+    {
         if place == HellfeatherGame.MenuPlace {
             MusicTable.Menu.ApplyTo(world.Music)
             return
@@ -47,6 +63,8 @@ HellfeatherGame : QuaxelGameInstance
         if found >= 0 { MusicTable.Palettes[found].ApplyTo(world.Music) }
         else {
             world.Music.ClearPreferences()
+            // The erhu waits for a later act, as in every palette.
+            world.Music.Prefer(QuaxelMusicInstrument.Erhu, 0.0)
             world.Music.SetMode(QuaxelMusicMode.Major)
             world.Music.SetEnsemble(QuaxelMusicEnsemble.Band)
             world.Music.SetOpening(QuaxelMusicSection.Intro)
@@ -54,9 +72,63 @@ HellfeatherGame : QuaxelGameInstance
         }
     }
 
-    // Tells the score her surroundings, once each step.
+    // A boss in a fight with her takes the music over with her own theme
+    // (MusicPalette.Boss) from when she wakes near her or is struck, turns to
+    // its second phase below half her health, and ends on its last chord
+    // when she falls (MusicMourn). If the fight ends otherwise, as when she
+    // flees from sight or the game goes back to the menu, the place's band
+    // comes back. True while the boss has the music.
+    -bool StepMusicBoss(QuaxelWorld& world)
+    {
+        if MusicFinaleTimer > 0.0 { return true }
+        if MusicBoss >= 0 {
+            if !InBossFight(world, MusicBoss, 3.0) {
+                MusicBoss = -1
+                MusicPlace = HellfeatherGame.AfterBoss
+                return false
+            }
+            int phase = Enemies[MusicBoss].Health * 2 < Enemies[MusicBoss].MaxHealth ? 2 | 1
+            if phase != MusicBossPhase {
+                MusicBossPhase = phase
+                int found = MusicTable.FindBoss(Spawner.Table.Kinds[Enemies[MusicBoss].Kind].Name, phase)
+                if found >= 0 { MusicTable.Bosses[found].ApplyTo(world.Music) }
+            }
+            return true
+        }
+        for i : 0; i < Enemies.Len; i++ {
+            int found = MusicTable.FindBoss(Spawner.Table.Kinds[Enemies[i].Kind].Name, 1)
+            if found < 0 || !InBossFight(world, (int)i, Enemies[i].Provoked ? 3.0 | 1.0) { continue }
+            MusicBoss = (int)i
+            MusicBossPhase = 1
+            MusicTable.Bosses[found].ApplyTo(world.Music)
+            world.Music.Start((uint)MusicTable.Bosses[found].Seed)
+            return true
+        }
+        return false
+    }
+
+    // Whether enemy i is alive and awake within reach times the music's
+    // reach of her, out of the menu.
+    -bool InBossFight(QuaxelWorld& world, int i, float reach)
+    {
+        if i >= Enemies.Len || PlayerNode == 0 || MusicZone() == HellfeatherGame.MenuPlace { return false }
+        if !Enemies[i].Awake || Enemies[i].Node == 0 || Enemies[i].Health <= 0 { return false }
+        vec3 at = world.GetPosition(PlayerNode)
+        vec3 boss = world.GetPosition(Enemies[i].Node)
+        return Math.Hypot(boss.X - at.X, boss.Z - at.Z) < HellfeatherGame.MusicReach * reach
+    }
+
+    // Tells the score her surroundings, once each step, and lets a boss's
+    // last chord ring before the place's band comes back.
     -StepMusic(QuaxelWorld& world, float deltaSeconds)
     {
+        if MusicFinaleTimer > 0.0 {
+            MusicFinaleTimer -= deltaSeconds
+            if MusicFinaleTimer <= 0.0 {
+                MusicFinaleTimer = 0.0
+                MusicPlace = HellfeatherGame.AfterBoss
+            }
+        }
         if PlayerNode == 0 { return }
         vec3 at = world.GetPosition(PlayerNode)
         MusicSampleTimer -= deltaSeconds
@@ -95,9 +167,15 @@ HellfeatherGame : QuaxelGameInstance
         return Math.Clamp(danger, 0.0, 1.0)
     }
 
-    // A kill turns the score sombre once the fight is over.
+    // A kill turns the score sombre once the fight is over. A boss's ends
+    // her music on its last chord, which rings for a few seconds.
     -MusicMourn(QuaxelWorld& world, int i)
     {
+        if i == MusicBoss {
+            world.Music.Finale()
+            MusicFinaleTimer = HellfeatherGame.FinaleSeconds
+            MusicBoss = -1
+        }
         HellfeatherEnemyRank rank = Spawner.Table.Kinds[Enemies[i].Kind].Rank
         float weight = 0.1
         if rank == HellfeatherEnemyRank.Magic { weight = 0.2 }
@@ -111,6 +189,10 @@ HellfeatherGame : QuaxelGameInstance
     #float MusicReach = 18.0
     #int MenuPlace = -2
     #int NoPlace = -3
+    // A boss's music has just ended: the place's band starts afresh.
+    #int AfterBoss = -4
+    // How long a boss's last chord rings before the place's band comes back.
+    #float FinaleSeconds = 6.0
 
     // How much one enemy that has not noticed her adds to the danger, at her side.
     float MusicThreat(HellfeatherEnemyRank rank)
@@ -136,5 +218,52 @@ T{
         for b : 0; b < 120; b++ { world.MixAudio(block) }
         heard : world.Music.Surroundings()
         T.IsTrue(heard.Danger > 0.02)
+    }
+
+    // A boss beside her brings her battle music, its second phase below half
+    // her health and its last chord when she falls; then the place's band
+    // starts again.
+    ABossHasHerOwnMusic()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Simulate(world, input, 2)
+        T.IsTrue(world.Music.CurrentEnsemble() == QuaxelMusicEnsemble.Band)
+        float placeTempo = world.Music.BaseTempo()
+        // The duck beside her plays a boss for the test.
+        MusicPalette first
+        first.Boss = "EvilDuck"
+        first.Ensemble = QuaxelMusicEnsemble.Battle
+        first.Mode = QuaxelMusicMode.Phrygian
+        first.Tempo = 82.0
+        MusicPalette second = first
+        second.Phase = 2
+        second.Mode = QuaxelMusicMode.HarmonicMinor
+        second.Tempo = 90.0
+        game.MusicTable.Bosses += first
+        game.MusicTable.Bosses += second
+        game.Simulate(world, input, 2)
+        T.AreEqual(game.MusicBoss, 0)
+        T.IsTrue(world.Music.CurrentEnsemble() == QuaxelMusicEnsemble.Battle)
+        T.IsTrue(world.Music.CurrentMode() == QuaxelMusicMode.Phrygian)
+        game.Enemies[0].Health = game.Enemies[0].MaxHealth / 2 - 1
+        game.Simulate(world, input, 2)
+        T.AreEqual(game.MusicBossPhase, 2)
+        T.IsTrue(world.Music.CurrentMode() == QuaxelMusicMode.HarmonicMinor)
+        T.AreEqual(world.Music.BaseTempo(), 90.0)
+        game.SlayEnemy(world, 0)
+        T.IsFalse(world.Music.IsPlaying())
+        T.AreEqual(game.MusicBoss, -1)
+        // Still ringing, then the place's band again.
+        game.Simulate(world, input, 2)
+        T.IsFalse(world.Music.IsPlaying())
+        game.MusicFinaleTimer = 0.01
+        game.Simulate(world, input, 3)
+        T.IsTrue(world.Music.IsPlaying())
+        T.IsTrue(world.Music.CurrentEnsemble() == QuaxelMusicEnsemble.Band)
+        T.AreEqual(world.Music.BaseTempo(), placeTempo)
     }
 }
