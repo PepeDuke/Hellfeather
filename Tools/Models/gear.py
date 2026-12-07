@@ -21,12 +21,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import act1  # noqa: E402
 import player  # noqa: E402
 from figure import Rig, capsule, ellipsoid, fit, minus, where  # noqa: E402
-from kit import BRASS, CLOTH_PALE, CLOTH_RED, FEATHER_PALE, GLOW, IRON, LEATHER, RAVEN, SILVER, STONE, WOOD, WOOD_DARK, compact, hash2, pick  # noqa: E402
+from kit import (BLOOD, BRASS, CLOTH_PALE, CLOTH_RED, DYE_YELLOW, EMBER, FEATHER_PALE, GLOW, IRON, IVY, LEATHER, RAVEN, SILVER, SPIRIT,  # noqa: E402
+                 STONE, WOOD, WOOD_DARK, WOOD_LIT, compact, hash2, pick)
 from people import speckled  # noqa: E402
 
 
 def wren_scale():
-    rig = player.wren().rig
+    rig = player.wren_full().rig
     fit(rig, player.HEIGHT)
     return rig.scale
 
@@ -393,6 +394,234 @@ def carmines_quill():
     return r
 
 
+def skull(r, cy, bone, eyes):
+    """A small skull at height cy on a wand's tip: cranium, cheeks and a jaw,
+    two dark sockets looking along +Z. bone is a light and a shaded shade."""
+    def paint(x, y, z, pose):
+        out = np.where(y > cy + 1.2, bone[0], bone[1])
+        socket = (z > 0.9) & (np.abs(np.abs(x) - 0.95) < 0.6) & (np.abs(y - (cy + 0.3)) < 0.6)
+        nose = (z > 1.3) & (np.abs(x) < 0.35) & (np.abs(y - (cy - 0.8)) < 0.4)
+        teeth = (z > 0.9) & (np.abs(y - (cy - 1.8)) < 0.3) & (np.floor(x * 2 + 0.5).astype(int) % 2 == 0)
+        return np.where(socket | nose | teeth, eyes, out)
+    head = ellipsoid((0, cy + 0.9, -0.2), (2.3, 2.4, 2.4))
+    jaw = ellipsoid((0, cy - 1.4, 0.4), (1.5, 1.1, 1.6))
+    r.part('root', head, paint)
+    r.part('root', jaw, paint)
+
+
+def wand_haft(r, top, look):
+    """A wand's haft along +Y from below the hand to `top`, painted by `look`."""
+    r.part('root', capsule((0, -5.0, 0), (0, top, 0), 0.8), look)
+    r.part('root', ellipsoid((0, -5.4, 0), (0.9, 0.9, 0.9)), look)
+
+
+def spiral(y, x, z, turns=1.6):
+    """True along a band that winds once every 1/turns units up a haft."""
+    return (np.floor((np.arctan2(z, x) / (2 * np.pi) + y * turns / 6.0) * 2).astype(int) % 2) == 0
+
+
+def ember_wand():
+    """Ember Wand: a twisted wood wand topped with a long, faceted ember
+    crystal held in a wooden collar."""
+    r = new_rig((0, 0, 0), yaw=-90)
+    wand_haft(r, 18.0, lambda x, y, z, pose: np.where(spiral(y, x, z), WOOD_LIT[0], WOOD_LIT[1]))
+    r.part('root', capsule((0, 17.0, 0), (0, 19.0, 0), 1.3), WOOD[2])
+
+    def crystal(x, y, z, pose):
+        facet = np.floor(np.arctan2(z, x) * 3 / np.pi).astype(int) % 2 == 0
+        out = np.where(facet, EMBER[0], EMBER[1])
+        return np.where(np.abs(x) + np.abs(z) < 0.7, GLOW[0], out)
+    r.part('root', where(ellipsoid((0, 23.0, 0), (1.8, 4.4, 1.8)), lambda x, y, z: y > 19.0), crystal)
+    return r
+
+
+def cinder_wand():
+    """Cinder Wand: a charred black haft cracked with glowing seams, topped by a
+    red ember bud that throws off small flames."""
+    r = new_rig((0, 0, 0), yaw=-90)
+    wand_haft(r, 19.0, lambda x, y, z, pose: np.where(spiral(y, x, z, 2.4) & (hash2(np.floor(y).astype(int), 0, 431) < 0.6), EMBER[1], WOOD_DARK[0]))
+
+    def bud(x, y, z, pose):
+        out = np.where(np.floor(np.arctan2(z, x) * 4 / np.pi).astype(int) % 2 == 0, BLOOD[0], CLOTH_RED[0])
+        return np.where(y > 23.4, EMBER[1], out)
+    r.part('root', where(ellipsoid((0, 22.0, 0), (1.9, 3.4, 1.9)), lambda x, y, z: y > 19.0), bud)
+    r.part('root', capsule((0, 24.0, 0), (0.3, 26.6, 0), 0.7, 0.3), GLOW[1])
+    r.part('root', capsule((1.2, 23.2, 0.4), (1.8, 25.0, 0.4), 0.5, 0.3), GLOW[0])
+    r.part('root', capsule((-1.2, 23.0, -0.4), (-1.6, 24.6, -0.4), 0.5, 0.3), GLOW[0])
+    return r
+
+
+def pyre_wand():
+    """Pyre Wand: a beaded brass haft carrying a brass cage with a fire burning
+    inside it and a flame over its cap."""
+    r = new_rig((0, 0, 0), yaw=-90)
+    wand_haft(r, 18.0, lambda x, y, z, pose: np.where(np.floor(y * 0.8) % 2 == 0, BRASS[0], BRASS[1]))
+    for y in range(-3, 18, 3):
+        r.part('root', ellipsoid((0, y, 0), (1.1, 0.7, 1.1)), BRASS[0])
+    r.part('root', ellipsoid((0, 22.5, 0), (1.5, 2.2, 1.5)), lambda x, y, z, pose: np.where(np.hypot(x, z) < 0.8, GLOW[0], GLOW[1]))
+
+    def cage(x, y, z):
+        shell = ellipsoid((0, 22.5, 0), (2.8, 3.4, 2.8))(x, y, z) & ~ellipsoid((0, 22.5, 0), (2.0, 2.6, 2.0))(x, y, z)
+        bars = np.abs(((np.arctan2(z, x) / (np.pi / 3)) % 1.0) - 0.5) > 0.32
+        rings = np.abs(y - 22.5) < 0.5
+        return shell & (bars | rings)
+    cage.box = (np.array([-2.9, 19.0, -2.9]), np.array([2.9, 26.0, 2.9]))
+    r.part('root', cage, BRASS[0])
+    r.part('root', capsule((0, 25.6, 0), (0, 26.8, 0), 0.8), BRASS[1])
+    r.part('root', capsule((0, 27.2, 0), (0, 29.0, 0), 0.7, 0.3), EMBER[0])
+    return r
+
+
+def bone_wand():
+    """Bone Wand: a haft of knuckled bone, a dark eye set in a collar under a
+    small skull."""
+    r = new_rig((0, 0, 0), yaw=-90)
+    wand_haft(r, 19.0, lambda x, y, z, pose: np.where(np.floor(y * 0.6) % 3 == 0, FEATHER_PALE[1], FEATHER_PALE[2]))
+    r.part('root', capsule((0, 18.0, 0), (0, 19.4, 0), 1.2), RAVEN[1])
+    r.part('root', ellipsoid((0, 18.7, 1.2), (0.6, 0.6, 0.4)), EMBER[0])
+    skull(r, 22.0, (FEATHER_PALE[2], FEATHER_PALE[0]), RAVEN[0])
+    return r
+
+
+def grave_wand():
+    """Grave Wand: a gilded, knuckled haft ending in a pale crystal below the
+    hand, and a gilded skull with two iron horns on top."""
+    r = new_rig((0, 0, 0), yaw=-90)
+    wand_haft(r, 19.0, lambda x, y, z, pose: np.where(np.floor(y * 0.6) % 3 == 0, BRASS[1], DYE_YELLOW[0]))
+    r.part('root', capsule((0, -6.0, 0), (0, -9.5, 0), 0.8, 0.2), SPIRIT[1])
+    skull(r, 22.0, (DYE_YELLOW[0], BRASS[1]), RAVEN[0])
+    r.part('root', capsule((1.6, 24.0, -0.4), (2.8, 26.4, -0.4), 0.7, 0.3), IRON[1])
+    r.part('root', capsule((-1.6, 24.0, -0.4), (-2.8, 26.4, -0.4), 0.7, 0.3), IRON[1])
+    return r
+
+
+def hollow_wand():
+    """Hollow Wand: a black haft wound with a pale blue spirit thread, and a
+    skull of blue spirit fire."""
+    r = new_rig((0, 0, 0), yaw=-90)
+    wand_haft(r, 19.0, lambda x, y, z, pose: np.where(spiral(y, x, z, 2.0), SPIRIT[2], RAVEN[1]))
+    r.part('root', capsule((0, 17.6, 0), (0, 19.2, 0), 1.2), RAVEN[0])
+    skull(r, 22.0, (SPIRIT[1], SPIRIT[2]), SPIRIT[0])
+    return r
+
+
+def bow(length, sweep, stave, wrap, tips, recurve=0.0, string=FEATHER_PALE[0]):
+    """A strung bow held at its middle: the stave bends in the XY plane, its
+    limbs reaching toward +X to the string, which runs straight up X = sweep.
+    Held like the weapons, along +Y and turned by yaw -90. length is the half
+    length of the stave, recurve flicks its tips back out past the string."""
+    r = new_rig((0, 0, 0), yaw=-90)
+
+    def bend(y):
+        t = np.clip(np.abs(y) / length, 0, 1)
+        flick = recurve * np.clip((t - 0.82) / 0.18, 0, 1) ** 2
+        return sweep * t * t - flick
+
+    def limb(x, y, z):
+        t = np.clip(np.abs(y) / length, 0, 1)
+        thick = 1.0 - 0.45 * t
+        return (np.abs(x - bend(y)) <= thick) & (np.abs(z) <= thick * 0.8) & (np.abs(y) <= length)
+    limb.box = (np.array([-1.2 - recurve, -length - 0.1, -1.0]), np.array([sweep + 1.2, length + 0.1, 1.0]))
+    r.part('root', limb, stave)
+    r.part('root', capsule((0, -2.6, 0), (0, 2.6, 0), 1.25), wrap)
+    for side in (-1, 1):
+        r.part('root', ellipsoid((bend(np.array(side * length * 0.97)), side * length * 0.97, 0), (0.9, 1.1, 0.9)), tips)
+
+    def cord(x, y, z):
+        return (np.abs(x - sweep) < 0.5) & (np.abs(z) < 0.5) & (np.abs(y) < length * 0.95)
+    cord.box = (np.array([sweep - 0.6, -length, -0.6]), np.array([sweep + 0.6, length, 0.6]))
+    r.part('root', cord, string)
+    return r
+
+
+def hunting_bow():
+    """Hunting Bow: a short self bow of plain wood, its grip bound in leather."""
+    wood = lambda x, y, z, pose: np.where(np.floor(np.abs(y) * 0.5) % 4 == 0, WOOD_LIT[1], WOOD_LIT[0])  # noqa: E731
+    return bow(20.0, 6.0, wood, LEATHER[2], IRON[1])
+
+
+def longbow():
+    """Longbow: a tall yew stave as high as Wren, bound with green twine where
+    the limbs meet the grip and at the tips."""
+    def wood(x, y, z, pose):
+        out = np.where(np.floor(np.abs(y) * 0.5) % 5 == 0, WOOD[0], WOOD_LIT[1])
+        bands = (np.abs(np.abs(y) - 5.0) < 0.8) | (np.abs(np.abs(y) - 23.0) < 0.6)
+        return np.where(bands, IVY[2], out)
+    return bow(27.0, 7.0, wood, LEATHER[1], IRON[1])
+
+
+def ravenbow():
+    """Ravenbow: a dark recurved bow, silver-capped at the tips and bound in
+    silver where the limbs meet a black grip."""
+    def wood(x, y, z, pose):
+        out = np.where(np.floor(np.abs(y) * 0.5) % 4 == 0, WOOD_DARK[1], WOOD_DARK[0])
+        return np.where(np.abs(np.abs(y) - 4.0) < 0.6, SILVER[1], out)
+    return bow(24.0, 6.5, wood, RAVEN[0], SILVER[0], recurve=2.2)
+
+
+def quiver(body, rim, fletch, point=False):
+    """A quiver of arrows worn on her `back` socket (player.py): the grip on
+    the tube's face that lies against her, the tube along +Y out in front of it
+    toward +Z, which the socket turns to face away behind her, a few arrow
+    shafts out of its mouth with their fletching. A pointed quiver tapers to a
+    tip at its foot."""
+    zc, radius, low, high = 1.2, 2.6, -10.0, 8.0
+    r = new_rig((0, 0, zc - radius))
+
+    def tube(x, y, z):
+        taper = np.where(point & (y < low + 4.0), np.clip((y - low + 0.6) / 4.6, 0, 1), 1.0)
+        return (np.hypot(x, z - zc) <= radius * taper) & (y >= low - (1.2 if point else 0)) & (y <= high)
+    tube.box = (np.array([-radius - 0.1, low - 1.3, zc - radius - 0.1]), np.array([radius + 0.1, high + 0.1, zc + radius + 0.1]))
+    r.part('root', tube, body)
+    r.part('root', ring_shape(zc, radius, high - 0.6), rim)
+    for k, (dx, dz) in enumerate(((-1.2, 0.6), (0.4, 1.8), (1.3, 0.4), (-0.3, -0.2))):
+        top = high + 5.5 + (k % 2) * 1.2
+        r.part('root', capsule((dx, high - 2.0, zc + dz), (dx, top, zc + dz), 0.45), WOOD_LIT[1])
+        r.part('root', capsule((dx, top - 2.6, zc + dz), (dx, top - 0.2, zc + dz), 0.9, 0.6), fletch)
+    # The strap across the tube where it lies on her back.
+    r.part('root', capsule((-2.9, 0, zc - radius + 0.4), (2.9, 0, zc - radius + 0.4), 0.6), LEATHER[2])
+    return r
+
+
+def ring_shape(zc, radius, y):
+    def shape(x, yy, z):
+        return (np.hypot(x, z - zc) <= radius + 0.5) & (np.abs(yy - y) <= 0.8)
+    shape.box = (np.array([-radius - 0.6, y - 0.9, zc - radius - 0.6]), np.array([radius + 0.6, y + 0.9, zc + radius + 0.6]))
+    return shape
+
+
+def hide_quiver():
+    """Hide Quiver: a round-footed tube of brown hide studded with pale tufts,
+    grey-fletched arrows out of the top."""
+    def hide(x, y, z, pose):
+        out = pick(LEATHER[:2], hash2(np.floor(x).astype(int), np.floor(y).astype(int), 432))
+        studs = (np.floor(y / 3.0).astype(int) + np.floor(np.arctan2(z - 1.2, x) * 3 / np.pi).astype(int)) % 2 == 0
+        dot = studs & (np.abs(((y / 3.0) % 1.0) - 0.5) < 0.2)
+        return np.where(dot, FEATHER_PALE[2], out)
+    return quiver(hide, LEATHER[2], FEATHER_PALE[1])
+
+
+def fletched_quiver():
+    """Fletched Quiver: tooled leather bound with iron bands and silver studs,
+    tapering to a point, white-fletched arrows."""
+    def tooled(x, y, z, pose):
+        out = np.where(np.floor(np.arctan2(z - 1.2, x) * 4 / np.pi).astype(int) % 2 == 0, LEATHER[0], LEATHER[1])
+        bands = (np.abs(y - 3.0) < 0.6) | (np.abs(y + 4.0) < 0.6)
+        out = np.where(bands, IRON[1], out)
+        return np.where(np.abs(np.abs(x) - 1.6) < 0.45, SILVER[1], out)
+    return quiver(tooled, IRON[1], FEATHER_PALE[2], point=True)
+
+
+def raven_quiver():
+    """Raven Quiver: black leather set with pale blue diamonds, tapering to a
+    point, arrows fletched with dark blue feathers."""
+    def black(x, y, z, pose):
+        out = np.where(np.floor(y) % 3 == 0, RAVEN[1], RAVEN[0])
+        diamond = (np.abs(((y / 4.0) % 1.0) - 0.5) * 4.0 + np.abs(x) * 0.8) < 1.1
+        return np.where(diamond & (z > 1.2), SPIRIT[1], out)
+    return quiver(black, SILVER[1], SPIRIT[2], point=True)
+
+
 GEAR = {
     'MinersHelmet': miners_helmet,
     'IronHelm': iron_helm,
@@ -410,6 +639,18 @@ GEAR = {
     'VisoredHelm': visored_helm,
     'SwanboneBuckler': swanbone_buckler,
     'CarminesQuill': carmines_quill,
+    'EmberWand': ember_wand,
+    'CinderWand': cinder_wand,
+    'PyreWand': pyre_wand,
+    'BoneWand': bone_wand,
+    'GraveWand': grave_wand,
+    'HollowWand': hollow_wand,
+    'HuntingBow': hunting_bow,
+    'Longbow': longbow,
+    'Ravenbow': ravenbow,
+    'HideQuiver': hide_quiver,
+    'FletchedQuiver': fletched_quiver,
+    'RavenQuiver': raven_quiver,
 }
 
 

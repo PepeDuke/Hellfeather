@@ -120,6 +120,13 @@ at its initial size and keep it active when comparing builds.
 
 Use `--cpu-profile` to run the walk with exclusive main-thread section timings. Each section reports mean milliseconds per rendered frame. Elapsed time includes waits. The CPU estimate allocates the measured Windows thread time in proportion to the thread cycles spent in each section. Audio mixed on the worker thread is outside these measurements.
 
+Use `--perf-trace FILE.json` to record the walk's measured frames as a performance trace: every engine and Hellfeather section, frame by frame, plus the audio thread's blocks. Open it in Quaxel-Engine's PerfInspector (or Perfetto):
+
+```powershell
+./.duck/build/windows/release/Hellfeather.exe --benchmark --perf-trace ravenford-trace.json
+../Quaxel-Engine/.duck/perfinspector/debug/PerfInspector.exe ravenford-trace.json
+```
+
 Add `--frame-times` to record each measured frame. After the walk, the game prints
 the total elapsed milliseconds and three series in matching frame order: wall,
 main-thread CPU, and GPU milliseconds.

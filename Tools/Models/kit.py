@@ -111,6 +111,8 @@ QUILL_ASH = color('quill ash', (110, 107, 105), (86, 82, 79), (63, 58, 57))
 EMBER = color('ember', (255, 128, 44), (214, 78, 30), (130, 44, 26))
 # The black feathers burning in the Feather Fire, a little violet.
 QUILL_BLACK = color('quill black', (26, 24, 30), (40, 36, 46), (58, 50, 66))
+# The Hollow Wand's pale blue spirit fire, from its core out.
+SPIRIT = color('spirit', (190, 236, 255), (104, 186, 236), (44, 104, 168))
 
 
 def compact(grids):

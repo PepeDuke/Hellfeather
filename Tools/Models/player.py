@@ -11,7 +11,7 @@ Upper body (`Assets/WarriorUpper*.qvox`, 10 armor x marked variants):
   Torso, coat/jerkin, sleeves, Tithe-mark, scarf, head and hair. Exports a
   `grip` socket at the waist pivot (`root` at y=38) so the engine attaches it
   to Lower's `waist` socket and rotates it smoothly in [-45, +45] deg without
-  canceling chest pitch/lean. Also exports `hand_r`, `hand_l`, `head` and `mark`
+  canceling chest pitch/lean. Also exports `hand_r`, `hand_l`, `head`, `mark` and `back`
   sockets on every frame. Plays matching locomotion clips when idle/moving and
   clean single action clips (`attack`, `cleave`, `shout`, `thrust`, `shield`,
   `cast`, `summon`, `wave`, `pain`) with zero `*_walk` duplicate clips.
@@ -172,6 +172,9 @@ def _add_upper_parts(b, armor, marked):
     r.socket('hand_l', 'l_elbow', (13.4, 37.0, 1.8), yaw=90)
     r.socket('head', 'head', HEAD)
     r.socket('mark', 'r_elbow', (-10.7, 36.8, 3.6))
+    # Between her shoulder blades, facing out behind her, tipped so a quiver's
+    # mouth rides over her right shoulder where her right hand can reach it.
+    r.socket('back', 'chest', (0.0, 47.0, -5.4), yaw=180, roll=-25)
 
 
 def wren_full(armor=False, marked=True):
