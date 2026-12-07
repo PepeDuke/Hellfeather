@@ -1,0 +1,293 @@
+// Ravenford's two gate archers. They stand on the span over the gate, between
+// its towers, and shoot any enemy that comes within Range of them: an arrow
+// each per Reload, at the enemy nearest the gate. Their models come from
+// Tools/Models/archers.py, with an `idle` loop and a `shoot` clip whose arrow
+// leaves LooseSeconds in. Like the people, they only have nodes while she is
+// near the town.
+HellfeatherGateArcher
+{
+    // On the span, beside the left or right tower; set from the gate's placement.
+    vec3 Feet
+    float FacingX
+    float FacingZ = 1.0
+    int Node
+    int Visual
+    // Seconds into the shoot clip, or below zero while idle.
+    float Clock = -1.0
+    bool Loosed
+    float Cooldown
+}
+
+// An arrow in flight from the gate: it flies straight to where its enemy was
+// and strikes it if the enemy is still there.
+HellfeatherGateArrow
+{
+    int Node
+    vec3 Position
+    vec3 Velocity
+    // Seconds left until it reaches its mark.
+    float Left
+    int Enemy
+    vec3 Mark
+}
+
+HellfeatherGateArchers
+#{
+    // Box height of the models, the middle number archers.py prints, and
+    // their voxel size: 72 tall at Cast's scale.
+    #int Height = 90
+    #float Voxel = 0.025
+    // The span's walk over the gate, above the gate's base, and where on it
+    // they stand, from the gate's middle (RavenfordWalls.Span: Y 88, the walk
+    // from Z 16 to the merlons at 42, of 64).
+    #float WalkY = 5.5
+    #float StandX = 1.5
+    #float StandZ = -0.25
+    // How far they shoot, along the ground.
+    #float Range = 13.0
+    // The shoot clip's length and the moment the arrow leaves, as archers.py
+    // prints them.
+    #float ShootSeconds = 1.34
+    #float LooseSeconds = 0.84
+    // Seconds between the end of one shot and the start of the next.
+    #float Reload = 0.9
+    #float ArrowSpeed = 22.0
+    // How far the arrow leaves from the feet: up at the bow and ahead of him.
+    #float BowUp = 1.55
+    #float BowAhead = 0.65
+    #int MinDamage = 14
+    #int MaxDamage = 22
+    // Turning toward a target, radians per second.
+    #float TurnRate = 7.0
+
+    string Model(int index) { return index == 0 ? "Assets/GateArcher.qvox" | "Assets/GateArcherHooded.qvox" }
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    // The left one, then the right, once she first comes near.
+    HellfeatherGateArcher [] GateArchers
+    HellfeatherGateArrow [] GateArrows
+    -QuaxelRandom GateRandom
+
+    // Where the gate's span is, or false before the Fenmarch is built.
+    -bool GateSpan(vec3& middle)
+    {
+        int gate = PlacementOf(Terrain.Town.Volumes.Gate)
+        if gate < 0 { return false }
+        middle = Terrain.PlacementPosition(gate)
+        middle.Y += HellfeatherGateArchers.WalkY
+        return true
+    }
+
+    // Gives the archers nodes while she is near the town, takes them away
+    // otherwise, and lets them shoot.
+    StepGateArchers(QuaxelWorld& world, float deltaSeconds)
+    {
+        StepGateArrows(world, deltaSeconds)
+        while GateArchers.Len < 2 {
+            HellfeatherGateArcher archer
+            GateArchers += archer
+        }
+        vec3 player = world.GetPosition(PlayerNode)
+        vec3 span = vec3(0.0, 0.0, 0.0)
+        bool near = Terrain.Realm == HellfeatherRealm.Fenmarch && GateSpan(span)
+        near = near && Math.Hypot(span.X - player.X, span.Z - player.Z) < HellfeatherSpots.WakeRadius
+        for i : 0; i < 2; i++ {
+            if !near {
+                DropGateArcher(world, i)
+                continue
+            }
+            if GateArchers[i].Node == 0 && !RaiseGateArcher(world, i, span) { continue }
+            StepGateArcher(world, i, deltaSeconds)
+        }
+    }
+
+    -DropGateArcher(QuaxelWorld& world, int i)
+    {
+        if GateArchers[i].Node == 0 { return }
+        world.DestroyNode(GateArchers[i].Node)
+        GateArchers[i].Node = 0
+        GateArchers[i].Visual = 0
+        GateArchers[i].Clock = -1.0
+    }
+
+    -bool RaiseGateArcher(QuaxelWorld& world, int i, vec3 span)
+    {
+        int animation = People.AnimationFor(world, HellfeatherGateArchers.Model(i))
+        if animation < 0 { return false }
+        float side = i == 0 ? -1.0 | 1.0
+        GateArchers[i].Feet = span + vec3(side * HellfeatherGateArchers.StandX, 0.0, HellfeatherGateArchers.StandZ)
+        int node = world.CreateNode()
+        world.AttachTransform(node, QuaxelTransform.Make(GateArchers[i].Feet, vec3(1.0, 1.0, 1.0)))
+        world.SetCatchesEffects(node, false)
+        int visual = world.CreateChild(node)
+        world.AttachTransform(visual, GateArcherPose(i))
+        if !world.AttachAnimator(visual, animation) {
+            world.DestroyNode(node)
+            return false
+        }
+        world.PlayClip(visual, "idle")
+        // Out of step with each other.
+        world.SkipAnimation(visual, (float)i * 1.7)
+        GateArchers[i].Node = node
+        GateArchers[i].Visual = visual
+        GateArchers[i].Clock = -1.0
+        GateArchers[i].Cooldown = (float)i * 0.7
+        return true
+    }
+
+    -QuaxelTransform GateArcherPose(int i)
+    {
+        float voxel = HellfeatherGateArchers.Voxel
+        QuaxelTransform pose = QuaxelTransform.Make(vec3(0.0, (float)HellfeatherGateArchers.Height * voxel * 0.5, 0.0), vec3(voxel, voxel, voxel))
+        pose.FacingX = GateArchers[i].FacingX
+        pose.FacingZ = GateArchers[i].FacingZ
+        return pose
+    }
+
+    // The living enemy nearest an archer within Range, or -1.
+    -int GateTarget(QuaxelWorld& world, int i)
+    {
+        return NearestLivingEnemy(world, GateArchers[i].Feet, HellfeatherGateArchers.Range)
+    }
+
+    -StepGateArcher(QuaxelWorld& world, int i, float deltaSeconds)
+    {
+        int target = GateTarget(world, i)
+        if target >= 0 { TurnGateArcher(world, i, world.GetPosition(Enemies[target].Node), deltaSeconds) }
+        if GateArchers[i].Clock < 0.0 {
+            GateArchers[i].Cooldown -= deltaSeconds
+            if GateArchers[i].Cooldown > 0.0 || target < 0 { return }
+            GateArchers[i].Clock = 0.0
+            GateArchers[i].Loosed = false
+            world.PlayClip(GateArchers[i].Visual, "shoot")
+            return
+        }
+        GateArchers[i].Clock += deltaSeconds
+        if !GateArchers[i].Loosed && GateArchers[i].Clock >= HellfeatherGateArchers.LooseSeconds {
+            GateArchers[i].Loosed = true
+            if target >= 0 { LooseGateArrow(world, i, target) }
+        }
+        if GateArchers[i].Clock >= HellfeatherGateArchers.ShootSeconds {
+            GateArchers[i].Clock = -1.0
+            GateArchers[i].Cooldown = HellfeatherGateArchers.Reload
+            world.PlayClip(GateArchers[i].Visual, "idle")
+        }
+    }
+
+    // Turns an archer toward a point at TurnRate.
+    -TurnGateArcher(QuaxelWorld& world, int i, vec3 toward, float deltaSeconds)
+    {
+        vec3 flat = vec3(toward.X - GateArchers[i].Feet.X, 0.0, toward.Z - GateArchers[i].Feet.Z)
+        if flat.Length() < 0.05 { return }
+        flat = Math.Normalize(flat)
+        float have = Math.Atan2(GateArchers[i].FacingX, GateArchers[i].FacingZ)
+        float want = Math.Atan2(flat.X, flat.Z)
+        float turn = Math.Mod(want - have + 9.42477796, 6.28318531) - 3.14159265
+        float step = HellfeatherGateArchers.TurnRate * deltaSeconds
+        float angle = have + Math.Clamp(turn, -step, step)
+        GateArchers[i].FacingX = Math.Sin(angle)
+        GateArchers[i].FacingZ = Math.Cos(angle)
+        world.SetTransform(GateArchers[i].Visual, GateArcherPose(i))
+    }
+
+    -LooseGateArrow(QuaxelWorld& world, int i, int enemy)
+    {
+        vec3 facing = vec3(GateArchers[i].FacingX, 0.0, GateArchers[i].FacingZ)
+        vec3 start = GateArchers[i].Feet + facing * HellfeatherGateArchers.BowAhead + vec3(0.0, HellfeatherGateArchers.BowUp, 0.0)
+        vec3 mark = world.GetPosition(Enemies[enemy].Node) + vec3(0.0, 0.4, 0.0)
+        vec3 path = mark - start
+        float length = path.Length()
+        if length < 0.1 { return }
+        vec3 dir = path * (1.0 / length)
+        int node = world.CreateNode()
+        QuaxelTransform pose = QuaxelTransform.Make(start, vec3(0.06, 0.06, 0.06))
+        vec3 flat = vec3(dir.X, 0.0, dir.Z)
+        if flat.Length() > 0.01 {
+            flat = Math.Normalize(flat)
+            pose.FacingX = flat.X
+            pose.FacingZ = flat.Z
+        }
+        // Pitched down toward the mark: its head, +Z, follows the path.
+        float pitch = Math.Asin(Math.Clamp(dir.Y, -1.0, 1.0))
+        quat down = quat.FromEuler(pitch, 0.0, 0.0)
+        vec3 head = down.Rotate(vec3(0.0, 0.0, 1.0))
+        pose.Rotation = (head.Y < 0.0) == (dir.Y < 0.0) ? down | quat.FromEuler(-pitch, 0.0, 0.0)
+        world.AttachTransform(node, pose)
+        world.SetCatchesEffects(node, false)
+        int volume = ArrowModel(world)
+        if volume >= 0 { world.AttachVoxels(node, volume) }
+        HellfeatherGateArrow arrow
+        arrow.Node = node
+        arrow.Position = start
+        arrow.Velocity = dir * HellfeatherGateArchers.ArrowSpeed
+        arrow.Left = length / HellfeatherGateArchers.ArrowSpeed
+        arrow.Enemy = enemy
+        arrow.Mark = mark
+        GateArrows += arrow
+        Sfx.Play(world, HellfeatherSound.BowShot)
+    }
+
+    // Moves the gate's arrows, and strikes with those that reach their mark.
+    -StepGateArrows(QuaxelWorld& world, float deltaSeconds)
+    {
+        int s = 0
+        while s < GateArrows.Len {
+            GateArrows[s].Left -= deltaSeconds
+            GateArrows[s].Position = GateArrows[s].Position + GateArrows[s].Velocity * deltaSeconds
+            if GateArrows[s].Left <= 0.0 {
+                StrikeWithGateArrow(world, s)
+                world.DestroyNode(GateArrows[s].Node)
+                GateArrows -= [s]
+                continue
+            }
+            QuaxelTransform pose = world.GetTransform(GateArrows[s].Node)
+            pose.Position = GateArrows[s].Position
+            world.SetTransform(GateArrows[s].Node, pose)
+            s++
+        }
+    }
+
+    // The arrow's enemy, if it is still where the arrow lands.
+    -StrikeWithGateArrow(QuaxelWorld& world, int s)
+    {
+        int enemy = GateArrows[s].Enemy
+        if enemy < 0 || enemy >= Enemies.Len || !Enemies[enemy].Awake || Enemies[enemy].Health <= 0 || Enemies[enemy].Node == 0 { return }
+        if GroundDistance(GateArrows[s].Mark, world.GetPosition(Enemies[enemy].Node)) > Enemies[enemy].Radius + 0.45 { return }
+        int damage = HellfeatherGateArchers.MinDamage + (int)(GateRandom.Unit() * (float)(HellfeatherGateArchers.MaxDamage - HellfeatherGateArchers.MinDamage + 1))
+        DamageEnemyDirect(world, enemy, GateArrows[s].Position, Math.Min(damage, HellfeatherGateArchers.MaxDamage), 0, 0, 0, false)
+        Sfx.Play(world, HellfeatherSound.ArrowHit)
+    }
+
+    ClearGateArrows(QuaxelWorld& world)
+    {
+        for arrow : GateArrows { world.DestroyNode(arrow.Node) }
+        GateArrows.Clear()
+    }
+}
+T{
+    TheGateArchersStandOnTheSpanAndShootWhatComesNear()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.StepGateArchers(world, 0.016)
+        T.AreEqual(game.GateArchers.Len, 2)
+        for archer : game.GateArchers {
+            T.IsTrue(archer.Node != 0)
+            // Up on the walk, over the gate, either side of the road.
+            T.IsTrue(archer.Feet.Y > game.Terrain.GroundY(0.0, Ravenford.Wall + 3.0) + 5.0)
+            T.IsTrue(Math.Abs(archer.Feet.Z - Ravenford.Wall) < 1.0)
+        }
+        T.IsTrue(game.GateArchers[0].Feet.X < -1.0 && game.GateArchers[1].Feet.X > 1.0)
+        // A duck on the road outside the gate is shot at.
+        int duck = game.AddScripted(world, "EvilDuck", 0.0, Ravenford.Wall + 6.0)
+        T.IsTrue(duck >= 0 && game.Enemies[duck].Awake)
+        int before = game.Enemies[duck].Health
+        for step : 0; step < 240; step++ { game.StepGateArchers(world, 1.0 / 60.0) }
+        T.IsTrue(game.Enemies[duck].Health < before)
+        // They turned to face it, out along the road.
+        T.IsTrue(game.GateArchers[0].FacingZ > 0.5)
+    }
+}
