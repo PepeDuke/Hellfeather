@@ -454,7 +454,7 @@ HellfeatherGame : QuaxelGameInstance
         return moved
     }
 
-    // Shows what she has equipped on her model.
+    // Shows what she has equipped on her split lower + upper model.
     -bool DressPlayer(QuaxelWorld& world, int visual)
     {
         HellfeatherItems body = Inventory.Items.Equipped[HellfeatherSlot.Body]
@@ -462,9 +462,35 @@ HellfeatherGame : QuaxelGameInstance
         HellfeatherItems offHand = Inventory.Items.Equipped[HellfeatherSlot.OffHand]
         HellfeatherItems head = Inventory.Items.Equipped[HellfeatherSlot.Head]
         Wardrobe.Marked = Quests.TitheMark
-        // Her marked body is ready before the mark takes, so the swap is instant.
-        if !Quests.TitheMark { Wardrobe.Preload(world, HellfeatherWarrior.BodyModel(body, true)) }
+        // Her marked upper body is ready before the mark takes, so the swap is instant.
+        if !Quests.TitheMark { Wardrobe.Preload(world, HellfeatherWarrior.UpperModel(body, true)) }
         return Wardrobe.Dress(world, visual, body, mainHand, offHand, head)
+    }
+
+    // Plays clip on both lower and upper player visual nodes (e.g. idle, pain).
+    PlayPlayerClipBoth(QuaxelWorld& world, string clip)
+    {
+        for controller : Controllers {
+            if controller.VisualNode != 0 && world.Has(controller.VisualNode, QuaxelComponents.Animator) {
+                world.PlayClip(controller.VisualNode, clip)
+            }
+            if controller.UpperVisualNode != 0 && world.Has(controller.UpperVisualNode, QuaxelComponents.Animator) {
+                world.PlayClip(controller.UpperVisualNode, clip)
+            }
+        }
+    }
+
+    // Sets animation playback speed on both lower and upper player visual nodes.
+    SetPlayerAnimSpeed(QuaxelWorld& world, float speed)
+    {
+        for controller : Controllers {
+            if controller.VisualNode != 0 && world.Has(controller.VisualNode, QuaxelComponents.Animator) {
+                world.SetAnimationSpeed(controller.VisualNode, speed)
+            }
+            if controller.UpperVisualNode != 0 && world.Has(controller.UpperVisualNode, QuaxelComponents.Animator) {
+                world.SetAnimationSpeed(controller.UpperVisualNode, speed)
+            }
+        }
     }
 
     -bool SpawnPlayer(QuaxelWorld& world)
@@ -477,7 +503,7 @@ HellfeatherGame : QuaxelGameInstance
 
         int visual = world.CreateChild(PlayerNode)
         float cell = HellfeatherWarrior.VoxelSize
-        float halfHeight = HellfeatherWarrior.Height * cell * 0.5
+        float halfHeight = (float)HellfeatherWarrior.LowerHeight * cell * 0.5
         QuaxelTransform pose = QuaxelTransform.Make(
             vec3(0.0, halfHeight - PlayerRadius(), 0.0), vec3(cell, cell, cell))
         // Start facing the isometric camera.
@@ -486,11 +512,13 @@ HellfeatherGame : QuaxelGameInstance
         world.AttachTransform(visual, pose)
         if !DressPlayer(world, visual) { return false }
 
-        PlayerController controller
-        controller.VisualNode = visual
-        controller.Node = PlayerNode
-        controller.Speed = PlayerSpeed()
-        Controllers += controller
+        Controllers++
+        int idx = (int)Controllers.Len - 1
+        Controllers[idx].VisualNode = visual
+        Controllers[idx].UpperVisualNode = Wardrobe.UpperNode
+        Controllers[idx].Node = PlayerNode
+        Controllers[idx].Speed = PlayerSpeed()
+        Controllers[idx].Anim.Initialize(vec3(pose.FacingX, 0.0, pose.FacingZ))
         PlayerHealth = PlayerMaxHealth()
         PlayerMana = PlayerMaxMana()
         return true
@@ -560,7 +588,10 @@ HellfeatherGame : QuaxelGameInstance
         if world.Ddgi && weightsKey && !ProbeWeightsKeyHeld { world.DebugProbeWeights = !world.DebugProbeWeights }
         ProbeWeightsKeyHeld = weightsKey
         // Puts on whatever she equipped since the last step.
-        for controller : Controllers { DressPlayer(world, controller.VisualNode) }
+        for controller : Controllers {
+            DressPlayer(world, controller.VisualNode)
+            controller.UpperVisualNode = Wardrobe.UpperNode
+        }
         // A close-up conversation takes the keys and holds her still.
         bool talking = InCloseUp()
         // Before the step, which a reply chosen with a digit may end.
@@ -637,59 +668,69 @@ HellfeatherGame : QuaxelGameInstance
         if PlayerHeld() {
             direction = vec3(0.0, 0.0, 0.0)
             RequestedAction = HellfeatherAction.None
+            for controller : Controllers { controller.Anim.StopVelocity() }
         }
         UseRequested(world, direction)
         for controller : Controllers {
             if world.Has(controller.Node, QuaxelComponents.Transform) {
                 QuaxelTransform transform = world.GetTransform(controller.Node)
                 vec3 before = transform.Position
-                if StepThrustMovement(world, transform, deltaSeconds) { }
-                else if DashSeconds > 0.0 {
+                stats : Stats()
+                controller.Speed = PlayerSpeed() * (float)stats.MoveSpeed / 100.0 * (float)(100 - PlayerAfflictions.Slow()) / 100.0 * HinderedPace()
+                if StepThrustMovement(world, transform, deltaSeconds) {
+                    controller.Anim.Velocity = ThrustDirection * HellfeatherRunes.ThrustSpeed
+                } else if DashSeconds > 0.0 {
                     transform.Position = Walk(transform.Position, DashDirection, DashSpeed(), PlayerRadius(), Math.Min(deltaSeconds, DashSeconds))
                     DashSeconds -= deltaSeconds
-                }
-                else {
-                    stats : Stats()
-                    controller.Speed = PlayerSpeed() * (float)stats.MoveSpeed / 100.0 * (float)(100 - PlayerAfflictions.Slow()) / 100.0 * HinderedPace()
-                    transform.Position = Walk(transform.Position, direction, controller.Speed, PlayerRadius(), deltaSeconds)
+                    if DashSeconds <= 0.0 {
+                        controller.Anim.Velocity = direction * controller.Speed
+                    } else {
+                        controller.Anim.Velocity = DashDirection * controller.Speed
+                    }
+                } else {
+                    vec3 velocity = controller.Anim.StepVelocity(direction, controller.Speed, deltaSeconds)
+                    float vSpeed = Math.Hypot(velocity.X, velocity.Z)
+                    if vSpeed > 0.001 {
+                        vec3 vDir = vec3(velocity.X / vSpeed, 0.0, velocity.Z / vSpeed)
+                        transform.Position = Walk(transform.Position, vDir, vSpeed, PlayerRadius(), deltaSeconds)
+                        vec3 actual = vec3(transform.Position.X - before.X, 0.0, transform.Position.Z - before.Z)
+                        if deltaSeconds > 0.0001 {
+                            float actualSpeed = Math.Hypot(actual.X, actual.Z) / deltaSeconds
+                            if actualSpeed < vSpeed * 0.85 {
+                                controller.Anim.Velocity = vec3(actual.X / deltaSeconds, 0.0, actual.Z / deltaSeconds)
+                            }
+                        }
+                    } else {
+                        transform.Position = Walk(transform.Position, vec3(0.0, 0.0, 0.0), 0.0, PlayerRadius(), deltaSeconds)
+                    }
                 }
                 world.SetTransform(controller.Node, transform)
-                bool moving = transform.Position.X != before.X || transform.Position.Z != before.Z
                 int visual = controller.VisualNode
-                QuaxelAnimator animator = world.GetAnimator(visual)
-                string clip = world.CurrentClipName(visual)
-                bool swinging = HellfeatherWarrior.IsSwingClip(clip) && animator.Playing
-                bool shouting = HellfeatherWarrior.IsShoutClip(clip) && animator.Playing
-                // The mark taking hold plays through, like the war cry.
-                bool hurting = clip == "pain" && animator.Playing
-                if swinging && !SwingLanded && animator.Frame >= AxeStrikeFrame() {
+                int upper = controller.UpperVisualNode
+                bool swinging = controller.Anim.IsSwingActive()
+                QuaxelAnimator upperAnimator = world.GetAnimator(upper)
+                if swinging && !SwingLanded && upperAnimator.Frame >= AxeStrikeFrame() {
                     SwingLanded = true
                     StrikeEnemies(world, transform.Position, SwingAction)
                 }
                 bool startingSwing = !swinging && HellfeatherAction.IsSwing(RequestedAction) && Perform(RequestedAction)
-                if !swinging {
-                    if startingSwing {
-                        // Walking legs under the swing when she swings on the move.
-                        PlayAction(world, visual, RequestedAction, moving)
-                        SwingLanded = false
-                        SwingAction = RequestedAction
+                if startingSwing {
+                    float aimReach = RequestedAction == HellfeatherAction.Cleave ? CleaveReach() | (BowEquipped() ? HellfeatherRunes.ArrowSpeed * HellfeatherRunes.ArrowLife | AxeReach())
+                    vec3 swingAim = ResolvePlayerAim(world, direction, true, aimReach)
+                    CastAimDirection = swingAim
+                    controller.Anim.TriggerAction(world, visual, upper, RequestedAction, swingAim)
+                    SwingLanded = false
+                    SwingAction = RequestedAction
+                }
+                if !PlayerAfflictions.Frozen() {
+                    vec3 liveAim = vec3(0.0, 0.0, 0.0)
+                    bool hasLiveAim = false
+                    if controller.Anim.ActionPlaying {
+                        HellfeatherActionAnimDef activeDef = HellfeatherActionAnimTable.Get(controller.Anim.ActiveAction)
+                        if activeDef.AimMode == HellfeatherAimMode.Mouse { hasLiveAim = TryMouseAim(world, liveAim) }
                     }
-                    else if !shouting && !hurting { world.PlayClip(visual, moving ? "walk" | "idle") }
+                    controller.Anim.StepAnimation(world, visual, upper, direction, controller.Speed, hasLiveAim, liveAim, deltaSeconds)
                 }
-                // The walk plays at her pace, so her legs, and the footsteps
-                // their frames call, keep up as slows and boots change her speed.
-                bool walkingClip = moving && !swinging && !startingSwing && !shouting
-                world.SetAnimationSpeed(visual, walkingClip ? Math.Clamp(controller.Speed / PlayerSpeed(), 0.3, 3.0) | 1.0)
-                vec3 facing = Math.Normalize(vec3(transform.Position.X - before.X, 0.0, transform.Position.Z - before.Z))
-                if (facing.X != 0.0 || facing.Z != 0.0) && world.Has(controller.VisualNode, QuaxelComponents.Transform) {
-                    bool castingAimed = HellfeatherWarrior.IsCastClip(clip) && animator.Playing && (CastAimDirection.X != 0.0 || CastAimDirection.Z != 0.0)
-                    vec3 applied = castingAimed ? CappedMoveCastFacing(facing, CastAimDirection) | facing
-                    QuaxelTransform pose = world.GetTransform(controller.VisualNode)
-                    pose.FacingX = applied.X
-                    pose.FacingZ = applied.Z
-                    world.SetTransform(controller.VisualNode, pose)
-                }
-                if swinging || startingSwing { AimAtNearestEnemy(world, visual, transform.Position) }
             }
         }
         RequestedAction = HellfeatherAction.None
@@ -727,12 +768,12 @@ HellfeatherGame : QuaxelGameInstance
         }
     }
 
-    // Her model's `call` lines: footstep where a foot lands, and swing_start
-    // and swing_whoosh through her attack and cleave.
+    // Her models' `call` lines: footstep from lower body, and swing_start /
+    // swing_whoosh from upper body through her attack and cleave.
     AnimationCall(QuaxelWorld& world, QuaxelAnimationCall call)
     {
         for controller : Controllers {
-            if controller.VisualNode != call.Node { continue }
+            if controller.VisualNode != call.Node && controller.UpperVisualNode != call.Node { continue }
             Sfx.SetSpace(world, HellfeatherSounds.SpaceOf(Terrain.Realm))
             if call.Name == "footstep" {
                 vec3 feet = world.GetPosition(controller.Node)
@@ -828,10 +869,7 @@ HellfeatherGame : QuaxelGameInstance
     {
         WarCrySeconds = WarCrySecondsTotal()
         // She yells unless mid-swing, and the wave rolls out from her either way.
-        bool moving = direction.X != 0.0 || direction.Z != 0.0
-        for controller : Controllers {
-            if !HellfeatherWarrior.IsSwingClip(world.CurrentClipName(controller.VisualNode)) { PlayAction(world, controller.VisualNode, HellfeatherAction.WarCry, moving) }
-        }
+        PlayActionAimed(world, HellfeatherAction.WarCry, PlayerAimFacing(world))
         CryWave(world)
         vec3 origin = world.GetPosition(PlayerNode)
         for i : 0; i < Enemies.Len; i++ {
@@ -841,14 +879,11 @@ HellfeatherGame : QuaxelGameInstance
         }
     }
 
-    // Along the keys held, or straight ahead when none are.
+    // Dashes toward the mouse cursor (falling back to movement / facing when headless).
     -StartDash(QuaxelWorld& world, vec3 direction)
     {
-        DashDirection = direction
-        if direction.X == 0.0 && direction.Z == 0.0 && Controllers.Len > 0 {
-            QuaxelTransform pose = world.GetTransform(Controllers[0].VisualNode)
-            DashDirection = Math.Normalize(vec3(pose.FacingX, 0.0, pose.FacingZ))
-        }
+        DashDirection = ResolvePlayerAim(world, direction, false, 0.0)
+        PlayActionAimed(world, HellfeatherAction.Dash, DashDirection)
         DashSeconds = DashSecondsTotal()
         vec3 feet = world.GetPosition(PlayerNode)
         feet.Y = Terrain.GroundY(feet.X, feet.Z)
@@ -868,28 +903,6 @@ HellfeatherGame : QuaxelGameInstance
     -float GroundDistance(vec3 a, vec3 b)
     {
         return vec3(b.X - a.X, 0.0, b.Z - a.Z).Length()
-    }
-
-    // Swings turn toward the closest living enemy within axe reach.
-    -AimAtNearestEnemy(QuaxelWorld& world, int visual, vec3 origin)
-    {
-        // A bow draws toward the mouse, as a cast does.
-        if BowEquipped() {
-            FaceAlong(world, visual, BowAim(world, vec3(0.0, 0.0, 0.0)))
-            return
-        }
-        float closest = AxeReach()
-        vec3 aim = vec3(0.0, 0.0, 0.0)
-        for i : 0; i < Enemies.Len; i++ {
-            if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
-            vec3 enemy = world.GetPosition(Enemies[i].Node)
-            float distance = GroundDistance(origin, enemy)
-            if distance <= closest {
-                closest = distance
-                aim = vec3(enemy.X - origin.X, 0.0, enemy.Z - origin.Z)
-            }
-        }
-        FaceAlong(world, visual, Math.Normalize(aim))
     }
 
     -StrikeEnemies(QuaxelWorld& world, vec3 origin, HellfeatherAction action)
@@ -917,6 +930,7 @@ HellfeatherGame : QuaxelGameInstance
             if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
             if GroundDistance(origin, world.GetPosition(Enemies[i].Node)) > reach { continue }
             if cleave && !InSweep(world, i, origin) { continue }
+            if !cleave && !InAttackArc(world, i, origin) { continue }
             Enemies[i].Provoked = true
             // Each blow rolls its own damage, unless the enemy's armor turns it.
             int damage = RollStrike(world, i, range)
@@ -939,7 +953,7 @@ HellfeatherGame : QuaxelGameInstance
             AfflictEnemy(world, i, fire, cold, lightning)
         }
         // A dead tree or stone in front takes the blow too, at its middle roll.
-        if StrikeProps(world, origin, PlayerFacing(world), reach, (range.Min + range.Max) / 2) { landed = true }
+        if StrikeProps(world, origin, PlayerAimFacing(world), reach, (range.Min + range.Max) / 2) { landed = true }
         // One thud however many the blow catches; a miss just ends the swing.
         Sfx.Swing(world, landed ? HellfeatherSwing.Hit | HellfeatherSwing.End, WeaponCategory())
     }
@@ -1158,18 +1172,29 @@ HellfeatherGame : QuaxelGameInstance
         Combo.Clear()
         ClearFireballCast(world)
         StopAfterburn(world)
-        for controller : Controllers { world.PlayClip(controller.VisualNode, "idle") }
+        for controller : Controllers {
+            QuaxelTransform pose = world.GetTransform(controller.VisualNode)
+            controller.Anim.ResetPose(world, controller.VisualNode, controller.UpperVisualNode, vec3(pose.FacingX, 0.0, pose.FacingZ))
+        }
+        PlayPlayerClipBoth(world, "idle")
     }
 
     // Fall is 0 standing and 1 flat on her back.
     -SetFall(QuaxelWorld& world, int visual, float fall)
     {
-        float standing = HellfeatherWarrior.Height * HellfeatherWarrior.VoxelSize * 0.5 - PlayerRadius()
+        float standing = (float)HellfeatherWarrior.LowerHeight * HellfeatherWarrior.VoxelSize * 0.5 - PlayerRadius()
         float lying = HellfeatherWarrior.LyingCenterHeight(Inventory.Items.Equipped[HellfeatherSlot.Body]) - PlayerRadius()
         QuaxelTransform pose = world.GetTransform(visual)
         pose.Rotation = QuaxelRotation.FromDegrees(0.0, -90.0 * fall, 0.0)
         pose.Position = vec3(0.0, standing + (lying - standing) * fall, 0.0)
         world.SetTransform(visual, pose)
+        for controller : Controllers {
+            if controller.VisualNode == visual && controller.UpperVisualNode != 0 {
+                controller.Anim.UpperTwist = 0.0
+                quat identity
+                world.SetSocketRotation(controller.UpperVisualNode, identity)
+            }
+        }
     }
 
     -StepFallenPlayer(QuaxelWorld& world, float deltaSeconds)
@@ -2004,7 +2029,7 @@ T{
         HellfeatherGame game()
         QuaxelWorld world()
         T.IsTrue(game.Prepare(world))
-        int visual = game.Controllers[0].VisualNode
+        int upper = game.Controllers[0].UpperVisualNode
         QuaxelUi ui()
         ui.Content = game.BuildUi()
         game.ConfigureUi(ui)
@@ -2014,11 +2039,11 @@ T{
         QuaxelInputState input
         game.SampleAttack(700, 200, true)
         game.Simulate(world, input, 1)
-        T.IsTrue(world.CurrentClipName(visual) != "attack")
+        T.IsTrue(world.CurrentClipName(upper) != "attack")
         game.SampleAttack(700, 200, false)
         game.SampleAttack(300, 400, true)
         game.Simulate(world, input, 1)
-        T.IsTrue(world.CurrentClipName(visual) == "attack")
+        T.IsTrue(world.CurrentClipName(upper) == "attack")
     }
 
     RavenfordIsBuiltWholeAndLeavesTheSpawnClear()
@@ -2120,9 +2145,12 @@ T{
         T.IsTrue(game.Prepare(world))
         int mask = QuaxelComponents.Transform | QuaxelComponents.Voxels
         int visual = game.Controllers[0].VisualNode
-        int axe = world.NextWith(visual, mask)
+        int upper = game.Controllers[0].UpperVisualNode
+        T.IsTrue(upper != 0 && world.Has(upper, QuaxelComponents.SocketFollower))
+        T.AreEqual(world.ParentOf(upper), visual)
+        int axe = world.NextWith(upper, mask)
         T.IsTrue(axe != 0 && world.Has(axe, QuaxelComponents.SocketFollower))
-        T.AreEqual(world.ParentOf(axe), visual)
+        T.AreEqual(world.ParentOf(axe), upper)
         T.IsFalse(world.IsHidden(axe))
         T.AreEqual(world.ParentOf(visual), game.PlayerNode)
         T.AreEqual(world.MeshCount, 0)
@@ -2216,9 +2244,8 @@ T{
             game.Simulate(world, input, 12)
         }
         T.AreEqual(game.Enemies[0].Health, 0)
-        // The first swing lands while she turns to face the duck.
-        mat4 model = world.ModelMatrix(game.Controllers[0].VisualNode)
-        vec3 front = Math.Normalize(vec3(model[2][0], model[2][1], model[2][2]))
+        // Her upper body aims at the duck during the strikes.
+        vec3 front = game.PlayerAimFacing(world)
         T.IsTrue(front.X > 0.99)
         T.IsTrue(world.CurrentClipName(visual) == "death")
         vec3 corpse = world.GetPosition(node)
@@ -2358,8 +2385,8 @@ T{
         int visual = game.Controllers[0].VisualNode
         mat4 flat = world.ModelMatrix(visual)
         T.IsTrue(Math.Abs(flat[1][1]) < 0.0001)
-        // Her back is at depth 25 of the 68 cells, and the unit cube is centered.
-        vec4 back = world.VolumeModel(visual) * vec4(0.0, 0.0, 25.0 / 68.0 - 0.5, 1.0)
+        // Her back is at depth 21 of the 60 lower cells, and the unit cube is centered.
+        vec4 back = world.VolumeModel(visual) * vec4(0.0, 0.0, 21.0 / 60.0 - 0.5, 1.0)
         T.IsTrue(Math.Abs(back.Y - game.Terrain.GroundY(0.0, 0.0)) < 0.001)
         input.Clear()
         game.Simulate(world, input, 170)
@@ -2374,10 +2401,11 @@ T{
         HellfeatherGame game()
         QuaxelWorld world()
         T.IsTrue(game.Prepare(world))
-        // Her hand axe is her first socket follower. Its volume is 8 x 25 x 4
+        // Her hand axe is her first socket follower on UpperVisualNode. Its volume is 8 x 25 x 4
         // cells (Tools/Models/gear.py): the grip at (4.5, 4.9, 1.5), the head on
         // the haft around (4.5, 19.5, 1.5) and the blade's edge at (0.5, 16.5, 1.5).
-        int axe = world.NextWith(0, QuaxelComponents.SocketFollower)
+        int upper = game.Controllers[0].UpperVisualNode
+        int axe = world.NextWith(upper, QuaxelComponents.SocketFollower)
         mat4 model = world.VolumeModel(axe)
         vec4 grip = model * vec4(4.5 / 8.0 - 0.5, 4.9 / 25.0 - 0.5, 1.5 / 4.0 - 0.5, 1.0)
         vec4 head = model * vec4(4.5 / 8.0 - 0.5, 19.5 / 25.0 - 0.5, 1.5 / 4.0 - 0.5, 1.0)
@@ -2394,14 +2422,17 @@ T{
         QuaxelWorld world()
         T.IsTrue(game.Prepare(world))
         int visual = game.Controllers[0].VisualNode
-        // The nodes riding sockets: her weapon, shield and helmet.
+        int upper = game.Controllers[0].UpperVisualNode
+        // Gear nodes riding UpperVisualNode's sockets: weapon, shield and helmet.
         func int() followers = @ int()
         {
             int count = 0
-            for id : world.NextWith(0, QuaxelComponents.SocketFollower); id != 0; id = world.NextWith(id, QuaxelComponents.SocketFollower) { count++ }
+            for id : world.NextWith(0, QuaxelComponents.SocketFollower); id != 0; id = world.NextWith(id, QuaxelComponents.SocketFollower) {
+                if world.ParentOf(id) == upper { count++ }
+            }
             return count
         }
-        // The axe and the Miner's Helmet ride her sockets, the armor is her body.
+        // The axe and the Miner's Helmet ride her upper sockets, the armor is her lower + upper bodies.
         T.AreEqual(followers(), 2)
         QuaxelAnimator dressed = world.GetAnimator(visual)
         int armored = dressed.Animation
@@ -2413,6 +2444,7 @@ T{
         QuaxelAnimator bare = world.GetAnimator(visual)
         T.IsTrue(bare.Animation != armored)
         T.IsTrue(world.CurrentClipName(visual) == "idle")
+        T.IsTrue(world.CurrentClipName(upper) == "idle")
         T.AreEqual(followers(), 2)
         game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.None
         game.Simulate(world, input, 1)
@@ -2429,31 +2461,37 @@ T{
         HellfeatherGame game()
         QuaxelWorld world()
         T.IsTrue(game.Prepare(world))
-        int visual = game.Controllers[0].VisualNode
-        int axe = world.NextWith(0, QuaxelComponents.SocketFollower)
+        int lower = game.Controllers[0].VisualNode
+        int upper = game.Controllers[0].UpperVisualNode
+        int axe = world.NextWith(upper, QuaxelComponents.SocketFollower)
         QuaxelInputState input
         input.SetDown(QuaxelKey.W, true)
-        game.Simulate(world, input, 2)
-        T.IsTrue(world.CurrentClipName(visual) == "walk")
-        int first = world.VolumeOf(visual)
-        game.Simulate(world, input, 5)
-        T.IsTrue(world.VolumeOf(visual) != first)
+        game.Simulate(world, input, 20)
+        string moveClip = world.CurrentClipName(lower)
+        T.IsTrue(moveClip == "walk" || moveClip == "run")
+        int first = world.VolumeOf(lower)
+        game.Simulate(world, input, 6)
+        T.IsTrue(world.VolumeOf(lower) != first)
         game.SampleAttack(480, 270, false)
         game.SampleAttack(480, 270, true)
         game.Simulate(world, input, 1)
-        // On the move she swings over walking legs.
-        T.IsTrue(world.CurrentClipName(visual) == "attack_walk")
+        // On the move, UpperVisual plays "attack" while LowerVisual keeps striding underneath.
+        T.AreEqual(world.CurrentClipName(upper), "attack")
+        string underSwing = world.CurrentClipName(lower)
+        T.IsTrue(underSwing == "walk" || underSwing == "run" || underSwing == "strafe_l" || underSwing == "strafe_r" || underSwing == "walk_back")
         vec3 windup = world.GetPosition(axe)
         game.Simulate(world, input, 12)
         T.IsFalse(world.IsHidden(axe))
         T.IsTrue((world.GetPosition(axe) - windup).Length() > 1.0)
         game.Simulate(world, input, 30)
         game.SampleAttack(480, 270, true)
-        game.Simulate(world, input, 1)
-        T.IsTrue(world.CurrentClipName(visual) == "walk")
+        game.Simulate(world, input, 2)
+        string afterSwing = world.CurrentClipName(upper)
+        T.IsTrue(afterSwing == "walk" || afterSwing == "run")
         input.Clear()
-        game.Simulate(world, input, 1)
-        T.IsTrue(world.CurrentClipName(visual) == "idle")
+        game.Simulate(world, input, 20)
+        T.AreEqual(world.CurrentClipName(lower), "idle")
+        T.AreEqual(world.CurrentClipName(upper), "idle")
     }
 
     NoInputLeavesPlayerStill()
@@ -2539,14 +2577,16 @@ T{
         for key : keys {
             QuaxelInputState input
             input.SetDown(key, true)
+            // Accelerate and turn smoothly into the new heading.
+            game.Simulate(world, input, 30)
             vec3 before = world.GetPosition(game.PlayerNode)
-            vec3 after = game.Simulate(world, input, 1)
+            vec3 after = game.Simulate(world, input, 2)
             vec3 travel = Math.Normalize(vec3(after.X - before.X, 0.0, after.Z - before.Z))
             input.SetDown(key, false)
-            game.Simulate(world, input, 1)
+            game.Simulate(world, input, 20)
             mat4 model = world.ModelMatrix(game.Controllers[0].VisualNode)
             vec3 front = Math.Normalize(vec3(model[2][0], model[2][1], model[2][2]))
-            T.IsTrue(front.Dot(travel) > 0.9999)
+            T.IsTrue(front.Dot(travel) > 0.99)
         }
     }
     DiagonalMatchesSingleKeySpeed()
@@ -2557,9 +2597,11 @@ T{
         QuaxelInputState input
         input.SetDown(QuaxelKey.W, true)
         input.SetDown(QuaxelKey.D, true)
+        // Reach steady-state cruise speed first, then measure half a second of travel.
+        vec3 steady = game.Simulate(world, input, 20)
         vec3 position = game.Simulate(world, input, 30)
-        float travelled = vec3(position.X, 0.0, position.Z).Length()
-        T.IsTrue(Math.Abs(travelled - game.PlayerSpeed() * 0.5) < 0.001)
+        float travelled = vec3(position.X - steady.X, 0.0, position.Z - steady.Z).Length()
+        T.IsTrue(Math.Abs(travelled - game.PlayerSpeed() * 0.5) < 0.05)
     }
 
     OneSecondCoversSpeedInWorldUnits()
@@ -2569,9 +2611,11 @@ T{
         game.Prepare(world)
         QuaxelInputState input
         input.SetDown(QuaxelKey.W, true)
+        // Reach steady-state cruise speed, then measure one full second of travel.
+        vec3 steady = game.Simulate(world, input, 20)
         vec3 position = game.Simulate(world, input, 60)
-        float travelled = vec3(position.X, 0.0, position.Z).Length()
-        T.IsTrue(Math.Abs(travelled - game.PlayerSpeed()) < 0.001)
+        float travelled = vec3(position.X - steady.X, 0.0, position.Z - steady.Z).Length()
+        T.IsTrue(Math.Abs(travelled - game.PlayerSpeed()) < 0.05)
     }
 
     MountainsStopThePlayerOnWalkableGround()
@@ -2641,12 +2685,12 @@ T{
         HellfeatherGame game()
         QuaxelWorld world()
         T.IsTrue(game.Prepare(world))
-        int visual = game.Controllers[0].VisualNode
+        int upper = game.Controllers[0].UpperVisualNode
         game.Actions.Slots.Assign(HellfeatherActionSlot.Right, HellfeatherAction.None)
         QuaxelInputState input
         game.SampleRightClick(480, 270, true)
         game.Simulate(world, input, 2)
-        T.IsTrue(world.CurrentClipName(visual) != "attack")
+        T.IsTrue(world.CurrentClipName(upper) != "attack")
     }
 
     TheQKeyDrinksOneHealthPotionPerPress()
@@ -2700,7 +2744,7 @@ T{
         T.AreEqual(game.PlayerMana, game.PlayerMaxMana() - 15)
         T.IsTrue(world.CurrentClipName(game.Enemies[0].VisualNode) == "hit")
         // She yells, and the shockwave rolls out.
-        T.IsTrue(world.CurrentClipName(game.Controllers[0].VisualNode) == "shout")
+        T.IsTrue(world.CurrentClipName(game.Controllers[0].UpperVisualNode) == "shout")
         T.IsTrue(world.PlayingEffectCount() >= 2)
         input.Clear()
         game.SampleAttack(480, 270, true)
@@ -2749,7 +2793,7 @@ T{
         HellfeatherGame game()
         QuaxelWorld world()
         T.IsTrue(game.Prepare(world))
-        int visual = game.Controllers[0].VisualNode
+        int upper = game.Controllers[0].UpperVisualNode
         QuaxelUi ui()
         ui.Content = game.BuildUi()
         game.ConfigureUi(ui)
@@ -2759,6 +2803,6 @@ T{
         QuaxelInputState input
         game.SampleAttack(x, y, true)
         game.Simulate(world, input, 1)
-        T.IsTrue(world.CurrentClipName(visual) != "attack")
+        T.IsTrue(world.CurrentClipName(upper) != "attack")
     }
 }

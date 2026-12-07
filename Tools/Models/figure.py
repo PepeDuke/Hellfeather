@@ -148,9 +148,9 @@ class Rig:
         then yaw about Y; see Quaxel-Engine Docs/VoxelModels.md)."""
         self.sockets.append((name, bone, np.array(point, float), engine_rotation(yaw, pitch, roll)))
 
-    def socket_lines(self, pose, size, shift=(0, 0)):
+    def socket_lines(self, pose, size, shift=(0, 0), y_shift=0):
         """The pose's socket lines for a canvas of `size`, after the canvas
-        has been cut `shift` voxels in x and z."""
+        has been cut `shift` voxels in x and z and `y_shift` voxels from y=0."""
         w, h, d = size
         origin = np.array([w // 2, 0, d // 2], float)
         posed = self.transforms(pose)
@@ -158,7 +158,7 @@ class Rig:
         for name, bone, point, rest in self.sockets:
             pj, pr = posed[bone]
             joint = self.bones[bone][0]
-            p = ((point - joint) @ pr.T + pj) * self.scale + origin - 0.5 - np.array([shift[0], 0, shift[1]])
+            p = ((point - joint) @ pr.T + pj) * self.scale + origin - 0.5 - np.array([shift[0], y_shift, shift[1]])
             yaw, pitch, roll = engine_angles(pr @ rest)
             out.append(f'socket {name} {p[0]:.2f} {p[1]:.2f} {p[2]:.2f} {yaw:.0f} {pitch:.0f} {roll:.0f}')
         return out
@@ -239,12 +239,14 @@ def build(name, rig, clips, size, preview=False):
     build_variants({name: rig}, clips, size, preview)
 
 
-def build_variants(rigs, clips, size, preview=False, calls=None):
+def build_variants(rigs, clips, size, preview=False, calls=None, trim_bottom=False):
     """Builds several rigs that share bones and clips, such as a body in each
     outfit, into files with the same box and sockets, so the game can swap one
     for another without the model shifting. rigs maps file names to rigs.
     calls maps a clip name to {frame index: [call names]}, written as the
-    frames' `call` lines for the game's AnimationCall."""
+    frames' `call` lines for the game's AnimationCall.
+    When trim_bottom is True, empty rows below the lowest occupied voxel are
+    removed as well (for upper-body / attached models whose origin is a grip socket)."""
     first = next(iter(rigs.values()))
     renders = {}
     for name, rig in rigs.items():
@@ -259,8 +261,6 @@ def build_variants(rigs, clips, size, preview=False, calls=None):
                 union = np.maximum(union, grid)
     shift = trim_shift(union, [])
     calls = calls or {}
-    sockets = [[[f'call {c}' for c in calls.get(clip, {}).get(k, [])] + first.socket_lines(pose, size, shift)
-                for k, (pose, _) in enumerate(frames)] for clip, _, frames in clips]
     box = act1.trim(union, [])[0].shape
     x0, z0 = shift
 
@@ -272,11 +272,16 @@ def build_variants(rigs, clips, size, preview=False, calls=None):
     # Rows above the tallest frame are empty in all of them; every frame is
     # stored whole, so they would only make the file bigger.
     top = max((int(np.nonzero((g >= 0).any(axis=(0, 2)))[0].max()) + 1 for g in every if (g >= 0).any()), default=1)
+    y0 = 0
+    if trim_bottom:
+        y0 = min((int(np.nonzero((g >= 0).any(axis=(0, 2)))[0].min()) for g in every if (g >= 0).any()), default=0)
     if top >= size[1]:
         print(f'a frame reaches the top of the {size[1]}-voxel canvas and is cut off; make the canvas taller')
+    sockets = [[[f'call {c}' for c in calls.get(clip, {}).get(k, [])] + first.socket_lines(pose, size, shift, y_shift=y0)
+                for k, (pose, _) in enumerate(frames)] for clip, _, frames in clips]
     for name, (rest, rendered) in trimmed.items():
         flat = [rest] + [g for _, _, frames in rendered for g, _ in frames]
-        flat = [g[:, :top, :] for g in flat]
+        flat = [g[:, y0:top, :] for g in flat]
         flat, palette = compact(flat)
         rest, at = flat[0], 1
         out = []

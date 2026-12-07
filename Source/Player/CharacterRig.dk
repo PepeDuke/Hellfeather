@@ -1,0 +1,581 @@
+// Data-driven character locomotion, 2D blendspace, and split Upper/Lower
+// body animation controller for Wren Carrow.
+//
+// All tuning knobs live in HellfeatherLocomotionConfig, and every action's
+// animation metadata lives in HellfeatherActionAnimTable so tweaking feel or
+// adding new animations never requires scattered clip-name branches.
+
+HellfeatherLocomotionConfig
+#{
+    // World units per second squared.
+    #float Acceleration = 26.0
+    #float Deceleration = 32.0
+    #float PivotDeceleration = 48.0
+    // Radians per second.
+    #float FreeTurnRate = 11.0
+    #float CombatTurnRate = 15.0
+    #float UpperTwistRate = 20.0
+    // Maximum yaw the upper body can twist relative to the lower body (45 deg).
+    #float MaxUpperTwistRad = 0.7853982
+    // Subtle torso lead into free locomotion turns (about 12 deg).
+    #float FreeTurnLeadRad = 0.21
+    // Seconds to keep upper body oriented toward the last aim after an action.
+    #float AimHoldSeconds = 0.28
+    // Sharp reversal threshold (~125 deg) and minimum speed share to trigger turn_180.
+    #float PivotAngleRad = 2.1816616
+    #float PivotMinSpeedRatio = 0.45
+    // Angle threshold (~37 deg) while slow/stationary to play turn_l / turn_r.
+    #float TurnInPlaceAngleRad = 0.65
+    #float IdleSpeedThreshold = 0.15
+    #float StopSpeedRatio = 0.08
+}
+
+HellfeatherAimMode : int
+#@{
+    None,
+    Mouse,
+    Self
+}
+
+// Declarative animation metadata for one HellfeatherAction.
+// Adding a new skill animation only needs an entry in HellfeatherActionAnimTable
+// and a single upper-body clip in Tools/Models/player.py.
+HellfeatherActionAnimDef
+{
+    string Clip
+    HellfeatherAimMode AimMode
+    // Higher priority wins (Swing = 50, Skill = 30, FullBody = 100).
+    int Priority
+    bool InterruptibleBySwing
+    // When true, hips rotate directly toward the aim direction (e.g. Thrust, Dash).
+    bool LockLowerToAim
+    bool FullBodyClip
+    // Negative uses HellfeatherLocomotionConfig.MaxUpperTwistRad.
+    float TwistLimitRad = -1.0
+    // Frame index that triggers the action's strike, or -1.
+    int EventFrame = -1
+}
+
+HellfeatherActionAnimTable
+#{
+    -HellfeatherActionAnimDef Make(string clip, HellfeatherAimMode aim, int priority, bool interruptible, bool lockLower, int eventFrame)
+    {
+        HellfeatherActionAnimDef def
+        def.Clip = clip
+        def.AimMode = aim
+        def.Priority = priority
+        def.InterruptibleBySwing = interruptible
+        def.LockLowerToAim = lockLower
+        def.EventFrame = eventFrame
+        return def
+    }
+
+    HellfeatherActionAnimDef Get(HellfeatherAction action)
+    {
+        if action == HellfeatherAction.Attack { return Make("attack", HellfeatherAimMode.Mouse, 50, false, false, 3) }
+        if action == HellfeatherAction.Cleave { return Make("cleave", HellfeatherAimMode.Mouse, 50, false, false, 3) }
+        if action == HellfeatherAction.Thrust { return Make("thrust", HellfeatherAimMode.Mouse, 35, false, true, -1) }
+        if action == HellfeatherAction.ShieldWall { return Make("shield", HellfeatherAimMode.Mouse, 30, true, false, -1) }
+        if action == HellfeatherAction.WarCry { return Make("shout", HellfeatherAimMode.Self, 30, true, false, -1) }
+        if action == HellfeatherAction.Dash { return Make("", HellfeatherAimMode.Mouse, 0, true, true, -1) }
+        if action == HellfeatherAction.CrowStrike || action == HellfeatherAction.Fireball || action == HellfeatherAction.PiercingShot || action == HellfeatherAction.Multishot || action == HellfeatherAction.Volley {
+            return Make("cast", HellfeatherAimMode.Mouse, 30, true, false, -1)
+        }
+        if action == HellfeatherAction.SummonSkeleton || action == HellfeatherAction.SummonCrows || action == HellfeatherAction.Afterburn {
+            return Make("summon", HellfeatherAimMode.Self, 30, true, false, -1)
+        }
+        if action == HellfeatherAction.FlameWave { return Make("wave", HellfeatherAimMode.Self, 30, true, false, -1) }
+        if action == HellfeatherAction.CrowsFeed { return Make("wave", HellfeatherAimMode.Mouse, 30, true, false, -1) }
+        return Make("", HellfeatherAimMode.None, 0, true, false, -1)
+    }
+
+    // Registers Wren's default 2D locomotion set into a blendspace.
+    // X = strafe (+left / -right), Y = forward (+forward / -back).
+    PopulateDefaultBlendSpace(QuaxelBlendSpace2D& space)
+    {
+        space.Clear()
+        space.ParamSmoothRate = 14.0
+        space.Hysteresis = 0.14
+        space.AddSample("idle", vec2(0.0, 0.0), 0.0, false)
+        space.AddSampleScaled("walk", vec2(0.0, 0.45), 2.2, 0.45, 2.2, true)
+        space.AddSampleScaled("run", vec2(0.0, 1.0), 4.0, 0.55, 2.4, true)
+        space.AddSampleScaled("strafe_l", vec2(0.9, 0.0), 3.4, 0.5, 2.4, true)
+        space.AddSampleScaled("strafe_r", vec2(-0.9, 0.0), 3.4, 0.5, 2.4, true)
+        space.AddSampleScaled("walk_back", vec2(0.0, -0.9), 3.0, 0.5, 2.4, true)
+    }
+}
+
+// Per-character runtime locomotion and split-body animation state.
+HellfeatherCharacterAnim
+{
+    QuaxelBlendSpace2D BlendSpace
+    vec3 Velocity
+    vec3 LowerFacing
+    // Signed yaw in radians of UpperVisual relative to LowerFacing (+ is left).
+    float UpperTwist
+    vec3 AimDir
+    float AimHoldTimer
+    HellfeatherAction ActiveAction
+    string ActiveActionClip
+    int ActiveActionPriority
+    bool ActionPlaying
+    bool ActionLockLower
+    float ActiveTwistLimit = 0.7853982
+    bool FullBodyPlaying
+    string FullBodyClip
+    string TurnClip
+    float TurnCooldown
+    bool Initialized
+
+    Initialize(vec3 facing)
+    {
+        vec3 flat = vec3(facing.X, 0.0, facing.Z)
+        if flat.Length() <= 0.01 { flat = vec3(0.70710678, 0.0, 0.70710678) }
+        LowerFacing = Math.Normalize(flat)
+        AimDir = LowerFacing
+        UpperTwist = 0.0
+        Velocity = vec3(0.0, 0.0, 0.0)
+        AimHoldTimer = 0.0
+        ActiveAction = HellfeatherAction.None
+        ActiveActionClip = ""
+        ActiveActionPriority = 0
+        ActionPlaying = false
+        ActionLockLower = false
+        ActiveTwistLimit = HellfeatherLocomotionConfig.MaxUpperTwistRad
+        FullBodyPlaying = false
+        FullBodyClip = ""
+        TurnClip = ""
+        TurnCooldown = 0.0
+        SetupDefaultBlendSpace()
+        Initialized = true
+    }
+
+    // Registers Wren's default 2D locomotion set into BlendSpace.
+    // X = strafe (+left / -right), Y = forward (+forward / -back).
+    SetupDefaultBlendSpace()
+    {
+        BlendSpace.Clear()
+        BlendSpace.ParamSmoothRate = 14.0
+        BlendSpace.Hysteresis = 0.14
+        BlendSpace.AddSample("idle", vec2(0.0, 0.0), 0.0, false)
+        BlendSpace.AddSampleScaled("walk", vec2(0.0, 0.45), 2.2, 0.45, 2.2, true)
+        BlendSpace.AddSampleScaled("run", vec2(0.0, 1.0), 4.0, 0.55, 2.4, true)
+        BlendSpace.AddSampleScaled("strafe_l", vec2(0.9, 0.0), 3.4, 0.5, 2.4, true)
+        BlendSpace.AddSampleScaled("strafe_r", vec2(-0.9, 0.0), 3.4, 0.5, 2.4, true)
+        BlendSpace.AddSampleScaled("walk_back", vec2(0.0, -0.9), 3.0, 0.5, 2.4, true)
+    }
+
+    EnsureInitialized()
+    {
+        if !Initialized { Initialize(vec3(0.70710678, 0.0, 0.70710678)) }
+    }
+
+    // World-space XZ direction the upper torso and held weapon currently face.
+    vec3 UpperWorldFacing()
+    {
+        EnsureInitialized()
+        return QuaxelAngle.TurnLeftXZ(LowerFacing, UpperTwist)
+    }
+
+    float CurrentSpeed() { return Math.Hypot(Velocity.X, Velocity.Z) }
+
+    bool IsSwingActive() { return ActionPlaying && HellfeatherAction.IsSwing(ActiveAction) }
+
+    StopVelocity()
+    {
+        Velocity = vec3(0.0, 0.0, 0.0)
+    }
+
+    // Resets velocity, twist and facing cleanly (for revives, cutscenes, dialogue).
+    ResetPose(QuaxelWorld& world, int lowerNode, int upperNode, vec3 facing)
+    {
+        EnsureInitialized()
+        vec3 flat = vec3(facing.X, 0.0, facing.Z)
+        if flat.Length() > 0.01 { LowerFacing = Math.Normalize(flat) }
+        AimDir = LowerFacing
+        UpperTwist = 0.0
+        Velocity = vec3(0.0, 0.0, 0.0)
+        AimHoldTimer = 0.0
+        ActiveAction = HellfeatherAction.None
+        ActiveActionClip = ""
+        ActiveActionPriority = 0
+        ActionPlaying = false
+        ActionLockLower = false
+        FullBodyPlaying = false
+        FullBodyClip = ""
+        TurnClip = ""
+        TurnCooldown = 0.0
+        BlendSpace.Reset(vec2(0.0, 0.0))
+        ApplyFacingTransform(world, lowerNode, upperNode)
+    }
+
+    // Integrates 2D ground velocity with acceleration, deceleration and 180-deg pivot braking.
+    vec3 StepVelocity(vec3 desiredDir, float maxSpeed, float deltaSeconds)
+    {
+        EnsureInitialized()
+        float curSpeed = Math.Hypot(Velocity.X, Velocity.Z)
+        float inputLen = Math.Hypot(desiredDir.X, desiredDir.Z)
+        if inputLen > 0.01 && maxSpeed > 0.01 {
+            vec3 wantDir = vec3(desiredDir.X / inputLen, 0.0, desiredDir.Z / inputLen)
+            if curSpeed >= maxSpeed * HellfeatherLocomotionConfig.PivotMinSpeedRatio && TurnCooldown <= 0.0 {
+                vec3 velDir = vec3(Velocity.X / curSpeed, 0.0, Velocity.Z / curSpeed)
+                if Math.Abs(QuaxelAngle.SignedAngleXZ(velDir, wantDir)) >= HellfeatherLocomotionConfig.PivotAngleRad {
+                    TurnClip = "turn_180"
+                    TurnCooldown = 0.35
+                }
+            }
+            vec3 target = wantDir * maxSpeed
+            bool brakingIntoPivot = TurnClip == "turn_180" && (Velocity.X * wantDir.X + Velocity.Z * wantDir.Z) < 0.0
+            float rate = brakingIntoPivot ? HellfeatherLocomotionConfig.PivotDeceleration | HellfeatherLocomotionConfig.Acceleration
+            vec3 delta = vec3(target.X - Velocity.X, 0.0, target.Z - Velocity.Z)
+            float dist = Math.Hypot(delta.X, delta.Z)
+            float step = rate * deltaSeconds
+            if dist <= step { Velocity = target }
+            else { Velocity = vec3(Velocity.X + delta.X / dist * step, 0.0, Velocity.Z + delta.Z / dist * step) }
+        } else {
+            float drop = HellfeatherLocomotionConfig.Deceleration * deltaSeconds
+            if curSpeed <= drop || curSpeed <= HellfeatherLocomotionConfig.IdleSpeedThreshold {
+                Velocity = vec3(0.0, 0.0, 0.0)
+            } else {
+                float nextSpeed = curSpeed - drop
+                Velocity = vec3(Velocity.X / curSpeed * nextSpeed, 0.0, Velocity.Z / curSpeed * nextSpeed)
+            }
+        }
+        return Velocity
+    }
+
+    // Triggers an upper-body action clip and locks/holds aim toward aimDir.
+    bool TriggerAction(QuaxelWorld& world, int lowerNode, int upperNode, HellfeatherAction action, vec3 aimDir)
+    {
+        EnsureInitialized()
+        HellfeatherActionAnimDef def = HellfeatherActionAnimTable.Get(action)
+        if def.AimMode == HellfeatherAimMode.Mouse && Math.Hypot(aimDir.X, aimDir.Z) > 0.01 {
+            AimDir = Math.Normalize(vec3(aimDir.X, 0.0, aimDir.Z))
+            AimHoldTimer = HellfeatherLocomotionConfig.AimHoldSeconds
+            if def.LockLowerToAim {
+                LowerFacing = AimDir
+                UpperTwist = 0.0
+                ApplyFacingTransform(world, lowerNode, upperNode)
+            }
+        }
+        if Length(def.Clip) == 0 { return true }
+        if FullBodyPlaying { return false }
+        if ActionPlaying {
+            HellfeatherActionAnimDef current = HellfeatherActionAnimTable.Get(ActiveAction)
+            bool canInterrupt = def.Priority > ActiveActionPriority || (HellfeatherAction.IsSwing(action) && current.InterruptibleBySwing)
+            if !canInterrupt && def.Priority <= ActiveActionPriority {
+                // Same-priority non-swing skills can replace each other cleanly.
+                if HellfeatherAction.IsSwing(ActiveAction) { return false }
+            }
+        }
+        ActiveAction = action
+        ActiveActionClip = def.Clip
+        ActiveActionPriority = def.Priority
+        ActionPlaying = true
+        ActionLockLower = def.LockLowerToAim
+        ActiveTwistLimit = def.TwistLimitRad > 0.0 ? def.TwistLimitRad | HellfeatherLocomotionConfig.MaxUpperTwistRad
+        if upperNode != 0 && world.Has(upperNode, QuaxelComponents.Animator) {
+            world.RestartClip(upperNode, def.Clip)
+            world.SetAnimationSpeed(upperNode, 1.0)
+        }
+        // Immediately align upper twist toward the requested aim so frame 0 reads crisp.
+        if def.AimMode == HellfeatherAimMode.Mouse && Math.Hypot(AimDir.X, AimDir.Z) > 0.01 {
+            float diff = QuaxelAngle.SignedAngleXZ(LowerFacing, AimDir)
+            UpperTwist = Math.Clamp(diff, -ActiveTwistLimit, ActiveTwistLimit)
+            ApplyFacingTransform(world, lowerNode, upperNode)
+        }
+        return true
+    }
+
+    // Plays a synchronized full-body clip (e.g. Tithe-mark pain) on both layers.
+    TriggerFullBody(QuaxelWorld& world, int lowerNode, int upperNode, string clipName)
+    {
+        EnsureInitialized()
+        FullBodyPlaying = true
+        FullBodyClip = clipName
+        ActionPlaying = false
+        ActionLockLower = false
+        ActiveAction = HellfeatherAction.None
+        ActiveActionClip = ""
+        ActiveActionPriority = 0
+        TurnClip = ""
+        UpperTwist = 0.0
+        Velocity = vec3(0.0, 0.0, 0.0)
+        ApplyFacingTransform(world, lowerNode, upperNode)
+        if lowerNode != 0 && world.Has(lowerNode, QuaxelComponents.Animator) {
+            world.RestartClip(lowerNode, clipName)
+            world.SetAnimationSpeed(lowerNode, 1.0)
+        }
+        if upperNode != 0 && world.Has(upperNode, QuaxelComponents.Animator) {
+            world.RestartClip(upperNode, clipName)
+            world.SetAnimationSpeed(upperNode, 1.0)
+        }
+    }
+
+    // Advances lower facing, upper twist (clamped to +-45 deg), 2D locomotion blendspace,
+    // turn-around clips, and upper/lower phase sync.
+    StepAnimation(QuaxelWorld& world, int lowerNode, int upperNode, vec3 desiredDir, float maxSpeed, bool hasLiveAim, vec3 liveAimDir, float deltaSeconds)
+    {
+        EnsureInitialized()
+        TurnCooldown = Math.Max(0.0, TurnCooldown - deltaSeconds)
+
+        if FullBodyPlaying {
+            bool stillPlaying = false
+            if upperNode != 0 && world.Has(upperNode, QuaxelComponents.Animator) && world.CurrentClipName(upperNode) == FullBodyClip {
+                QuaxelAnimator fbAnim = world.GetAnimator(upperNode)
+                stillPlaying = fbAnim.Playing
+            }
+            if stillPlaying {
+                UpperTwist = 0.0
+                ApplyFacingTransform(world, lowerNode, upperNode)
+                return
+            }
+            FullBodyPlaying = false
+            FullBodyClip = ""
+        }
+
+        if ActionPlaying {
+            bool stillPlaying = false
+            if upperNode != 0 && world.Has(upperNode, QuaxelComponents.Animator) && world.CurrentClipName(upperNode) == ActiveActionClip {
+                QuaxelAnimator actAnim = world.GetAnimator(upperNode)
+                stillPlaying = actAnim.Playing
+            }
+            if !stillPlaying {
+                ActionPlaying = false
+                ActionLockLower = false
+                ActiveAction = HellfeatherAction.None
+                ActiveActionClip = ""
+                ActiveActionPriority = 0
+            }
+        }
+
+        bool actionUsesMouse = false
+        if ActionPlaying {
+            HellfeatherActionAnimDef activeDef = HellfeatherActionAnimTable.Get(ActiveAction)
+            actionUsesMouse = activeDef.AimMode == HellfeatherAimMode.Mouse
+        }
+        if hasLiveAim && Math.Hypot(liveAimDir.X, liveAimDir.Z) > 0.01 {
+            AimDir = Math.Normalize(vec3(liveAimDir.X, 0.0, liveAimDir.Z))
+            AimHoldTimer = HellfeatherLocomotionConfig.AimHoldSeconds
+        } else if actionUsesMouse {
+            AimHoldTimer = Math.Max(AimHoldTimer, HellfeatherLocomotionConfig.AimHoldSeconds * 0.5)
+        } else {
+            AimHoldTimer = Math.Max(0.0, AimHoldTimer - deltaSeconds)
+        }
+
+        float speed = Math.Hypot(Velocity.X, Velocity.Z)
+        bool moving = speed > HellfeatherLocomotionConfig.IdleSpeedThreshold
+        float inputLen = Math.Hypot(desiredDir.X, desiredDir.Z)
+        bool hasInput = inputLen > 0.01
+        vec3 moveDir = LowerFacing
+        if moving { moveDir = vec3(Velocity.X / speed, 0.0, Velocity.Z / speed) }
+        else if hasInput { moveDir = vec3(desiredDir.X / inputLen, 0.0, desiredDir.Z / inputLen) }
+
+        float twistLimit = ActionPlaying ? ActiveTwistLimit | HellfeatherLocomotionConfig.MaxUpperTwistRad
+        bool aiming = (AimHoldTimer > 0.0 || actionUsesMouse) && Math.Hypot(AimDir.X, AimDir.Z) > 0.01
+        float targetTwist = 0.0
+
+        if aiming {
+            float diffFromLower = QuaxelAngle.SignedAngleXZ(LowerFacing, AimDir)
+            vec3 targetLower = LowerFacing
+            if ActionLockLower {
+                targetLower = AimDir
+            } else if moving || hasInput {
+                // Keep lower body aligned with movement as closely as possible while
+                // staying strictly within +-twistLimit of AimDir so the torso never over-twists.
+                float moveVsAim = QuaxelAngle.SignedAngleXZ(AimDir, moveDir)
+                float clampedOffset = Math.Clamp(moveVsAim, -twistLimit, twistLimit)
+                targetLower = QuaxelAngle.TurnLeftXZ(AimDir, clampedOffset)
+            } else if Math.Abs(diffFromLower) > twistLimit {
+                targetLower = AimDir
+                if Length(TurnClip) == 0 && TurnCooldown <= 0.0 && Math.Abs(diffFromLower) >= HellfeatherLocomotionConfig.TurnInPlaceAngleRad {
+                    TurnClip = diffFromLower > 0.0 ? "turn_l" | "turn_r"
+                    TurnCooldown = 0.28
+                }
+            }
+            LowerFacing = QuaxelAngle.RotateTowardXZ(LowerFacing, targetLower, HellfeatherLocomotionConfig.CombatTurnRate * deltaSeconds)
+            float remaining = QuaxelAngle.SignedAngleXZ(LowerFacing, AimDir)
+            targetTwist = Math.Clamp(remaining, -twistLimit, twistLimit)
+        } else {
+            if moving || hasInput {
+                float turnDiff = QuaxelAngle.SignedAngleXZ(LowerFacing, moveDir)
+                if !moving && Length(TurnClip) == 0 && TurnCooldown <= 0.0 && Math.Abs(turnDiff) >= HellfeatherLocomotionConfig.TurnInPlaceAngleRad {
+                    TurnClip = turnDiff > 0.0 ? "turn_l" | "turn_r"
+                    TurnCooldown = 0.28
+                }
+                LowerFacing = QuaxelAngle.RotateTowardXZ(LowerFacing, moveDir, HellfeatherLocomotionConfig.FreeTurnRate * deltaSeconds)
+                float lead = QuaxelAngle.SignedAngleXZ(LowerFacing, moveDir) * 0.35
+                targetTwist = Math.Clamp(lead, -HellfeatherLocomotionConfig.FreeTurnLeadRad, HellfeatherLocomotionConfig.FreeTurnLeadRad)
+            } else {
+                targetTwist = 0.0
+            }
+        }
+
+        UpperTwist = QuaxelAngle.Damp(UpperTwist, targetTwist, HellfeatherLocomotionConfig.UpperTwistRate, deltaSeconds)
+        UpperTwist = Math.Clamp(UpperTwist, -twistLimit, twistLimit)
+        ApplyFacingTransform(world, lowerNode, upperNode)
+
+        // Drive lower body clip: active turn one-shot or 2D locomotion blendspace.
+        if lowerNode != 0 && world.Has(lowerNode, QuaxelComponents.Animator) {
+            bool playingTurn = false
+            if Length(TurnClip) > 0 {
+                if world.CurrentClipName(lowerNode) != TurnClip {
+                    world.RestartClip(lowerNode, TurnClip)
+                    world.SetAnimationSpeed(lowerNode, 1.0)
+                    playingTurn = true
+                } else {
+                    QuaxelAnimator lAnim = world.GetAnimator(lowerNode)
+                    if lAnim.Playing { playingTurn = true }
+                    else { TurnClip = "" }
+                }
+            }
+            if !playingTurn {
+                float safeMax = Math.Max(0.1, maxSpeed)
+                float normSpeed = speed / safeMax
+                vec2 local2D = vec2(0.0, 0.0)
+                if normSpeed >= HellfeatherLocomotionConfig.StopSpeedRatio {
+                    vec3 leftAxis = QuaxelAngle.LeftOfXZ(LowerFacing)
+                    local2D.X = Velocity.Dot(leftAxis) / safeMax
+                    local2D.Y = Velocity.Dot(LowerFacing) / safeMax
+                }
+                string pickedClip = "idle"
+                float pickedSpeed = 1.0
+                bool syncPhase = false
+                if BlendSpace.Evaluate(local2D, speed, deltaSeconds, pickedClip, pickedSpeed, syncPhase) {
+                    float phase = world.CurrentClipPhase(lowerNode)
+                    if syncPhase { world.PlayClipAtPhase(lowerNode, pickedClip, phase) }
+                    else { world.PlayClip(lowerNode, pickedClip) }
+                    world.SetAnimationSpeed(lowerNode, pickedSpeed)
+                }
+            }
+        }
+
+        // Sync upper body to lower body's locomotion clip whenever no action is active.
+        if !ActionPlaying && lowerNode != 0 && upperNode != 0 && world.Has(lowerNode, QuaxelComponents.Animator) && world.Has(upperNode, QuaxelComponents.Animator) {
+            string lowerClip = world.CurrentClipName(lowerNode)
+            QuaxelAnimator lowerAnim = world.GetAnimator(lowerNode)
+            if lowerClip == "idle" {
+                world.PlayClip(upperNode, "idle")
+                world.SetAnimationSpeed(upperNode, 1.0)
+            } else {
+                float phase = world.CurrentClipPhase(lowerNode)
+                world.PlayClipAtPhase(upperNode, lowerClip, phase)
+                world.SetAnimationSpeed(upperNode, lowerAnim.Speed)
+            }
+        }
+    }
+
+    -ApplyFacingTransform(QuaxelWorld& world, int lowerNode, int upperNode)
+    {
+        if lowerNode != 0 && world.Has(lowerNode, QuaxelComponents.Transform) {
+            QuaxelTransform pose = world.GetTransform(lowerNode)
+            pose.FacingX = LowerFacing.X
+            pose.FacingZ = LowerFacing.Z
+            world.SetTransform(lowerNode, pose)
+        }
+        if upperNode != 0 && world.Has(upperNode, QuaxelComponents.SocketFollower) {
+            world.SetSocketRotation(upperNode, quat.FromEuler(0.0, UpperTwist, 0.0))
+        }
+    }
+}
+T{
+    VelocityAcceleratesDeceleratesAndTriggersTurn180OnReversal()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.W, true)
+        // First step accelerates smoothly rather than snapping instantly to max speed.
+        game.Simulate(world, input, 1)
+        float speedAfter1 = game.Controllers[0].Anim.CurrentSpeed()
+        T.IsTrue(speedAfter1 > 0.1 && speedAfter1 < game.PlayerSpeed() * 0.5)
+        // Sustained input reaches full cruise speed and runs.
+        game.Simulate(world, input, 20)
+        T.IsTrue(Math.Abs(game.Controllers[0].Anim.CurrentSpeed() - game.PlayerSpeed()) < 0.05)
+        T.AreEqual(world.CurrentClipName(game.Controllers[0].VisualNode), "run")
+        // Sharp 180-deg reversal (W -> S) triggers turn_180 pivot clip.
+        input.SetDown(QuaxelKey.W, false)
+        input.SetDown(QuaxelKey.S, true)
+        game.Simulate(world, input, 1)
+        T.AreEqual(world.CurrentClipName(game.Controllers[0].VisualNode), "turn_180")
+        // Releasing input decelerates smoothly to rest and returns to idle.
+        input.Clear()
+        game.Simulate(world, input, 30)
+        T.AreEqual(game.Controllers[0].Anim.CurrentSpeed(), 0.0)
+        T.AreEqual(world.CurrentClipName(game.Controllers[0].VisualNode), "idle")
+    }
+
+    SplitRigTwistsUpTo45DegreesAndStrafesOrBackpedalsBeyond45()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.W, true)
+        game.Simulate(world, input, 20)
+        vec3 moveDir = HellfeatherMovement.Direction(world.GetCamera(game.CameraNode), input)
+        int lower = game.Controllers[0].VisualNode
+        int upper = game.Controllers[0].UpperVisualNode
+
+        // Aim 30 deg left (within +-45 deg): legs keep running forward, upper twists ~+30 deg.
+        vec3 aim30 = QuaxelAngle.TurnLeftXZ(moveDir, 30.0 * QuaxelAngle.DegToRad)
+        game.HasMouseAimOverride = true
+        game.MouseAimOverride = aim30
+        game.RequestSlot(HellfeatherActionSlot.Left)
+        game.Simulate(world, input, 4)
+        T.AreEqual(world.CurrentClipName(upper), "attack")
+        T.AreEqual(world.CurrentClipName(lower), "run")
+        T.IsTrue(game.Controllers[0].Anim.UpperTwist > 0.35 && game.Controllers[0].Anim.UpperTwist <= HellfeatherLocomotionConfig.MaxUpperTwistRad + 0.001)
+        T.IsTrue(game.PlayerAimFacing(world).Dot(aim30) > 0.96)
+
+        // Aim 180 deg behind while running forward: upper twist clamps to +-45 deg,
+        // lower body rotates toward mouse, and legs transition to walk_back/strafe.
+        game.Simulate(world, input, 35)
+        vec3 aimBack = moveDir * -1.0
+        game.MouseAimOverride = aimBack
+        game.RequestSlot(HellfeatherActionSlot.Left)
+        game.Simulate(world, input, 14)
+        T.IsTrue(Math.Abs(game.Controllers[0].Anim.UpperTwist) <= HellfeatherLocomotionConfig.MaxUpperTwistRad + 0.001)
+        string kiteClip = world.CurrentClipName(lower)
+        T.IsTrue(kiteClip == "walk_back" || kiteClip == "strafe_l" || kiteClip == "strafe_r")
+        T.IsTrue(game.PlayerAimFacing(world).Dot(aimBack) > 0.9)
+    }
+
+    MeleeAttackAndDashAimTowardMouseInsteadOfNearestEnemy()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        vec3 origin = world.GetPosition(game.PlayerNode)
+        // Enemy behind (at -X), mouse aiming +X: basic Attack misses enemy behind.
+        int behindIdx = 0
+        QuaxelTransform behindPose = world.GetTransform(game.Enemies[behindIdx].Node)
+        behindPose.Position = vec3(origin.X - 1.1, game.Enemies[behindIdx].Radius, origin.Z)
+        world.SetTransform(game.Enemies[behindIdx].Node, behindPose)
+        int frontIdx = (int)game.Enemies.Len
+        game.AddScripted(world, "EvilDuck", origin.X + 1.1, origin.Z)
+        int behindHp = game.Enemies[behindIdx].Health
+        int frontHp = game.Enemies[frontIdx].Health
+
+        game.HasMouseAimOverride = true
+        game.MouseAimOverride = vec3(1.0, 0.0, 0.0)
+        QuaxelInputState input
+        game.RequestSlot(HellfeatherActionSlot.Left)
+        game.Simulate(world, input, 20)
+        // Enemy in front of mouse is struck; enemy behind is untouched.
+        T.IsTrue(game.Enemies[frontIdx].Health < frontHp)
+        T.AreEqual(game.Enemies[behindIdx].Health, behindHp)
+
+        // Dash aims toward mouse even when WASD is held in another direction.
+        game.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        game.Actions.Slots.Assign(HellfeatherActionSlot.F, HellfeatherAction.Dash)
+        game.MouseAimOverride = vec3(0.0, 0.0, 1.0)
+        vec3 dashStart = world.GetPosition(game.PlayerNode)
+        input.SetDown(QuaxelKey.A, true)
+        game.RequestSlot(HellfeatherActionSlot.F)
+        vec3 dashEnd = game.Simulate(world, input, 12)
+        T.IsTrue(dashEnd.Z > dashStart.Z + 1.5)
+    }
+}

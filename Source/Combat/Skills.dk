@@ -1169,10 +1169,29 @@ HellfeatherGame : QuaxelGameInstance
         return true
     }
 
+    // Unified aim resolver: uses the mouse cursor (or test override) first; in
+    // headless runs without a window, optionally falls back to the nearest enemy
+    // within enemyRange, then movement direction, then upper-body aim facing.
+    vec3 ResolvePlayerAim(QuaxelWorld& world, vec3 moveDir, bool enemyFallback, float enemyRange)
+    {
+        vec3 aim = vec3(0.0, 0.0, 0.0)
+        if TryMouseAim(world, aim) { return aim }
+        if enemyFallback && enemyRange > 0.0 {
+            vec3 origin = world.GetPosition(PlayerNode)
+            int near = NearestLivingEnemy(world, origin, enemyRange)
+            if near >= 0 {
+                vec3 enemy = world.GetPosition(Enemies[near].Node)
+                vec3 toward = vec3(enemy.X - origin.X, 0.0, enemy.Z - origin.Z)
+                if toward.Length() > 0.05 { return Math.Normalize(toward) }
+            }
+        }
+        if moveDir.X != 0.0 || moveDir.Z != 0.0 { return Math.Normalize(vec3(moveDir.X, 0.0, moveDir.Z)) }
+        return PlayerAimFacing(world)
+    }
+
     -vec3 AimDirection(QuaxelWorld& world, vec3 direction)
     {
-        if direction.X != 0.0 || direction.Z != 0.0 { return Math.Normalize(vec3(direction.X, 0.0, direction.Z)) }
-        return PlayerFacing(world)
+        return ResolvePlayerAim(world, direction, false, 0.0)
     }
 
     // Unprojects a window-pixel mouse position onto the player's horizontal plane
@@ -1223,70 +1242,21 @@ HellfeatherGame : QuaxelGameInstance
     // Signed horizontal angle in radians from forward to aim (+ is character's left).
     float SignedAimAngle(vec3 forward, vec3 aim)
     {
-        float dotLeft = aim.X * forward.Z - aim.Z * forward.X
-        float dotForward = aim.X * forward.X + aim.Z * forward.Z
-        return Math.Atan2(dotLeft, dotForward)
+        return QuaxelAngle.SignedAngleXZ(forward, aim)
     }
 
     // Rotates a unit XZ vector toward its left (+radians) or right (-radians).
     vec3 TurnLeftXZ(vec3 v, float radians)
     {
-        float c = Math.Cos(radians)
-        float s = Math.Sin(radians)
-        return Math.Normalize(vec3(v.X * c + v.Z * s, 0.0, v.Z * c - v.X * s))
+        return QuaxelAngle.TurnLeftXZ(v, radians)
     }
 
-    // Body facing while casting on the move: keeps the legs aligned with movement
-    // (at most +-18 deg turn toward aim, easing back to 0 when aiming behind)
-    // while cast_walk_l / cast_walk_r handle the capped upper-body twist.
-    vec3 CappedMoveCastFacing(vec3 moveDir, vec3 aimDir)
-    {
-        float angle = SignedAimAngle(moveDir, aimDir)
-        float absA = Math.Abs(angle)
-        float sign = angle < 0.0 ? -1.0 | 1.0
-        float maxHipTurn = 0.314159
-        float hipTurn = 0.0
-        if absA <= 1.66 { hipTurn = Math.Min(absA * 0.45, maxHipTurn) }
-        else {
-            float backShare = Math.Clamp((3.1415927 - absA) / (3.1415927 - 1.66), 0.0, 1.0)
-            hipTurn = maxHipTurn * backShare * 0.5
-        }
-        return TurnLeftXZ(moveDir, sign * hipTurn)
-    }
-
-    // Plays a mouse-aimed projectile cast: turns freely when standing still, or
-    // keeps legs walking forward with a capped upper-body twist when moving.
-    -PlayAimedCast(QuaxelWorld& world, vec3 moveDir, vec3 aimDir)
-    {
-        CastAimDirection = aimDir
-        bool moving = moveDir.X != 0.0 || moveDir.Z != 0.0
-        for controller : Controllers {
-            if moving {
-                vec3 moveNorm = Math.Normalize(vec3(moveDir.X, 0.0, moveDir.Z))
-                float angle = SignedAimAngle(moveNorm, aimDir)
-                FaceAlong(world, controller.VisualNode, CappedMoveCastFacing(moveNorm, aimDir))
-                if !HellfeatherWarrior.IsSwingClip(world.CurrentClipName(controller.VisualNode)) {
-                    world.PlayClip(controller.VisualNode, HellfeatherWarrior.CastWalkClip(angle))
-                }
-            } else {
-                FaceAlong(world, controller.VisualNode, aimDir)
-                if !HellfeatherWarrior.IsSwingClip(world.CurrentClipName(controller.VisualNode)) {
-                    world.PlayClip(controller.VisualNode, "cast")
-                }
-            }
-        }
-    }
-
-    // Plays the skill's own player animation clip (walking legs when moving) facing aimDir.
+    // Triggers a skill's upper-body clip aimed at aimDir, letting the split rig
+    // twist upper body up to +-45 deg and rotate lower body as needed.
     -PlayCast(QuaxelWorld& world, HellfeatherAction action, vec3 moveDir, vec3 aimDir)
     {
-        bool moving = moveDir.X != 0.0 || moveDir.Z != 0.0
-        for controller : Controllers {
-            FaceAlong(world, controller.VisualNode, aimDir)
-            if !HellfeatherWarrior.IsSwingClip(world.CurrentClipName(controller.VisualNode)) {
-                PlayAction(world, controller.VisualNode, action, moving)
-            }
-        }
+        CastAimDirection = aimDir
+        PlayActionAimed(world, action, aimDir)
     }
 
     // Steps all active skill entities and timers once per fixed step.
@@ -2059,13 +2029,24 @@ HellfeatherGame : QuaxelGameInstance
         int baseDmg = HellfeatherRunes.CrowStrikeDamage(power, active) * (100 + stats.DamagePercent) / 100
         int aoeDmg = Math.Max(1, baseDmg * comboPercent / 100)
         vec3 origin = world.GetPosition(PlayerNode)
-        vec3 dir = AimDirection(world, direction)
-        // Pick the nearest living enemy within reach, or explode ahead of her.
-        int primary = NearestLivingEnemy(world, origin + dir * 2.0, 4.5)
-        if primary < 0 { primary = NearestLivingEnemy(world, origin, 5.5) }
-        vec3 center = primary >= 0 ? world.GetPosition(Enemies[primary].Node) | origin + dir * 3.0
-        vec3 aimDir = primary >= 0 ? Math.Normalize(vec3(center.X - origin.X, 0.0, center.Z - origin.Z)) | dir
-        if aimDir.X == 0.0 && aimDir.Z == 0.0 { aimDir = dir }
+        vec3 dir = ResolvePlayerAim(world, direction, true, 5.5)
+        vec3 probe = origin + dir * 2.5
+        vec3 mouseGround = vec3(0.0, 0.0, 0.0)
+        if TryMouseGround(world, mouseGround) {
+            vec3 offset = vec3(mouseGround.X - origin.X, 0.0, mouseGround.Z - origin.Z)
+            if offset.Length() > 5.5 { offset = Math.Normalize(offset) * 5.5 }
+            probe = origin + offset
+        }
+        // Pick the nearest living enemy near the aimed point, or explode ahead along aim.
+        int primary = NearestLivingEnemy(world, probe, 3.2)
+        if primary < 0 { primary = NearestLivingEnemy(world, origin + dir * 2.0, 4.5) }
+        if primary < 0 && !HasMouseAimOverride { primary = NearestLivingEnemy(world, origin, 5.5) }
+        vec3 center = primary >= 0 ? world.GetPosition(Enemies[primary].Node) | probe
+        vec3 aimDir = dir
+        if primary >= 0 {
+            vec3 toEnemy = vec3(center.X - origin.X, 0.0, center.Z - origin.Z)
+            if toEnemy.Length() > 0.05 { aimDir = Math.Normalize(toEnemy) }
+        }
         PlayCast(world, HellfeatherAction.CrowStrike, direction, aimDir)
         Sfx.Play(world, HellfeatherSound.CrowStrike)
         vec3 ground = vec3(center.X, Terrain.GroundY(center.X, center.Z) + 0.12, center.Z)
@@ -2289,19 +2270,7 @@ HellfeatherGame : QuaxelGameInstance
         int comboPercent = Combo.Trigger(HellfeatherAction.Fireball)
         int power = RunePower(HellfeatherAction.Fireball)
         vec3 origin = world.GetPosition(PlayerNode)
-        vec3 dir = AimDirection(world, direction)
-        vec3 mouseDir = vec3(0.0, 0.0, 0.0)
-        if TryMouseAim(world, mouseDir) {
-            dir = mouseDir
-        } else if direction.X == 0.0 && direction.Z == 0.0 {
-            // Headless / no-window fallback: gently aim toward a nearby living enemy.
-            int near = NearestLivingEnemy(world, origin, 9.0)
-            if near >= 0 {
-                vec3 enemyPos = world.GetPosition(Enemies[near].Node)
-                vec3 toward = vec3(enemyPos.X - origin.X, 0.0, enemyPos.Z - origin.Z)
-                if toward.Length() > 0.05 { dir = Math.Normalize(toward) }
-            }
-        }
+        vec3 dir = ResolvePlayerAim(world, direction, true, 9.0)
         stats : Stats()
         int base = HellfeatherRunes.FireballDamage(power) + stats.FireDamage + stats.SpellFire
         int buff = FireSpellBuffPercent(origin)
@@ -2314,7 +2283,7 @@ HellfeatherGame : QuaxelGameInstance
         FireballCastTimer = 0.12
         FireballCastCoreEffect = world.StartEffect(HellfeatherSkillArt.FireballCoreCharge(forceBurn), handPos, dir)
         SpawnFireballGatherWisps(world, handPos, dir, forceBurn)
-        PlayAimedCast(world, direction, dir)
+        PlayCast(world, HellfeatherAction.Fireball, direction, dir)
         Sfx.Play(world, HellfeatherSound.Fireball)
     }
 
@@ -2832,15 +2801,24 @@ T{
     EveryNewSkillClipPlaysOnTheWarriorModel()
     {
         QuaxelWorld world()
-        int anim = QuaxelAssets.LoadVoxelAnimation(world, "Assets/Warrior.qvox")
-        T.IsTrue(anim >= 0)
-        int node = world.CreateNode()
-        world.AttachTransform(node, QuaxelTransform.Make(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)))
-        T.IsTrue(world.AttachAnimator(node, anim))
-        string [] clips = {"thrust", "thrust_walk", "shield", "shield_walk", "cast", "cast_walk", "cast_walk_l", "cast_walk_r", "summon", "summon_walk", "wave", "wave_walk"}
-        for clip : clips {
-            T.IsTrue(world.PlayClip(node, clip))
-            T.AreEqual(world.CurrentClipName(node), clip)
+        int lowerAnim = QuaxelAssets.LoadVoxelAnimation(world, "Assets/WarriorLower.qvox")
+        int upperAnim = QuaxelAssets.LoadVoxelAnimation(world, "Assets/WarriorUpper.qvox")
+        T.IsTrue(lowerAnim >= 0 && upperAnim >= 0)
+        int lower = world.CreateNode()
+        int upper = world.CreateNode()
+        world.AttachTransform(lower, QuaxelTransform.Make(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)))
+        T.IsTrue(world.AttachAnimator(lower, lowerAnim))
+        T.IsTrue(world.AttachAnimator(upper, upperAnim))
+        T.IsTrue(world.AttachToSocket(upper, lower, "waist"))
+        string [] lowerClips = {"idle", "walk", "run", "strafe_l", "strafe_r", "walk_back", "turn_l", "turn_r", "turn_180", "pain"}
+        for clip : lowerClips {
+            T.IsTrue(world.PlayClip(lower, clip))
+            T.AreEqual(world.CurrentClipName(lower), clip)
+        }
+        string [] upperClips = {"idle", "walk", "run", "strafe_l", "strafe_r", "walk_back", "turn_l", "turn_r", "turn_180", "attack", "cleave", "shout", "thrust", "shield", "cast", "summon", "wave", "pain"}
+        for clip : upperClips {
+            T.IsTrue(world.PlayClip(upper, clip))
+            T.AreEqual(world.CurrentClipName(upper), clip)
         }
     }
 
@@ -2989,26 +2967,25 @@ T{
         T.IsTrue(game.MouseAimAt(world, mx, my, 960, 540, unprojected))
         vec3 expected = Math.Normalize(vec3(4.0, 0.0, -2.0))
         T.IsTrue(unprojected.Dot(expected) > 0.99)
-        // 2. While moving forward and aiming 90 deg left, plays cast_walk_l, caps hip turn
-        //    to <= 18 deg so legs keep running forward, and launches Fireball left after windup.
+        // 2. While running forward and aiming 90 deg left, UpperVisual plays "cast",
+        //    UpperTwist stays clamped to +-45 deg, hips turn to help, and Fireball flies left.
         QuaxelInputState input
         input.SetDown(QuaxelKey.W, true)
+        game.Simulate(world, input, 20)
         vec3 moveDir = HellfeatherMovement.Direction(world.GetCamera(game.CameraNode), input)
         vec3 leftAim = game.TurnLeftXZ(moveDir, 1.5707963)
         game.HasMouseAimOverride = true
         game.MouseAimOverride = leftAim
         game.RequestedAction = HellfeatherAction.Fireball
         game.Simulate(world, input, 1)
-        T.AreEqual(world.CurrentClipName(game.Controllers[0].VisualNode), "cast_walk_l")
-        QuaxelTransform poseL = world.GetTransform(game.Controllers[0].VisualNode)
-        vec3 facingL = Math.Normalize(vec3(poseL.FacingX, 0.0, poseL.FacingZ))
-        // Body facing stays within 19 deg of moveDir (cos(19 deg) ~= 0.945).
-        T.IsTrue(facingL.Dot(moveDir) > 0.94)
+        T.AreEqual(world.CurrentClipName(game.Controllers[0].UpperVisualNode), "cast")
+        T.IsTrue(Math.Abs(game.Controllers[0].Anim.UpperTwist) <= HellfeatherLocomotionConfig.MaxUpperTwistRad + 0.001)
         game.Simulate(world, input, 9)
+        T.IsTrue(Math.Abs(game.Controllers[0].Anim.UpperTwist) <= HellfeatherLocomotionConfig.MaxUpperTwistRad + 0.001)
         T.AreEqual(game.PlayerShots.Len, 1)
         vec3 shotDir = Math.Normalize(vec3(game.PlayerShots[0].Velocity.X, 0.0, game.PlayerShots[0].Velocity.Z))
         T.IsTrue(shotDir.Dot(leftAim) > 0.99)
-        // 3. Aiming 90 deg right plays cast_walk_r and shoots right toward the mouse.
+        // 3. Aiming 90 deg right keeps upper twist within +-45 deg and shoots right.
         game.ClearPlayerShots(world)
         game.Actions.Slots.Cooldowns[HellfeatherAction.Fireball] = 0.0
         game.PlayerMana = game.PlayerMaxMana()
@@ -3016,24 +2993,23 @@ T{
         game.MouseAimOverride = rightAim
         game.RequestedAction = HellfeatherAction.Fireball
         game.Simulate(world, input, 1)
-        T.AreEqual(world.CurrentClipName(game.Controllers[0].VisualNode), "cast_walk_r")
+        T.AreEqual(world.CurrentClipName(game.Controllers[0].UpperVisualNode), "cast")
+        T.IsTrue(Math.Abs(game.Controllers[0].Anim.UpperTwist) <= HellfeatherLocomotionConfig.MaxUpperTwistRad + 0.001)
         game.Simulate(world, input, 9)
         T.AreEqual(game.PlayerShots.Len, 1)
         vec3 shotDirR = Math.Normalize(vec3(game.PlayerShots[0].Velocity.X, 0.0, game.PlayerShots[0].Velocity.Z))
         T.IsTrue(shotDirR.Dot(rightAim) > 0.99)
-        // 4. Aiming 180 deg behind keeps legs running straight ahead (zero moonwalk) while
-        //    shooting straight behind toward the mouse.
+        // 4. Aiming 180 deg behind rotates hips to stay within +-45 deg of mouse,
+        //    drives lower legs into walk_back/strafe, and launches Fireball straight behind.
         game.ClearPlayerShots(world)
         game.Actions.Slots.Cooldowns[HellfeatherAction.Fireball] = 0.0
         game.PlayerMana = game.PlayerMaxMana()
         vec3 backAim = moveDir * -1.0
         game.MouseAimOverride = backAim
         game.RequestedAction = HellfeatherAction.Fireball
-        game.Simulate(world, input, 1)
-        QuaxelTransform poseB = world.GetTransform(game.Controllers[0].VisualNode)
-        vec3 facingB = Math.Normalize(vec3(poseB.FacingX, 0.0, poseB.FacingZ))
-        T.IsTrue(facingB.Dot(moveDir) > 0.99)
-        game.Simulate(world, input, 9)
+        game.Simulate(world, input, 12)
+        T.IsTrue(Math.Abs(game.Controllers[0].Anim.UpperTwist) <= HellfeatherLocomotionConfig.MaxUpperTwistRad + 0.001)
+        T.AreEqual(game.PlayerShots.Len, 1)
         vec3 shotDirB = Math.Normalize(vec3(game.PlayerShots[0].Velocity.X, 0.0, game.PlayerShots[0].Velocity.Z))
         T.IsTrue(shotDirB.Dot(backAim) > 0.99)
     }
