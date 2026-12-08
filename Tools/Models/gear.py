@@ -1,6 +1,6 @@
 """Builds the models of the gear Wren wears and holds, which ride the sockets on
 her body model (player.py): helmets on `head`, shields on `hand_l`, weapons on
-`hand_r`. Each is a static .qvox with a `grip` socket, the point and turn the
+`hand_r`, gloves on `glove_r` and `glove_l`, boots on `boot_r` and `boot_l`. Each is a static .qvox with a `grip` socket, the point and turn the
 engine lines up with her socket (Quaxel-Engine Docs/VoxelModels.md).
 
 They are drawn in Wren's rig units and scaled like her, so a helmet built
@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import act1  # noqa: E402
 import player  # noqa: E402
 from figure import Rig, capsule, ellipsoid, fit, minus, where  # noqa: E402
-from kit import (BLOOD, BRASS, CLOTH_PALE, CLOTH_RED, DYE_YELLOW, EMBER, FEATHER_PALE, GLOW, IRON, IVY, LEATHER, RAVEN, SILVER, SPIRIT,  # noqa: E402
+from kit import (BLOOD, BRASS, CLOTH_PALE, CLOTH_RED, DYE_YELLOW, EMBER, FACE_DARK, FEATHER_BROWN, FEATHER_PALE, HAIR_DARK, WATER, GLOW, IRON, IVY, LEATHER, RAVEN, SILVER, SPIRIT,  # noqa: E402
                  STONE, WOOD, WOOD_DARK, WOOD_LIT, compact, hash2, pick)
 from people import speckled  # noqa: E402
 
@@ -622,6 +622,108 @@ def raven_quiver():
     return quiver(black, SILVER[1], SPIRIT[2], point=True)
 
 
+# Gloves ride glove_r and glove_l, the middle of each hand; boots ride boot_r and
+# boot_l, the ground under each ankle (player.py). Each is drawn once around its
+# grip, mirror-even in X so the same model fits either side: a glove's cuff
+# runs up +Y along the forearm, a boot's toe points to +Z.
+
+
+def glove(hand, cuff, top=5.2, flare=3.3):
+    """A hand mitt over her hand and a cuff that flares up the forearm, wide
+    enough to cover the trim on her armoured sleeves."""
+    r = new_rig((0, 0, 0))
+    r.part('root', capsule((0, 1.6, 0), (0, top, -0.2), 2.9, flare), cuff)
+    r.part('root', ellipsoid((0, -0.3, 0.1), (2.5, 2.9, 2.5)), hand)
+    return r
+
+
+def hide_gloves():
+    """Brown hide gloves with shaggy fur cuffs."""
+    fur = speckled(FEATHER_BROWN + FEATHER_PALE[:1], 431, 1, 1)
+    return glove(speckled(LEATHER[:3], 430, 1, 2), fur, top=4.6, flare=3.4)
+
+
+def chain_gloves():
+    """Iron rings over the hand, cuffs of plain leather."""
+    def rings(x, y, z, pose):
+        lit = (np.floor(y).astype(int) + np.floor(np.arctan2(z, x) * 3).astype(int)) % 2 == 0
+        return np.where(lit, IRON[1], IRON[0])
+    return glove(rings, LEATHER[2])
+
+
+def plate(x, y, z, pose, seed):
+    return np.where(hash2(np.floor(y / 1.5).astype(int), 0, seed) < 0.5, SILVER[1], IRON[1])
+
+
+def gauntlets():
+    """Steel plate gauntlets, banded over the knuckles, a row of brass rivets
+    round the cuff."""
+    def steel(x, y, z, pose):
+        out = plate(x, y, z, pose, 432)
+        rivet = (np.abs(y - 3.6) < 0.5) & (np.floor(np.arctan2(z, x) * 2.5).astype(int) % 2 == 0)
+        return np.where(rivet, BRASS[0], out)
+    r = glove(steel, steel, flare=3.5)
+    return r
+
+
+def spiked_gauntlets():
+    """Dark steel gauntlets with iron spikes standing off the knuckles."""
+    dark = speckled(RAVEN[:2] + IRON[:1], 433, 1, 2)
+    r = glove(dark, dark, flare=3.5)
+    for side in (-1, 1):
+        for z in (-1.0, 0.0, 1.0):
+            r.part('root', capsule((side * 2.0, -1.4, z), (side * 4.4, -1.6, z), 0.8, 0.3), IRON[1])
+    return r
+
+
+def boot(foot, shaft, top=10.0, width=2.8, cuff=None, sole=FACE_DARK[0]):
+    """A foot from heel to toe and a shaft up the shin to `top`, wider than her
+    armoured boots so it covers them; a dark sole under it all."""
+    r = new_rig((0, 0, 0))
+    r.part('root', where(capsule((0, 1.4, 0), (0, top, 0.3), width, width + 0.1), lambda x, y, z: y >= 0.6), shaft)
+    r.part('root', where(ellipsoid((0, 1.7, 1.9), (2.8, 1.95, 3.9)), lambda x, y, z: y >= 0), foot)
+    r.part('root', where(ellipsoid((0, 1.7, 1.9), (2.85, 1.95, 3.95)), lambda x, y, z: (y >= 0) & (y < 0.7)), sole)
+    if cuff is not None:
+        r.part('root', capsule((0, top - 1.2, 0.3), (0, top + 0.2, 0.3), width + 0.4), cuff)
+    return r
+
+
+def worn_boots():
+    """Scuffed brown leather boots, folded over at the top."""
+    leather = speckled(LEATHER[:3], 434, 1, 2)
+    return boot(leather, leather, cuff=LEATHER[3])
+
+
+def jessas_waterwalkers():
+    """Tall boots of dark oiled leather with a blue water sheen running down
+    them and silver buckles up the shaft."""
+    def oiled(x, y, z, pose):
+        out = np.where(hash2(np.floor(x).astype(int) * 7 + np.floor(z).astype(int), np.floor(y / 3).astype(int), 435) < 0.6, HAIR_DARK[0], LEATHER[2])
+        sheen = hash2(np.floor(x * 0.7).astype(int) + np.floor(z * 0.7).astype(int) * 5, np.floor(y / 5).astype(int), 436) < 0.18
+        out = np.where(sheen, WATER[2], out)
+        buckle = ((np.abs(y - 6.0) < 0.5) | (np.abs(y - 10.0) < 0.5)) & (z > 1.4)
+        return np.where(buckle, SILVER[0], out)
+    return boot(oiled, oiled, top=13.0, width=2.85, cuff=HAIR_DARK[2])
+
+
+def chain_boots():
+    """Chain mail laced over brown leather, an iron cap on the toe."""
+    def mail(x, y, z, pose):
+        lit = (np.floor(y).astype(int) + np.floor(np.arctan2(z, x) * 3).astype(int)) % 2 == 0
+        out = np.where(lit, IRON[1], IRON[0])
+        out = np.where(z > 3.6, IRON[1], out)
+        return np.where((y < 4.0) & (z < 3.6) & (np.abs(x) > 2.3), LEATHER[1], out)
+    return boot(mail, mail, cuff=LEATHER[2])
+
+
+def plate_boots():
+    """A steel sabaton banded over the foot and a greave up the shin."""
+    def steel(x, y, z, pose):
+        out = plate(x, y, z, pose, 437)
+        return np.where((np.abs(x) < 0.6) & (z > 2.0), SILVER[2], out)
+    return boot(steel, steel, top=14.0, width=3.0, cuff=IRON[1])
+
+
 GEAR = {
     'MinersHelmet': miners_helmet,
     'IronHelm': iron_helm,
@@ -651,6 +753,14 @@ GEAR = {
     'HideQuiver': hide_quiver,
     'FletchedQuiver': fletched_quiver,
     'RavenQuiver': raven_quiver,
+    'Gloves': hide_gloves,
+    'ChainGloves': chain_gloves,
+    'Gauntlets': gauntlets,
+    'SpikedGauntlets': spiked_gauntlets,
+    'Boots': worn_boots,
+    'JessasWaterwalkers': jessas_waterwalkers,
+    'ChainBoots': chain_boots,
+    'PlateBoots': plate_boots,
 }
 
 

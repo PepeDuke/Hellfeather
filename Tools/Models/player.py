@@ -75,6 +75,21 @@ ARMOR = {
 
 HEAD = (0.0, 63.0, 1.2)
 
+# Each arm's shoulder, elbow and wrist in the rest pose.
+R_ARM = ((-9.0, 53, 0), (-10.6, 42, 1.0), (-10.8, 32.5, 3.0))
+L_ARM = ((9.0, 53, 0), (10.6, 42, 1.0), (10.6, 32.5, 2.6))
+# Half the gap between her legs: each ankle stands this far out in X.
+LEG_GAP = 3.4
+
+
+def hand_socket(arm):
+    """Where a glove goes: the middle of the hand people.Body.arm draws, two
+    voxels on from the wrist along the forearm, and the pitch that leans a
+    glove's +Y up the forearm toward the elbow."""
+    _, elbow, wrist = (np.array(p, float) for p in arm)
+    reach = (wrist - elbow) / np.linalg.norm(wrist - elbow)
+    return tuple(round(float(v), 2) for v in wrist + reach * 2.0), math.degrees(math.asin(-reach[2]))
+
 
 def _armor_materials(armor):
     coat = speckled(OILCLOTH, 400, 2, 4)
@@ -90,7 +105,10 @@ def _add_lower_parts(b, armor):
     r = b.rig
     skin = speckled(SKIN[:2], 406, 2, 3)
     shorts = speckled(SHORTS, 408, 2, 2)
-    legs(b, skin, SKIN[1], gap=3.4, thigh=(2.9, 2.2), shin=(2.1, 1.5))
+    legs(b, skin, SKIN[1], gap=LEG_GAP, thigh=(2.9, 2.2), shin=(2.1, 1.5))
+    # Boots stand on the ground under each ankle, toes to +Z.
+    r.socket('boot_r', 'r_knee', (-LEG_GAP, 0.0, 0.0))
+    r.socket('boot_l', 'l_knee', (LEG_GAP, 0.0, 0.0))
     r.bone('r_coat', (-3.6, 39, 0), 'root')
     r.bone('l_coat', (3.6, 39, 0), 'root')
     for name, sx in (('r_hip', -3.6), ('l_hip', 3.6)):
@@ -128,8 +146,8 @@ def _add_upper_parts(b, armor, marked):
         shoulders = (np.abs(x) > 5.6) & (y > 50.5)
         return np.where(neck | shoulders, SKIN[0], out)
     b.torso(top, low=35.5)
-    b.arm(-1, (-9.0, 53, 0), (-10.6, 42, 1.0), (-10.8, 32.5, 3.0), skin, SKIN, SKIN[1], r=2.6, cuff=SKIN[0])
-    b.arm(1, (9.0, 53, 0), (10.6, 42, 1.0), (10.6, 32.5, 2.6), skin, SKIN, SKIN[1], r=2.6, cuff=SKIN[0])
+    b.arm(-1, *R_ARM, skin, SKIN, SKIN[1], r=2.6, cuff=SKIN[0])
+    b.arm(1, *L_ARM, skin, SKIN, SKIN[1], r=2.6, cuff=SKIN[0])
 
     def lattice(x, y, z, pose):
         return np.full(np.shape(x), SILVER[1])
@@ -170,6 +188,12 @@ def _add_upper_parts(b, armor, marked):
 
     r.socket('hand_r', 'r_elbow', (-11.0, 30.6, 3.4), yaw=180, pitch=30, roll=180)
     r.socket('hand_l', 'l_elbow', (13.4, 37.0, 1.8), yaw=90)
+    # Gloves ride the hands themselves (hand_r and hand_l are where she holds
+    # a weapon and a shield); one glove model, drawn with its cuff up +Y,
+    # fits either hand.
+    for name, bone, arm in (('glove_r', 'r_elbow', R_ARM), ('glove_l', 'l_elbow', L_ARM)):
+        point, pitch = hand_socket(arm)
+        r.socket(name, bone, point, pitch=pitch)
     r.socket('head', 'head', HEAD)
     r.socket('mark', 'r_elbow', (-10.7, 36.8, 3.6))
     # Between her shoulder blades, facing out behind her, tipped so a quiver's

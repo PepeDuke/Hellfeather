@@ -4,9 +4,10 @@ HellfeatherCpuSections
     #int TerrainStreaming = 0
     #int MusicSpawnsAndGameplayEffects = 1
     #int Skills = 2
-    #int PlayerMovementAndActions = 3
-    #int EnemiesCutscenesAndTerrainView = 4
-    #int Count = 5
+    #int PhysicsSimulation = 3
+    #int PlayerMovementAndActions = 4
+    #int EnemiesCutscenesAndTerrainView = 5
+    #int Count = 6
 
     string Label(int index)
     {
@@ -19,6 +20,8 @@ HellfeatherCpuSections
             case 2:
                 return "Skills and summons"
             case 3:
+                return "Physics simulation"
+            case 4:
                 return "Player movement and actions"
             default:
                 return "Enemies, cutscenes and terrain view"
@@ -30,7 +33,125 @@ HellfeatherCpuSections
     Mark(int index) { QuaxelCpuProfile.Mark(QuaxelCpuProfile.CustomSection(index)) }
 }
 
-// Times complete frame intervals during the normal Ravenford movement and camera update.
+// Deterministic broken-up voxel clump spawner for the physics rain benchmark.
+HellfeatherPhysicsBenchSpawner
+#{
+    int Hash(int x)
+    {
+        int h = x * 73856093 ^ 19349663
+        h = (h ^ (h >> 13)) * 1274126177
+        return (h ^ (h >> 16)) & 2147483647
+    }
+
+    float UnitFloat(int seed)
+    {
+        return (float)(Hash(seed) & 65535) / 65535.0
+    }
+}
+
+HellfeatherTerrain : QuaxelTerrain
+{
+    // Spawns one deterministic irregular fractured voxel clump (stone boulder,
+    // splintered timber beam, concave masonry corner, or rough earth clod)
+    // above anchor so chunks rain onto the clearing, collide, pile up, and sleep.
+    int SpawnBenchmarkBrokenChunk(QuaxelWorld& world, vec3 anchor, int index)
+    {
+        int kind = index & 3
+        float vox = 0.0625
+        int w = 6
+        int h = 5
+        int d = 6
+        QuaxelDestructibleMaterial mat = QuaxelDestructibleMaterial.Stone()
+        if kind == 1 {
+            w = 9
+            h = 3
+            d = 3
+            mat = QuaxelDestructibleMaterial.Wood()
+        } else if kind == 2 {
+            w = 6
+            h = 6
+            d = 5
+            mat = QuaxelDestructibleMaterial.Masonry()
+        } else if kind == 3 {
+            w = 5
+            h = 4
+            d = 5
+            mat = QuaxelDestructibleMaterial.Earth()
+        }
+
+        int vol = AcquireDebrisVolume(world, w, h, d)
+        if vol < 0 { return -1 }
+
+        int voxelCount = 0
+        for z : 0; z < d; z++ {
+            for y : 0; y < h; y++ {
+                for x : 0; x < w; x++ {
+                    bool keep = true
+                    int chip = HellfeatherPhysicsBenchSpawner.Hash(index * 997 + x * 31 + y * 17 + z * 13) & 7
+                    if kind == 0 {
+                        // Jagged stone boulder with chipped outer corners.
+                        int edge = (x == 0 || x == w - 1 ? 1 | 0) + (y == 0 || y == h - 1 ? 1 | 0) + (z == 0 || z == d - 1 ? 1 | 0)
+                        if edge >= 3 || (edge == 2 && chip < 4) { keep = false }
+                    } else if kind == 1 {
+                        // Splintered wood beam with broken ends.
+                        if (x == 0 || x == w - 1) && chip < 4 { keep = false }
+                        if (x == 1 || x == w - 2) && (y == 0 || y == h - 1) && chip < 2 { keep = false }
+                    } else if kind == 2 {
+                        // Fractured concave L-shard masonry corner.
+                        if x >= 3 && y >= 3 && z >= 2 { keep = false }
+                        if (x == 0 || y == 0 || z == 0) && chip == 0 { keep = false }
+                    } else {
+                        // Rough topsoil/earth clod.
+                        int edge = (x == 0 || x == w - 1 ? 1 | 0) + (y == 0 || y == h - 1 ? 1 | 0) + (z == 0 || z == d - 1 ? 1 | 0)
+                        if edge >= 2 && chip < 4 { keep = false }
+                    }
+                    if !keep { continue }
+                    int rgb = 0x76706a
+                    if kind == 0 { rgb = chip < 3 ? 0x6c6862 | (chip < 6 ? 0x807a72 | 0x5d5852) }
+                    else if kind == 1 { rgb = chip < 3 ? 0x5c3e26 | (chip < 6 ? 0x6f4b2f | 0x4b321e) }
+                    else if kind == 2 { rgb = chip < 3 ? 0x8e8374 | (chip < 6 ? 0x9c907f | 0x746b5e) }
+                    else { rgb = y == h - 1 ? 0x6f6838 | (chip < 4 ? 0x544432 | 0x463829) }
+                    world.SetVoxel(vol, x, y, z, rgb)
+                    voxelCount++
+                }
+            }
+        }
+        if voxelCount == 0 {
+            world.SetVoxel(vol, w / 2, h / 2, d / 2, 0x76706a)
+            voxelCount = 1
+        }
+
+        // Concentrated drop zone directly over the open clearing so chunks slam
+        // into the ground and pile onto one another for dense multi-body contact.
+        float spreadX = (HellfeatherPhysicsBenchSpawner.UnitFloat(index * 19 + 1) - 0.5) * 4.4
+        float spreadZ = (HellfeatherPhysicsBenchSpawner.UnitFloat(index * 19 + 2) - 0.5) * 4.4
+        float dropHeight = 2.2 + HellfeatherPhysicsBenchSpawner.UnitFloat(index * 19 + 3) * 4.6
+        float wx = anchor.X + spreadX
+        float wz = anchor.Z + spreadZ
+        float groundY = TerrainHeightAt(wx, wz)
+        if groundY < -9000.0 { groundY = anchor.Y }
+        vec3 pos = vec3(wx, groundY + dropHeight, wz)
+
+        float yaw = (HellfeatherPhysicsBenchSpawner.UnitFloat(index * 19 + 4) - 0.5) * 6.283185
+        float pitch = (HellfeatherPhysicsBenchSpawner.UnitFloat(index * 19 + 5) - 0.5) * 3.141592
+        float roll = (HellfeatherPhysicsBenchSpawner.UnitFloat(index * 19 + 6) - 0.5) * 6.283185
+        quat orient = quat.FromEuler(pitch, yaw, roll)
+
+        vec3 vel = vec3(
+            (HellfeatherPhysicsBenchSpawner.UnitFloat(index * 19 + 7) - 0.5) * 1.4,
+            -1.0 - HellfeatherPhysicsBenchSpawner.UnitFloat(index * 19 + 8) * 2.5,
+            (HellfeatherPhysicsBenchSpawner.UnitFloat(index * 19 + 9) - 0.5) * 1.4)
+        vec3 spin = vec3(
+            (HellfeatherPhysicsBenchSpawner.UnitFloat(index * 19 + 10) - 0.5) * 6.0,
+            (HellfeatherPhysicsBenchSpawner.UnitFloat(index * 19 + 11) - 0.5) * 6.0,
+            (HellfeatherPhysicsBenchSpawner.UnitFloat(index * 19 + 12) - 0.5) * 6.0)
+        vec3 half = vec3((float)w * 0.5 * vox, (float)h * 0.5 * vox, (float)d * 0.5 * vox)
+        return SpawnDebrisBody(world, vol, pos, orient, vox, voxelCount, half, mat, vel, spin)
+    }
+}
+
+// Times complete frame intervals during either the Ravenford walk benchmark
+// (--benchmark) or the physics debris-rain benchmark (--benchmark-physics).
 HellfeatherBenchmark
 {
     bool LightShadows = true
@@ -58,6 +179,10 @@ HellfeatherBenchmark
     // scope (see QuaxelPerfRecorder); Quaxel-Engine's Tools/PerfInspector shows it.
     string PerfTracePath = ""
     bool Enabled
+    bool PhysicsMode
+    int PhysicsTargetChunks = 128
+    int PhysicsRainSteps = 180
+    int PhysicsTotalSteps = 300
     bool RecordFrameTimes
     -long [] FrameTicks
     -long CpuStart
@@ -68,6 +193,21 @@ HellfeatherBenchmark
     -bool LastWalkFrame
     -bool Finished
     -int WalkSteps
+    -int PhysicsSteps
+    -int PhysicsSpawned
+    -long PhysicsStepStartTick
+    -bool PhysicsStepTimingActive
+    -long PhysicsTotalTicks
+    -long PhysicsPeakTicks
+    -long PhysicsRainTicks
+    -int PhysicsRainSamples
+    -long PhysicsSettleTicks
+    -int PhysicsSettleSamples
+    -long [] PhysicsStepTicks
+    -int PeakActiveBodies
+    -int PeakAwakeBodies
+    -int FinalSleepingBodies
+    -int PeakContacts
     -int Width
     -int Height
     -int Frames
@@ -80,10 +220,63 @@ HellfeatherBenchmark
     Step(QuaxelInputState& input)
     {
         input.Clear()
-        if Started && WalkSteps < 120 {
+        if !Started { return }
+        if PhysicsMode {
+            if PhysicsSteps < PhysicsTotalSteps { PhysicsSteps++ }
+        } else if WalkSteps < 120 {
             input.SetDown(QuaxelKey.A, true)
             WalkSteps++
         }
+    }
+
+    // Returns how many broken voxel chunks should spawn on this step (0 outside
+    // staggered rain waves or once PhysicsTargetChunks have been spawned).
+    int NextPhysicsWaveCount()
+    {
+        if !Started || !PhysicsMode || Finished { return 0 }
+        if PhysicsSpawned >= PhysicsTargetChunks { return 0 }
+        if (PhysicsSteps & 1) != 1 { return 0 }
+        int perWave = Math.Max(2, (PhysicsTargetChunks + 31) / 32)
+        return Math.Min(perWave, PhysicsTargetChunks - PhysicsSpawned)
+    }
+
+    int NextPhysicsChunkIndex() { return PhysicsSpawned }
+
+    NotePhysicsChunkSpawned() { PhysicsSpawned++ }
+
+    BeginPhysicsStep()
+    {
+        PhysicsStepTimingActive = false
+        if !Started || !PhysicsMode || Finished { return }
+        long now = 0
+        if QuaxelPlatform.ReadClock(now) {
+            PhysicsStepStartTick = now
+            PhysicsStepTimingActive = true
+        }
+    }
+
+    EndPhysicsStep(int active, int awake, int sleeping, int contacts)
+    {
+        if !PhysicsStepTimingActive { return }
+        PhysicsStepTimingActive = false
+        long now = 0
+        if !QuaxelPlatform.ReadClock(now) || now < PhysicsStepStartTick { return }
+        long dt = now - PhysicsStepStartTick
+        PhysicsTotalTicks += dt
+        if dt > PhysicsPeakTicks { PhysicsPeakTicks = dt }
+        if PhysicsSteps <= PhysicsRainSteps {
+            PhysicsRainTicks += dt
+            PhysicsRainSamples++
+        } else {
+            PhysicsSettleTicks += dt
+            PhysicsSettleSamples++
+        }
+        if RecordFrameTimes { PhysicsStepTicks += dt }
+
+        if active > PeakActiveBodies { PeakActiveBodies = active }
+        if awake > PeakAwakeBodies { PeakAwakeBodies = awake }
+        FinalSleepingBodies = sleeping
+        if contacts > PeakContacts { PeakContacts = contacts }
     }
 
     Frame(int steps, vec3 player, int width, int height)
@@ -146,17 +339,18 @@ HellfeatherBenchmark
             Distance = Math.Length(vec3(player.X - Spawn.X, 0.0, player.Z - Spawn.Z))
             QuaxelPlatform.RequestWindowClose()
         }
-        LastWalkFrame = WalkSteps == 120
+        LastWalkFrame = PhysicsMode ? PhysicsSteps >= PhysicsTotalSteps | WalkSteps == 120
     }
 
     Report()
     {
         if !Finished {
-            Print("Ravenford benchmark incomplete")
+            Print(PhysicsMode ? "Physics benchmark incomplete" | "Ravenford benchmark incomplete")
             return
         }
         double seconds = (double)(EndTick - StartTick) / (double)Frequency
-        Print("Ravenford benchmark | " + QuaxelUi.FormatInt(Width) + "x" + QuaxelUi.FormatInt(Height))
+        string title = PhysicsMode ? "Physics debris-rain benchmark | " | "Ravenford benchmark | "
+        Print(title + QuaxelUi.FormatInt(Width) + "x" + QuaxelUi.FormatInt(Height))
         if LightCount >= 0 {
             Print("Benchmark point lights")
             Print(LightCount)
@@ -170,8 +364,40 @@ HellfeatherBenchmark
         Print(1000.0 * seconds / (double)Frames)
         Print("Average FPS")
         Print((double)Frames / seconds)
-        Print("Horizontal displacement (world units)")
-        Print(Distance)
+        if PhysicsMode {
+            int totalSamples = PhysicsRainSamples + PhysicsSettleSamples
+            Print("Physics chunks spawned")
+            Print(PhysicsSpawned)
+            Print("Peak active bodies")
+            Print(PeakActiveBodies)
+            Print("Peak awake bodies")
+            Print(PeakAwakeBodies)
+            Print("Final sleeping bodies")
+            Print(FinalSleepingBodies)
+            Print("Peak contacts")
+            Print(PeakContacts)
+            Print("Physics steps measured")
+            Print(totalSamples)
+            if totalSamples > 0 {
+                Print("Mean physics step (ms)")
+                Print(1000.0 * (double)PhysicsTotalTicks / ((double)Frequency * (double)totalSamples))
+                Print("Peak physics step (ms)")
+                Print(1000.0 * (double)PhysicsPeakTicks / (double)Frequency)
+                Print("Total physics step (ms)")
+                Print(1000.0 * (double)PhysicsTotalTicks / (double)Frequency)
+            }
+            if PhysicsRainSamples > 0 {
+                Print("Mean physics step during rain+tumble (ms)")
+                Print(1000.0 * (double)PhysicsRainTicks / ((double)Frequency * (double)PhysicsRainSamples))
+            }
+            if PhysicsSettleSamples > 0 {
+                Print("Mean physics step during settle+rest (ms)")
+                Print(1000.0 * (double)PhysicsSettleTicks / ((double)Frequency * (double)PhysicsSettleSamples))
+            }
+        } else {
+            Print("Horizontal displacement (world units)")
+            Print(Distance)
+        }
         double gpuTotal = 0.0
         for ms : GpuMs { gpuTotal += ms }
         Print("Mean main-thread CPU execution (ms)")
@@ -192,6 +418,47 @@ HellfeatherBenchmark
             for ticks : CpuTicks { Print((double)ticks / 10000.0) }
             Print("GPU command-buffer time (ms), same frame order")
             for ms : GpuMs { Print(ms) }
+            if PhysicsMode {
+                Print("Physics step times (ms), one per fixed step in order")
+                for ticks : PhysicsStepTicks { Print(1000.0 * (double)ticks / (double)Frequency) }
+            }
         }
+    }
+}
+T{
+    PhysicsBenchmarkSpawnsBrokenChunksSettlesAndSleeps()
+    {
+        QuaxelWorld world()
+        HellfeatherTerrain terrain()
+        QuaxelTerrainConfig config
+        config.Seed = (uint)42
+        T.IsTrue(terrain.Configure(config))
+        T.IsTrue(terrain.Start(world, vec3(0.0, 0.0, 0.0)))
+
+        int spawned = 0
+        int target = 48
+        int peakAwake = 0
+        int peakContacts = 0
+        vec3 anchor = vec3(0.0, terrain.TerrainHeightAt(0.0, 0.0), 0.0)
+
+        // Rain phase (waves of broken chunks) followed by settle + rest phase.
+        for step : 1; step <= 320; step++ {
+            if spawned < target && (step & 1) == 1 {
+                for k : 0; k < 4 && spawned < target; k++ {
+                    T.IsTrue(terrain.SpawnBenchmarkBrokenChunk(world, anchor, spawned) >= 0)
+                    spawned++
+                }
+            }
+            terrain.StepPhysics(world, 1.0 / 60.0)
+            int awake = terrain.AwakeBodyCount()
+            if awake > peakAwake { peakAwake = awake }
+            if terrain.LastContactCount > peakContacts { peakContacts = terrain.LastContactCount }
+        }
+        T.AreEqual(spawned, target)
+        T.AreEqual(terrain.ActiveBodyCount(), target)
+        T.IsTrue(peakAwake >= 24)
+        T.IsTrue(peakContacts > 0)
+        // After rain stops and rubble settles, the vast majority of clumps sleep cleanly.
+        T.IsTrue(terrain.SleepingBodyCount() >= 40)
     }
 }

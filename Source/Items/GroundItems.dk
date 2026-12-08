@@ -5,10 +5,16 @@ HellfeatherGroundItem
     HellfeatherItems Item
     HellfeatherItemMods Mods
     int Amount
+    // Its node, or 0 while the ground under it is not loaded: the entry stays,
+    // and the game makes the node again when the ground comes back.
     int Node
+    // Whether the terrain owns its node yet (HellfeatherGame.StepGroundOwnership).
+    bool Owned
     vec3 Position
     // Seconds left of the hop it does when the bag has no room for it, 0 at rest.
     float Flip
+    // The way it lies, in radians about the vertical, kept to lie the same when made again.
+    float Angle
 }
 
 // Where a title box landed this frame, in UI pixels. Foot is the item itself.
@@ -86,22 +92,51 @@ HellfeatherGroundItems
 
     bool Place(QuaxelWorld& world, HellfeatherItems item, vec3 ground)
     {
+        HellfeatherGroundItem entry
+        entry.Item = item
+        entry.Position = ground
+        // Picture rows run down the screen, give or take the way it happened to land.
+        Dropped++
+        entry.Angle = 0.7853982 + ((float)(HellfeatherArt.Hash(Dropped, item, 5) % 51) - 25.0) * 0.01745329
+        int index = (int)(Entries += entry)
+        if Restore(world, index) { return true }
+        Entries -= [index]
+        return false
+    }
+
+    // Makes an entry's node, lying as it landed. False if the model would not attach.
+    bool Restore(QuaxelWorld& world, int index)
+    {
+        HellfeatherItems item = Entries[index].Item
+        vec3 ground = Entries[index].Position
         int node = world.CreateNode()
         float cell = Cells[item]
         QuaxelTransform pose = QuaxelTransform.Make(vec3(ground.X, ground.Y + Heights[item] * 0.5, ground.Z), vec3(cell, cell, cell))
-        // Picture rows run down the screen, give or take the way it happened to land.
-        Dropped++
-        float angle = 0.7853982 + ((float)(HellfeatherArt.Hash(Dropped, item, 5) % 51) - 25.0) * 0.01745329
-        pose.FacingX = Math.Sin(angle)
-        pose.FacingZ = Math.Cos(angle)
+        pose.FacingX = Math.Sin(Entries[index].Angle)
+        pose.FacingZ = Math.Cos(Entries[index].Angle)
         world.AttachTransform(node, pose)
-        if !world.AttachVoxels(node, Volumes[item]) { return false }
-        HellfeatherGroundItem entry
-        entry.Item = item
-        entry.Node = node
-        entry.Position = ground
-        Entries += entry
+        if !world.AttachVoxels(node, Volumes[item]) {
+            world.DestroyNode(node)
+            return false
+        }
+        Entries[index].Node = node
+        Entries[index].Owned = false
+        Entries[index].Flip = 0.0
         return true
+    }
+
+    // The terrain let go of the ground under an entry and destroyed its node.
+    // The entry stays, waiting for its ground. False if no entry had that node.
+    bool Unloaded(int node)
+    {
+        for entry : Entries {
+            if entry.Node != node || node == 0 { continue }
+            entry.Node = 0
+            entry.Owned = false
+            entry.Flip = 0.0
+            return true
+        }
+        return false
     }
 
     // An item with its mods, which come back with it when it is picked up.
@@ -153,7 +188,7 @@ HellfeatherGroundItems
     Animate(QuaxelWorld& world, float deltaSeconds)
     {
         for entry : Entries {
-            if entry.Flip <= 0.0 { continue }
+            if entry.Flip <= 0.0 || entry.Node == 0 { continue }
             entry.Flip = Math.Max(0.0, entry.Flip - deltaSeconds)
             float t = 1.0 - entry.Flip / FlipSeconds
             QuaxelTransform pose = world.GetTransform(entry.Node)
@@ -173,7 +208,7 @@ HellfeatherGroundItems
     HellfeatherItems Remove(QuaxelWorld& world, int index)
     {
         item : Entries[index].Item
-        world.DestroyNode(Entries[index].Node)
+        if Entries[index].Node != 0 { world.DestroyNode(Entries[index].Node) }
         Entries -= [index]
         Hovered = -1
         return item
@@ -309,9 +344,7 @@ T{
     // No item may exist without a voxel model: every item has a model with at
     // least one voxel to lie on the ground, and every item that can be equipped
     // (but for rings, neck pieces and belts) shows a model on Wren when worn.
-    // Hands and feet have no sockets yet, so their gear fails until the rig
-    // gets them. Each item that fails is printed, then the
-    // number of failures in each place.
+    // Each item that fails is printed, then the number of failures in each place.
     NoItemExistsWithoutAVoxelModel()
     {
         QuaxelWorld world()
@@ -349,8 +382,9 @@ T{
                 // Armor dresses the whole rig, lower and upper body.
                 shown = solid(QuaxelAssets.LoadVoxelAnimation(world, HellfeatherWarrior.LowerModel(item))) && solid(QuaxelAssets.LoadVoxelAnimation(world, HellfeatherWarrior.UpperModel(item, true)))
             }
-            else if gear == HellfeatherGear.Weapon || gear == HellfeatherGear.Shield || gear == HellfeatherGear.Head {
-                // Worn on the hand_r, hand_l or head socket.
+            else if gear == HellfeatherGear.Weapon || gear == HellfeatherGear.Shield || gear == HellfeatherGear.Head || gear == HellfeatherGear.Hands || gear == HellfeatherGear.Feet {
+                // Worn on the hand_r, hand_l or head socket, or on both
+                // glove_ or both boot_ sockets.
                 string path = HellfeatherWarrior.GearModel(item)
                 shown = Length(path) > 0 && solid(QuaxelAssets.LoadVoxelModel(world, path))
             }

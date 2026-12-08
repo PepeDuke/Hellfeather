@@ -395,7 +395,6 @@ HellfeatherGame : QuaxelGameInstance
         Terrain.Town.Volumes = RavenfordVolumes.Build(world)
         if Terrain.House.Volume < 0 || Terrain.Town.Church < 0 || !Terrain.Town.Volumes.Complete { return false }
         HellfeatherProps props = HellfeatherProps.Build(world)
-        SetUpBreakables(world, props)
         Terrain.Valley.Props = props
         Terrain.River.Props = props
         Terrain.House.Props = props
@@ -432,10 +431,15 @@ HellfeatherGame : QuaxelGameInstance
         Sway(world, pieces.Built.CuffBanner, HellfeatherSway.BannerReach)
         Sway(world, pieces.Built.BlossomTree, HellfeatherSway.TreeReach)
         Terrain.WaypointFire = Landmarks.Fireplace
-        if !Terrain.Configure(FenmarchConfig()) || !Terrain.Start(world, vec3(0.0, 0.0, 0.0)) { return false }
+        SetUpBreakables(world, props, pieces)
+        if !Terrain.Configure(FenmarchConfig()) { return false }
+        // The waypoints need the layout, and their fireplaces at fixed points
+        // must be laid out before the ground is built.
+        SetUpWaypoints()
+        Terrain.PlaceFixedFires()
+        if !Terrain.Start(world, vec3(0.0, 0.0, 0.0)) { return false }
         SetUpCast(world)
         SetUpInteriors()
-        SetUpWaypoints()
         SetUpFenmarchRavens(world)
         return true
     }
@@ -454,6 +458,45 @@ HellfeatherGame : QuaxelGameInstance
         return moved
     }
 
+    // What stands in the world belongs to the ground it stands on: enemies,
+    // items, people and other spots, ravens and the gate archers. Each is
+    // handed to the terrain here once it has a node, so it shows and hides
+    // with its ground. The terrain destroys their nodes when it lets that
+    // ground go: an enemy then rests until she comes near again, an item stays
+    // on the ground with no node until its ground is back, when it is made
+    // again, and the rest get nodes again as they would anyway, when she comes
+    // near. Awake enemies that waited out a visit elsewhere on nodes of their
+    // own are handed over again here too.
+    StepGroundOwnership(QuaxelWorld& world)
+    {
+        int [] removed
+        Terrain.DrainRemovedNodes(removed)
+        for node : removed {
+            if Ground.Unloaded(node) || People.Unloaded(node) || Ravens.Unloaded(node) || GateArcherUnloaded(node) { continue }
+            EnemyUnloaded(node)
+        }
+        for i : 0; i < Ground.Entries.Len; i++ {
+            if Ground.Entries[i].Node == 0 {
+                vec3 at = Ground.Entries[i].Position
+                if Terrain.ColumnKind(Terrain.ColumnAt(at.X), Terrain.ColumnAt(at.Z)) == QuaxelTerrainKind.Unloaded { continue }
+                if !Ground.Restore(world, (int)i) { continue }
+            }
+            if !Ground.Entries[i].Owned { Ground.Entries[i].Owned = Terrain.Own(world, Ground.Entries[i].Node) }
+        }
+        for enemy : Enemies {
+            if enemy.Awake && enemy.Node != 0 && !enemy.Grounded { enemy.Grounded = Terrain.Own(world, enemy.Node) }
+        }
+        for spot : People.Spots {
+            if spot.Node != 0 && !spot.Owned { spot.Owned = Terrain.Own(world, spot.Node) }
+        }
+        for bird : Ravens.Birds {
+            if bird.Awake && !bird.Owned { bird.Owned = Terrain.Own(world, bird.Node) }
+        }
+        for archer : GateArchers {
+            if archer.Node != 0 && !archer.Owned { archer.Owned = Terrain.Own(world, archer.Node) }
+        }
+    }
+
     // Shows what she has equipped on her split lower + upper model.
     -bool DressPlayer(QuaxelWorld& world, int visual)
     {
@@ -464,7 +507,10 @@ HellfeatherGame : QuaxelGameInstance
         Wardrobe.Marked = Quests.TitheMark
         // Her marked upper body is ready before the mark takes, so the swap is instant.
         if !Quests.TitheMark { Wardrobe.Preload(world, HellfeatherWarrior.UpperModel(body, true)) }
-        return Wardrobe.Dress(world, visual, body, mainHand, offHand, head)
+        if !Wardrobe.Dress(world, visual, body, mainHand, offHand, head) { return false }
+        HellfeatherItems hands = Inventory.Items.Equipped[HellfeatherSlot.Hands]
+        HellfeatherItems feet = Inventory.Items.Equipped[HellfeatherSlot.Feet]
+        return Wardrobe.DressHandsAndFeet(world, visual, hands, feet)
     }
 
     // Plays clip on both lower and upper player visual nodes (e.g. idle, pain).
@@ -632,6 +678,7 @@ HellfeatherGame : QuaxelGameInstance
         WarCrySeconds = Math.Max(0.0, WarCrySeconds - deltaSeconds)
         HellfeatherCpuSections.Mark(HellfeatherCpuSections.TerrainStreaming)
         if !Terrain.Stream(world, world.GetPosition(PlayerNode), TerrainColumnsPerStep()) { Print("Terrain streaming failed") }
+        StepGroundOwnership(world)
         HellfeatherCpuSections.Mark(HellfeatherCpuSections.MusicSpawnsAndGameplayEffects)
         StepMusic(world, deltaSeconds)
         StepAtmosphere(world, deltaSeconds)
@@ -648,7 +695,28 @@ HellfeatherGame : QuaxelGameInstance
         StepLevelUp(world, deltaSeconds)
         StepGoldPickup(world)
         Ground.Animate(world, deltaSeconds)
+        HellfeatherCpuSections.Mark(HellfeatherCpuSections.PhysicsSimulation)
+        if Benchmark.Enabled && Benchmark.PhysicsMode {
+            int wave = Benchmark.NextPhysicsWaveCount()
+            if wave > 0 {
+                QuaxelPerfRecorder.Begin("Physics: benchmark spawn")
+                if Terrain.MaxPhysicsBodies < Benchmark.PhysicsTargetChunks { Terrain.MaxPhysicsBodies = Benchmark.PhysicsTargetChunks }
+                vec3 anchor = world.GetPosition(PlayerNode)
+                for k : 0; k < wave; k++ {
+                    if Terrain.SpawnBenchmarkBrokenChunk(world, anchor, Benchmark.NextPhysicsChunkIndex()) >= 0 {
+                        Benchmark.NotePhysicsChunkSpawned()
+                    } else {
+                        break
+                    }
+                }
+                QuaxelPerfRecorder.End()
+            }
+            Benchmark.BeginPhysicsStep()
+        }
         StepDebris(world, deltaSeconds)
+        if Benchmark.Enabled && Benchmark.PhysicsMode {
+            Benchmark.EndPhysicsStep(Terrain.ActiveBodyCount(), Terrain.AwakeBodyCount(), Terrain.SleepingBodyCount(), Terrain.LastContactCount)
+        }
         StepTutorial(world, deltaSeconds)
         if PlayerHealth <= 0 {
             StepFallenPlayer(world, deltaSeconds)
@@ -684,7 +752,9 @@ HellfeatherGame : QuaxelGameInstance
                         controller.Anim.Velocity = ThrustDirection * HellfeatherRunes.ThrustSpeed
                     }
                 } else if DashSeconds > 0.0 {
+                    vec3 dashBefore = transform.Position
                     transform.Position = Walk(transform.Position, DashDirection, DashSpeed(), PlayerRadius(), Math.Min(deltaSeconds, DashSeconds))
+                    ApplyWorldBreak(world, HellfeatherBreakTable.MakeDash(dashBefore, transform.Position, DashDirection))
                     DashSeconds -= deltaSeconds
                     if DashSeconds <= 0.0 {
                         controller.Anim.Velocity = direction * controller.Speed
@@ -713,6 +783,7 @@ HellfeatherGame : QuaxelGameInstance
                 int upper = controller.UpperVisualNode
                 bool swinging = controller.Anim.IsSwingActive()
                 QuaxelAnimator upperAnimator = world.GetAnimator(upper)
+                StepWeaponBreak(world, swinging, upperAnimator.Frame, SwingAction)
                 if swinging && !SwingLanded && upperAnimator.Frame >= AxeStrikeFrame() {
                     SwingLanded = true
                     StrikeEnemies(world, transform.Position, SwingAction)
@@ -828,7 +899,8 @@ HellfeatherGame : QuaxelGameInstance
     HellfeatherActionMeans Means()
     {
         HellfeatherActionMeans means
-        means.Mana = PlayerMana
+        // Test mode makes every action affordable.
+        means.Mana = TestMode ? HellfeatherConsole.TestModeMana | PlayerMana
         means.HasShield = HasShieldEquipped()
         means.HasBow = BowEquipped()
         for action : HellfeatherAction {
@@ -844,7 +916,7 @@ HellfeatherGame : QuaxelGameInstance
     {
         if !Actions.Slots.Ready(action, Means()) { return false }
         HellfeatherActionKind kind = HellfeatherAction.Get(action)
-        PlayerMana -= kind.Mana
+        if !TestMode { PlayerMana -= kind.Mana }
         if kind.Item == HellfeatherItems.BlackFeather { Inventory.Items.TakeStack(HellfeatherItems.BlackFeather, kind.ItemCount) }
         else if kind.Item != HellfeatherItems.None { Inventory.Items.Consume(kind.Item) }
         Actions.Slots.Spend(action)
@@ -881,6 +953,7 @@ HellfeatherGame : QuaxelGameInstance
         PlayActionAimed(world, HellfeatherAction.WarCry, PlayerAimFacing(world))
         CryWave(world)
         vec3 origin = world.GetPosition(PlayerNode)
+        ApplyWorldBreak(world, HellfeatherBreakTable.MakeWarCry(origin, WarCryRadius(), RunePower(HellfeatherAction.WarCry)))
         for i : 0; i < Enemies.Len; i++ {
             if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
             if GroundDistance(origin, world.GetPosition(Enemies[i].Node)) > WarCryRadius() { continue }
@@ -961,8 +1034,15 @@ HellfeatherGame : QuaxelGameInstance
             if arc > 0.0 { ChainFrom(world, i, (int)((float)blow * arc), 1, HellfeatherStatuses.ArcRadius) }
             AfflictEnemy(world, i, fire, cold, lightning)
         }
-        // A dead tree or stone in front takes the blow too, at its middle roll.
-        if StrikeProps(world, origin, PlayerAimFacing(world), reach, (range.Min + range.Max) / 2) { landed = true }
+        // Cleave sweeps a wide cutting arc; plain attacks also carve along the strike.
+        int breakPower = stats.BreakPower()
+        if WarCrySeconds > 0.0 { breakPower = breakPower * 150 / 100 }
+        if cleave {
+            QuaxelBreakResult cleaveRes = ApplyWorldBreak(world, HellfeatherBreakTable.MakeCleaveArc(WeaponCategory(), breakPower, origin, PlayerAimFacing(world), reach, 100))
+            if cleaveRes.HitAnything { landed = true }
+        } else if StrikeProps(world, origin, PlayerAimFacing(world), reach, breakPower) {
+            landed = true
+        }
         // One thud however many the blow catches; a miss just ends the swing.
         Sfx.Swing(world, landed ? HellfeatherSwing.Hit | HellfeatherSwing.End, WeaponCategory())
     }

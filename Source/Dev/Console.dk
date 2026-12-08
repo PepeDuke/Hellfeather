@@ -162,6 +162,7 @@ HellfeatherConsole
         string cmd = HellfeatherConsole.NormalizeName(tokens[0])
         if tokens.Len == 1 {
             if HellfeatherConsole.StartsWith("give", cmd) && HellfeatherConsole.CheatsEnabled() { Buffer = "give " }
+            else if HellfeatherConsole.StartsWith("testmode", cmd) && HellfeatherConsole.CheatsEnabled() { Buffer = "testmode" }
             else if HellfeatherConsole.StartsWith("items", cmd) { Buffer = "items " }
             else if HellfeatherConsole.StartsWith("help", cmd) { Buffer = "help" }
             else if HellfeatherConsole.StartsWith("clear", cmd) { Buffer = "clear" }
@@ -229,6 +230,8 @@ HellfeatherConsole
     #int VisibleLines = 7
     #int MaxInput = 64
     #int MaxGiveBurst = 50
+    // Mana reported to the action checks while test mode is on.
+    #int TestModeMana = 1000000
     #uint EchoColor = 0xFFD8B878
     #uint InfoColor = 0xFFC8CCD4
     #uint OkColor = 0xFF9CE08A
@@ -370,6 +373,15 @@ HellfeatherGame : QuaxelGameInstance
 {
     HellfeatherConsole Console
     -bool TildeKeyHeld
+    // Cheat test mode: every agility known and no action costs mana.
+    bool TestMode
+
+    // True for an agility known only because test mode keeps it, so saves leave it out.
+    bool OnlyTestKnown(HellfeatherAction action)
+    {
+        if !TestMode || !HellfeatherRunes.IsRuneSkill(action) { return false }
+        return Runes.Board.PowerOf(action) <= 0
+    }
 
     // Handles toggling (`~`) and typing inside the command line.
     // Returns true while the console is open and owns keyboard input.
@@ -417,7 +429,7 @@ HellfeatherGame : QuaxelGameInstance
             return true
         }
         if cmd == "help" {
-            Console.AddLine("Commands: help, clear, items [filter], give <item_name> [count]", HellfeatherConsole.InfoColor)
+            Console.AddLine("Commands: help, clear, items [filter], give <item_name> [count], testmode [on|off]", HellfeatherConsole.InfoColor)
             if !HellfeatherConsole.CheatsEnabled() {
                 Console.AddLine("Note: CHEATS_ENABLED is 0 (cheat commands disabled)", HellfeatherConsole.ErrorColor)
             }
@@ -450,6 +462,9 @@ HellfeatherGame : QuaxelGameInstance
         }
         if cmd == "give" {
             return ExecuteGiveCommand(world, tokens)
+        }
+        if cmd == "testmode" {
+            return ExecuteTestModeCommand(tokens)
         }
         Console.AddLine("Unknown command: " + tokens[0] + " (type help)", HellfeatherConsole.ErrorColor)
         return false
@@ -495,6 +510,45 @@ HellfeatherGame : QuaxelGameInstance
             Console.AddLine("Spawned " + QuaxelUi.FormatInt(spawned) + "x " + kind.Name + " on the ground", HellfeatherConsole.OkColor)
             return true
         }
+
+        // `testmode` toggles; `testmode on` / `testmode off` set it.
+        -bool ExecuteTestModeCommand(string []& tokens)
+        {
+            bool enable = !TestMode
+            if tokens.Len == (long)2 {
+                string arg = HellfeatherConsole.NormalizeName(tokens[1])
+                if arg == "on" || arg == "1" { enable = true }
+                else if arg == "off" || arg == "0" { enable = false }
+                else {
+                    Console.AddLine("Usage: testmode [on|off]", HellfeatherConsole.ErrorColor)
+                    return false
+                }
+            } else if tokens.Len > (long)2 {
+                Console.AddLine("Usage: testmode [on|off]", HellfeatherConsole.ErrorColor)
+                return false
+            }
+            SetTestMode(enable)
+            if enable { Console.AddLine("Test mode ON: all abilities known, no mana costs", HellfeatherConsole.OkColor) }
+            else { Console.AddLine("Test mode OFF: abilities follow the rune board again", HellfeatherConsole.OkColor) }
+            return true
+        }
+
+        SetTestMode(bool enable)
+        {
+            TestMode = enable
+            Actions.Slots.KeepAll = enable
+            if enable {
+                for action : HellfeatherAction {
+                    if HellfeatherRunes.IsRuneSkill(action) { Actions.Slots.SetKnown(action, true) }
+                }
+                Actions.Slots.LearnedSeconds = 0.0
+            } else {
+                // Forget what the board does not grant; slots keep their actions.
+                for action : HellfeatherAction {
+                    if HellfeatherRunes.IsRuneSkill(action) { Actions.Slots.SetKnown(action, Runes.Board.PowerOf(action) > 0) }
+                }
+            }
+        }
     }
     #else
     {
@@ -503,6 +557,14 @@ HellfeatherGame : QuaxelGameInstance
             Console.AddLine("Cheats are disabled (CHEATS_ENABLED is 0)", HellfeatherConsole.ErrorColor)
             return false
         }
+
+        -bool ExecuteTestModeCommand(string []& tokens)
+        {
+            Console.AddLine("Cheats are disabled (CHEATS_ENABLED is 0)", HellfeatherConsole.ErrorColor)
+            return false
+        }
+
+        SetTestMode(bool enable) { }
     }
 }
 T{
@@ -589,6 +651,22 @@ T{
         T.AreEqual(game.Ground.Entries.Len, beforeBad + (long)1)
         T.AreEqual(game.Ground.Entries[(int)beforeBad].Item, HellfeatherItems.Gold)
         T.AreEqual(game.Ground.Entries[(int)beforeBad].Amount, 5)
+        // `testmode` teaches every rune skill and spends no mana; `testmode off` undoes it.
+        T.IsFalse(game.Actions.Slots.Known[HellfeatherAction.Fireball])
+        T.IsTrue(game.ExecuteConsoleCommand(world, "testmode on"))
+        T.IsTrue(game.TestMode)
+        for action : HellfeatherAction {
+            if HellfeatherRunes.IsRuneSkill(action) { T.IsTrue(game.Actions.Slots.Known[action]) }
+        }
+        game.SyncRuneSkills()
+        T.IsTrue(game.Actions.Slots.Known[HellfeatherAction.Fireball])
+        game.PlayerMana = 0
+        T.IsTrue(game.Perform(HellfeatherAction.Fireball))
+        T.AreEqual(game.PlayerMana, 0)
+        T.IsTrue(game.ExecuteConsoleCommand(world, "testmode off"))
+        T.IsFalse(game.TestMode)
+        T.IsFalse(game.Actions.Slots.Known[HellfeatherAction.Fireball])
+        T.IsFalse(game.ExecuteConsoleCommand(world, "testmode maybe"))
         // Escape closes the console without pausing the game.
         input.Down[HellfeatherKeys.Escape] = true
         game.Simulate(world, input, 1)

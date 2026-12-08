@@ -9,6 +9,8 @@ EnemyController
     bool Awake
     int VisualNode
     int Node
+    // Whether the terrain owns Node (see HellfeatherGame.StepGroundOwnership).
+    bool Grounded
     float Speed
     float Reach
     float Notice
@@ -557,6 +559,79 @@ T{
         T.AreEqual(game.Enemies[first].Health, game.Enemies[first].MaxHealth)
     }
 
+    // An awake group and an item dropped beside it belong to the ground they
+    // stand on. When the terrain lets that ground go, the group's nodes go
+    // with it and it rests, whole, to wake again on her return; the item stays
+    // on the ground with no node and is made again when its ground is back.
+    LeavingTheGroundBehindRestsItsEnemiesAndKeepsItsItems()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int target = -1
+        for i : 0; i < game.Spawner.Encounters.Len; i++ {
+            vec3 spot = game.Spawner.Encounters[i].Center
+            if target < 0 && Math.Hypot(spot.X, spot.Z) > 90.0 { target = i }
+        }
+        T.IsTrue(target >= 0)
+        vec3 center = game.Spawner.Encounters[target].Center
+        int first = game.Spawner.Encounters[target].First
+        int count = game.Spawner.Encounters[target].Count
+        int calls = 0
+        while !game.Terrain.IsReady(center) && calls < 2000 {
+            T.IsTrue(game.Terrain.Stream(world, center, 100000))
+            calls++
+        }
+        T.IsTrue(game.UpdateSpawns(world, center))
+        T.IsTrue(game.Spawner.Encounters[target].Awake)
+        int [] nodes
+        for e : first; e < first + count; e++ {
+            if !game.Enemies[e].Awake { continue }
+            nodes += game.Enemies[e].Node
+            T.IsTrue(game.Terrain.Owns(world, game.Enemies[e].Node))
+            T.IsFalse(world.IsHidden(game.Enemies[e].Node))
+        }
+        T.IsTrue(nodes.Len > 0)
+        game.Enemies[first].Health = 1
+        vec3 drop = center + vec3(1.0, 0.0, 1.0)
+        drop.Y = game.Terrain.GroundY(drop.X, drop.Z)
+        T.IsTrue(game.Ground.Place(world, HellfeatherItems.Ring, drop))
+        int item = (int)game.Ground.Entries.Len - 1
+        game.StepGroundOwnership(world)
+        T.IsTrue(game.Terrain.Owns(world, game.Ground.Entries[item].Node))
+
+        // Far off, the ground there is let go.
+        vec3 far = center + vec3(400.0, 0.0, 0.0)
+        calls = 0
+        while !game.Terrain.IsReady(far) && calls < 4000 {
+            T.IsTrue(game.Terrain.Stream(world, far, 100000))
+            calls++
+        }
+        game.StepGroundOwnership(world)
+        T.IsFalse(game.Spawner.Encounters[target].Awake)
+        for node : nodes { T.IsFalse(world.Exists(node)) }
+        T.AreEqual(game.Enemies[first].Node, 0)
+        T.AreEqual(game.Enemies[first].Health, game.Enemies[first].MaxHealth)
+        T.AreEqual(game.Ground.Entries[item].Item, HellfeatherItems.Ring)
+        T.AreEqual(game.Ground.Entries[item].Node, 0)
+
+        // Back again, the item lies where it fell and the group wakes.
+        calls = 0
+        while !game.Terrain.IsReady(center) && calls < 4000 {
+            T.IsTrue(game.Terrain.Stream(world, center, 100000))
+            calls++
+        }
+        game.StepGroundOwnership(world)
+        int remade = game.Ground.Entries[item].Node
+        T.IsTrue(remade != 0 && world.Exists(remade))
+        T.IsTrue(game.Terrain.Owns(world, remade))
+        vec3 lies = world.GetPosition(remade)
+        T.IsTrue(Math.Abs(lies.X - drop.X) < 0.001)
+        T.IsTrue(game.UpdateSpawns(world, center))
+        T.IsTrue(game.Spawner.Encounters[target].Awake)
+        T.IsTrue(game.Terrain.Owns(world, game.Enemies[first].Node))
+    }
+
     LootRollsFollowTheChanceAndTheWeights()
     {
         QuaxelWorld world()
@@ -965,8 +1040,48 @@ HellfeatherGame : QuaxelGameInstance
             Enemies[i].Node = node
             Enemies[i].VisualNode = visual
             Enemies[i].Awake = true
+            // The ground it stands on owns it: it shows with that ground, and
+            // goes when that ground is let go (see EnemyUnloaded).
+            Enemies[i].Grounded = Terrain.Own(world, node)
         }
         return true
+    }
+
+    // The terrain let go of the ground under an awake enemy and its node with
+    // it. The enemy rests as SleepEncounter leaves it, and its encounter
+    // sleeps once none of it is awake, to wake again when she comes near.
+    // False if no enemy had that node.
+    -bool EnemyUnloaded(int node)
+    {
+        for e : 0; e < Spawner.Encounters.Len; e++ {
+            int first = Spawner.Encounters[e].First
+            int last = first + Spawner.Encounters[e].Count
+            for i : first; i < last; i++ {
+                if !Enemies[i].Awake || Enemies[i].Node != node { continue }
+                RestEnemy(i)
+                bool any = false
+                for k : first; k < last; k++ {
+                    if Enemies[k].Awake { any = true }
+                }
+                if !any { Spawner.Encounters[e].Awake = false }
+                return true
+            }
+        }
+        return false
+    }
+
+    // An enemy with no node any more: survivors healed, back at their spots
+    // on the next visit.
+    -RestEnemy(int i)
+    {
+        Enemies[i].Node = 0
+        Enemies[i].VisualNode = 0
+        Enemies[i].Awake = false
+        Enemies[i].Grounded = false
+        if Enemies[i].Health > 0 || Enemies[i].Respawns { Enemies[i].Health = Enemies[i].MaxHealth }
+        Enemies[i].Cooldown = 0.0
+        Enemies[i].RespawnTimer = 0.0
+        Enemies[i].PeckLanded = false
     }
 
     // Removes the nodes. Survivors are healed and back at their spots on the next
@@ -979,13 +1094,7 @@ HellfeatherGame : QuaxelGameInstance
         for i : first; i < first + Spawner.Encounters[encounter].Count; i++ {
             if !Enemies[i].Awake { continue }
             world.DestroyNode(Enemies[i].Node)
-            Enemies[i].Node = 0
-            Enemies[i].VisualNode = 0
-            Enemies[i].Awake = false
-            if Enemies[i].Health > 0 || Enemies[i].Respawns { Enemies[i].Health = Enemies[i].MaxHealth }
-            Enemies[i].Cooldown = 0.0
-            Enemies[i].RespawnTimer = 0.0
-            Enemies[i].PeckLanded = false
+            RestEnemy(i)
         }
     }
 }

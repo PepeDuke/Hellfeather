@@ -82,6 +82,15 @@ HellfeatherWarrior
         if item == HellfeatherItems.HideQuiver { return "Assets/HideQuiver.qvox" }
         if item == HellfeatherItems.FletchedQuiver { return "Assets/FletchedQuiver.qvox" }
         if item == HellfeatherItems.RavenQuiver { return "Assets/RavenQuiver.qvox" }
+        // Gloves and boots: one model each, worn on both sides (HellfeatherWardrobe.DressHandsAndFeet).
+        if item == HellfeatherItems.Gloves { return "Assets/Gloves.qvox" }
+        if item == HellfeatherItems.ChainGloves { return "Assets/ChainGloves.qvox" }
+        if item == HellfeatherItems.Gauntlets { return "Assets/Gauntlets.qvox" }
+        if item == HellfeatherItems.SpikedGauntlets { return "Assets/SpikedGauntlets.qvox" }
+        if item == HellfeatherItems.Boots { return "Assets/Boots.qvox" }
+        if item == HellfeatherItems.JessasWaterwalkers { return "Assets/JessasWaterwalkers.qvox" }
+        if item == HellfeatherItems.ChainBoots { return "Assets/ChainBoots.qvox" }
+        if item == HellfeatherItems.PlateBoots { return "Assets/PlateBoots.qvox" }
         return ""
     }
 }
@@ -89,7 +98,8 @@ HellfeatherWarrior
 // What Wren shows of her gear: lower body model on lowerVisual, upper body model
 // on UpperNode (riding lowerVisual's `waist` socket), and weapon, shield and
 // helmet on UpperNode's `hand_r`, `hand_l` and `head` sockets. A quiver in the
-// off hand slot goes on her `back` socket instead.
+// off hand slot goes on her `back` socket instead. Gloves go on UpperNode's
+// `glove_r` and `glove_l`, boots on lowerVisual's `boot_r` and `boot_l`.
 HellfeatherWardrobe
 {
     // Whether her forearm shows the Tithe-mark. Dress puts on the upper body to match.
@@ -105,6 +115,14 @@ HellfeatherWardrobe
     -int OffHandNode
     -int HeadNode
     -bool Dressed
+    -HellfeatherItems Hands
+    -HellfeatherItems Feet
+    -int GloveRNode
+    -int GloveLNode
+    -int BootRNode
+    -int BootLNode
+    // Whether DressHandsAndFeet has dressed this visual.
+    -bool Shod
     // Each model is read once per world.
     -string [] Paths
     -int [] Loaded
@@ -174,6 +192,83 @@ HellfeatherWardrobe
         return true
     }
 
+    // Puts gloves on both her hands and boots on both her feet, after Dress has
+    // dressed the same lowerVisual. Returns false if a model would not load.
+    bool DressHandsAndFeet(QuaxelWorld& world, int lowerVisual, HellfeatherItems hands, HellfeatherItems feet)
+    {
+        if !Dressed || UpperNode == 0 { return false }
+        if !Shod || hands != Hands {
+            GloveRNode = Wear(world, UpperNode, hands, "glove_r", GloveRNode)
+            GloveLNode = Wear(world, UpperNode, hands, "glove_l", GloveLNode)
+            if GloveRNode < 0 || GloveLNode < 0 { return false }
+            Hands = hands
+        }
+        if !Shod || feet != Feet {
+            BootRNode = Wear(world, lowerVisual, feet, "boot_r", BootRNode)
+            BootLNode = Wear(world, lowerVisual, feet, "boot_l", BootLNode)
+            if BootRNode < 0 || BootLNode < 0 { return false }
+            Feet = feet
+        }
+        Shod = true
+        return true
+    }
+
+    // The currently attached main-hand weapon node, or 0 when unarmed.
+    int MainHandNodeId() { return MainHandNode }
+
+    // World-space hilt-to-tip segment and blade radius of the currently held
+    // main-hand weapon, derived from its live socket transform and occupied
+    // voxel bounds. Falls back to UpperNode's hand_r socket when unarmed.
+    bool WeaponBladeSegment(QuaxelWorld& world, vec3& outBase, vec3& outTip, float& outRadius)
+    {
+        if MainHandNode > 0 && world.Exists(MainHandNode) && !world.IsHidden(MainHandNode) {
+            int vol = world.VolumeOf(MainHandNode)
+            QuaxelVolumeBounds tight = world.TightVolumeBounds(vol)
+            if tight.Occupied {
+                mat4 model = world.ModelMatrix(MainHandNode)
+                vec3 dims = vec3((float)tight.Dims.X, (float)tight.Dims.Y, (float)tight.Dims.Z)
+                vec3 low = vec3((float)tight.Low.X - dims.X * 0.5, (float)tight.Low.Y - dims.Y * 0.5, (float)tight.Low.Z - dims.Z * 0.5)
+                vec3 high = vec3((float)tight.High.X - dims.X * 0.5, (float)tight.High.Y - dims.Y * 0.5, (float)tight.High.Z - dims.Z * 0.5)
+                vec3 span = high - low
+                vec3 mid = (low + high) * 0.5
+                vec3 localA = mid
+                vec3 localB = mid
+                float crossSpan = 1.0
+                if span.Y >= span.X && span.Y >= span.Z {
+                    localA = vec3(mid.X, low.Y, mid.Z)
+                    localB = vec3(mid.X, high.Y, mid.Z)
+                    crossSpan = Math.Max(span.X, span.Z)
+                } else if span.Z >= span.X {
+                    localA = vec3(mid.X, mid.Y, low.Z)
+                    localB = vec3(mid.X, mid.Y, high.Z)
+                    crossSpan = Math.Max(span.X, span.Y)
+                } else {
+                    localA = vec3(low.X, mid.Y, mid.Z)
+                    localB = vec3(high.X, mid.Y, mid.Z)
+                    crossSpan = Math.Max(span.Y, span.Z)
+                }
+                outBase = vec3(model * vec4(localA, 1.0))
+                outTip = vec3(model * vec4(localB, 1.0))
+                // Estimate world voxel size from the model matrix's first column length.
+                float voxScale = vec3(model[0].X, model[0].Y, model[0].Z).Length()
+                outRadius = Math.Clamp(crossSpan * voxScale * 0.65, 0.16, 0.45)
+                return true
+            }
+        }
+        if UpperNode > 0 && world.Exists(UpperNode) {
+            mat4 hand = mat4.Identity()
+            if world.GetSocketMatrix(UpperNode, "hand_r", hand) {
+                outBase = vec3(hand * vec4(0.0, 0.0, 0.0, 1.0))
+                vec3 fwd = Math.Normalize(vec3(hand[2].X, hand[2].Y, hand[2].Z))
+                if fwd.Length() < 0.01 { fwd = vec3(0.0, 0.0, 1.0) }
+                outTip = outBase + fwd * 0.55
+                outRadius = 0.2
+                return true
+            }
+        }
+        return false
+    }
+
     // Forgets the visual it dressed, whose nodes are gone, so the next Dress
     // starts over on a new one. Loaded models are kept.
     Forget()
@@ -183,11 +278,16 @@ HellfeatherWardrobe
         MainHandNode = 0
         OffHandNode = 0
         HeadNode = 0
+        Shod = false
+        GloveRNode = 0
+        GloveLNode = 0
+        BootRNode = 0
+        BootLNode = 0
     }
 
-    // Takes the old node off the socket and puts the item's model there.
+    // Takes the old node off the parent's socket and puts the item's model there.
     // Returns the new node, 0 when the item shows nothing, or -1 on failure.
-    -int Wear(QuaxelWorld& world, int upperVisual, HellfeatherItems item, string socket, int old)
+    -int Wear(QuaxelWorld& world, int parent, HellfeatherItems item, string socket, int old)
     {
         if old > 0 { world.DestroyNode(old) }
         string path = HellfeatherWarrior.GearModel(item)
@@ -195,7 +295,7 @@ HellfeatherWardrobe
         int volume = Load(world, path, false)
         if volume < 0 { return -1 }
         int node = world.CreateNode()
-        if !world.AttachVoxels(node, volume) || !world.AttachToSocket(node, upperVisual, socket) { return -1 }
+        if !world.AttachVoxels(node, volume) || !world.AttachToSocket(node, parent, socket) { return -1 }
         return node
     }
 
@@ -262,6 +362,27 @@ T{
                 int visual = world.CreateNode()
                 T.IsTrue(wardrobe.Dress(world, visual, body, HellfeatherItems.Longbow, HellfeatherItems.FletchedQuiver, HellfeatherItems.None))
             }
+        }
+    }
+
+    // Gloves ride both hands and boots both feet on every body; taking them
+    // off leaves the sockets bare, and nothing goes on before Dress.
+    GlovesAndBootsGoOnEveryBody()
+    {
+        QuaxelWorld world()
+        HellfeatherWardrobe bare
+        T.IsFalse(bare.DressHandsAndFeet(world, world.CreateNode(), HellfeatherItems.Gloves, HellfeatherItems.Boots))
+        HellfeatherItems [5] armors = {HellfeatherItems.None, HellfeatherItems.LeatherArmor, HellfeatherItems.RingMail, HellfeatherItems.ScaleMail, HellfeatherItems.PlateMail}
+        HellfeatherItems [4] gloves = {HellfeatherItems.Gloves, HellfeatherItems.ChainGloves, HellfeatherItems.Gauntlets, HellfeatherItems.SpikedGauntlets}
+        HellfeatherItems [4] boots = {HellfeatherItems.Boots, HellfeatherItems.JessasWaterwalkers, HellfeatherItems.ChainBoots, HellfeatherItems.PlateBoots}
+        for body : armors {
+            HellfeatherWardrobe wardrobe
+            int visual = world.CreateNode()
+            T.IsTrue(wardrobe.Dress(world, visual, body, HellfeatherItems.None, HellfeatherItems.None, HellfeatherItems.None))
+            for i : 0; i < 4; i++ {
+                T.IsTrue(wardrobe.DressHandsAndFeet(world, visual, gloves[i], boots[i]))
+            }
+            T.IsTrue(wardrobe.DressHandsAndFeet(world, visual, HellfeatherItems.None, HellfeatherItems.None))
         }
     }
 }

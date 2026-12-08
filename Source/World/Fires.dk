@@ -22,6 +22,8 @@ HellfeatherFires
     -int [] Sources
     -int [] Flames
     -int [] Smokes
+    -HellfeatherFireKind [] Kinds
+    -vec3 [] Anchors
     -float Countdown
 
     // Props farther than this along the ground from the player go out. It
@@ -38,28 +40,52 @@ HellfeatherFires
         Countdown -= deltaSeconds
         if Countdown > 0.0 { return }
         Countdown = 0.25
+        vec3 up = vec3(0.0, 1.0, 0.0)
         for i : (int)Sources.Len - 1; i >= 0; i-- {
             int source = Sources[i]
-            if world.Has(source, QuaxelComponents.Voxels) && Near(world.WorldPosition(source), player) {
-                HellfeatherFireKind kind = KindOf(world.VolumeOf(source), campfire)
-                if !world.IsEffectPlaying(Flames[i]) { Flames[i] = world.StartEffect(FlameStyle(world, source, kind), FlamePoint(world, source, kind), vec3(0.0, 1.0, 0.0)) }
-                if !world.IsEffectPlaying(Smokes[i]) { Smokes[i] = world.StartEffect(SmokeStyle(kind), FlamePoint(world, source, kind) + vec3(0.0, 0.3, 0.0), vec3(0.0, 1.0, 0.0)) }
+            HellfeatherFireKind kind = Kinds[i]
+            vec3 anchor = Anchors[i]
+            bool intact = SourceHearthIntact(world, source, anchor)
+            if intact && Near(world.WorldPosition(source), player) {
+                if !world.IsEffectPlaying(Flames[i]) {
+                    Flames[i] = world.AttachEffectAnchored(source, LocalFlameOffset(world, source, kind), anchor, true, 2.5, FlameStyle(world, source, kind), up)
+                }
+                if !world.IsEffectPlaying(Smokes[i]) {
+                    Smokes[i] = world.AttachEffectAnchored(source, LocalSmokeOffset(world, source, kind), anchor, true, 2.5, SmokeStyle(kind), up)
+                }
                 continue
             }
-            if EmitPointLights { world.RemovePointLight(source) }
-            world.StopEffect(Flames[i])
-            world.StopEffect(Smokes[i])
+            if !intact {
+                // If the bowl broke off onto a tumbling debris clump, its transferred
+                // effects carry a 2.5s burnout timer; only stop effects still bound to
+                // the ruined parent stump.
+                if world.EffectParent(Flames[i]) == source { world.StopEffect(Flames[i]) }
+                if world.EffectParent(Smokes[i]) == source { world.StopEffect(Smokes[i]) }
+                if EmitPointLights { world.RemovePointLight(source) }
+                world.RemoveAudioSource(source)
+            } else {
+                if EmitPointLights { world.RemovePointLight(source) }
+                world.RemoveAudioSource(source)
+                world.StopEffect(Flames[i])
+                world.StopEffect(Smokes[i])
+            }
             Sources -= [i]
             Flames -= [i]
             Smokes -= [i]
+            Kinds -= [i]
+            Anchors -= [i]
         }
         int mask = QuaxelComponents.Transform | QuaxelComponents.Voxels
         for id : world.NextWith(0, mask); id != 0; id = world.NextWith(id, mask) {
             if Sources.Len >= MaxFires() { return }
+            if world.IsHidden(id) { continue }
             int volume = world.VolumeOf(id)
             if volume < 0 || (volume != brazier && volume != campfire && volume != Torch) { continue }
             if Tracking(id) || !Near(world.WorldPosition(id), player) { continue }
-            Light(world, id, KindOf(volume, campfire))
+            HellfeatherFireKind kind = KindOf(volume, campfire)
+            vec3 anchor = HearthAnchor(world, id, kind)
+            if !SourceHearthIntact(world, id, anchor) { continue }
+            Light(world, id, kind, anchor)
         }
     }
 
@@ -68,13 +94,21 @@ HellfeatherFires
     {
         for i : 0; i < Sources.Len; i++ {
             if EmitPointLights { world.RemovePointLight(Sources[i]) }
+            world.RemoveAudioSource(Sources[i])
             world.StopEffect(Flames[i])
             world.StopEffect(Smokes[i])
         }
         Sources.Clear()
         Flames.Clear()
         Smokes.Clear()
+        Kinds.Clear()
+        Anchors.Clear()
         Countdown = 0.0
+    }
+
+    -bool SourceHearthIntact(QuaxelWorld& world, int source, vec3 anchor)
+    {
+        return world.Exists(source) && !world.IsHidden(source) && world.Has(source, QuaxelComponents.Voxels) && world.HasSolidVoxelNear(source, anchor, 3)
     }
 
     -bool Tracking(int id)
@@ -129,10 +163,25 @@ HellfeatherFires
         return (float)HellfeatherArt.FlameBase
     }
 
-    -vec3 FlamePoint(QuaxelWorld& world, int id, HellfeatherFireKind kind)
+    -vec3 HearthAnchor(QuaxelWorld& world, int id, HellfeatherFireKind kind)
+    {
+        ivec3 cells = world.VolumeCells(world.VolumeOf(id))
+        float base = Base(world, id, kind)
+        float drop = kind == HellfeatherFireKind.Campfire ? 1.0 | 2.0
+        return vec3((float)cells.X * 0.5, Math.Max(0.0, base - drop), (float)cells.Z * 0.5)
+    }
+
+    -vec3 LocalFlameOffset(QuaxelWorld& world, int id, HellfeatherFireKind kind)
+    {
+        return vec3(0.0, Base(world, id, kind) - Height(world, id, kind) * 0.5, 0.0)
+    }
+
+    -vec3 LocalSmokeOffset(QuaxelWorld& world, int id, HellfeatherFireKind kind)
     {
         mat4 model = world.VolumeModel(id)
-        return vec3(model * vec4(vec3(0.0, Base(world, id, kind) / Height(world, id, kind) - 0.5, 0.0), 1.0))
+        float h = Height(world, id, kind)
+        float cell = Math.Max(0.001, vec3(model[1][0], model[1][1], model[1][2]).Length() / h)
+        return vec3(0.0, Base(world, id, kind) - h * 0.5 + 0.3 / cell, 0.0)
     }
 
     -QuaxelEffectStyle FlameStyle(QuaxelWorld& world, int id, HellfeatherFireKind kind)
@@ -173,10 +222,9 @@ HellfeatherFires
         return smoke
     }
 
-    -Light(QuaxelWorld& world, int id, HellfeatherFireKind kind)
+    -Light(QuaxelWorld& world, int id, HellfeatherFireKind kind, vec3 anchor)
     {
         float base = Base(world, id, kind)
-        vec3 point = FlamePoint(world, id, kind)
         vec3 up = vec3(0.0, 1.0, 0.0)
         bool torch = kind == HellfeatherFireKind.Torch
         bool logs = kind == HellfeatherFireKind.Campfire
@@ -192,11 +240,14 @@ HellfeatherFires
             light.Intensity = torch ? 14.0 | (logs ? 32.0 | 24.0)
             light.Color = torch ? vec3(1.0, 0.46, 0.14) | vec3(1.0, 0.38, 0.10)
             world.SetPointLight(id, light)
+            world.SetPointLightAnchor(id, anchor)
         }
         if Crackle > 0 && world.SetAudioSource(id, HellfeatherSounds.AreaSource()) { world.PlaySoundPitched(Crackle, id, logs ? 0.55 | (torch ? 0.25 | 0.4), true, logs ? 1.0 | (torch ? 1.3 | 1.15)) }
         Sources += id
-        Flames += world.StartEffect(FlameStyle(world, id, kind), point, up)
-        Smokes += world.StartEffect(SmokeStyle(kind), point + vec3(0.0, 0.3, 0.0), up)
+        Flames += world.AttachEffectAnchored(id, LocalFlameOffset(world, id, kind), anchor, true, 2.5, FlameStyle(world, id, kind), up)
+        Smokes += world.AttachEffectAnchored(id, LocalSmokeOffset(world, id, kind), anchor, true, 2.5, SmokeStyle(kind), up)
+        Kinds += kind
+        Anchors += anchor
     }
 }
 T{

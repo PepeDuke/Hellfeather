@@ -15,6 +15,8 @@ HellfeatherRavenSpot
     vec3 Feet
     // Whether a raven sits there or is flying in to it.
     bool Taken
+    // True once the voxels supporting this perch were destroyed.
+    bool Broken
 }
 
 HellfeatherRaven
@@ -25,7 +27,11 @@ HellfeatherRaven
     // 0 perched, 1 flying off, 2 flying to a spot.
     int State
     float Timer
+    float SupportCheck
+    bool HadPerchSupport
     bool Awake
+    // Whether the terrain owns Node (HellfeatherGame.StepGroundOwnership).
+    bool Owned
     // The points it flies through in turn, in world units.
     vec3 [4] Path
     int PathLength
@@ -295,9 +301,24 @@ HellfeatherRavens
         return true
     }
 
+    // The terrain let go of the ground under a bird and its node with it: it
+    // sleeps on its spot, and wakes when she comes near again. False if no
+    // bird had that node.
+    bool Unloaded(int node)
+    {
+        for bird : Birds {
+            if !bird.Awake || node == 0 || bird.Node != node { continue }
+            bird.Awake = false
+            bird.Owned = false
+            return true
+        }
+        return false
+    }
+
     -bool Wake(QuaxelWorld& world, int i)
     {
         Birds[i].Node = world.CreateNode()
+        Birds[i].Owned = false
         world.AttachTransform(Birds[i].Node, QuaxelTransform.Make(Spots[Birds[i].Spot].Feet, vec3(1.0, 1.0, 1.0)))
         world.SetCatchesEffects(Birds[i].Node, false)
         Birds[i].Visual = world.CreateChild(Birds[i].Node)
@@ -309,7 +330,16 @@ HellfeatherRavens
         if !world.AttachAnimator(Birds[i].Visual, Animation) || !world.PlayClip(Birds[i].Visual, "idle") { return false }
         Birds[i].Awake = true
         Birds[i].State = 0
+        Birds[i].SupportCheck = 0.2
+        Birds[i].HadPerchSupport = PerchSupported(world, Spots[Birds[i].Spot].Feet)
         return true
+    }
+
+    -bool PerchSupported(QuaxelWorld& world, vec3 feet)
+    {
+        if world.IsSolidAt(feet - vec3(0.0, 0.04, 0.0)) || world.IsSolidAt(feet - vec3(0.0, 0.09, 0.0)) { return true }
+        if world.IsSolidAt(feet + vec3(0.05, -0.05, 0.0)) || world.IsSolidAt(feet + vec3(-0.05, -0.05, 0.0)) { return true }
+        return world.IsSolidAt(feet + vec3(0.0, -0.05, 0.05)) || world.IsSolidAt(feet + vec3(0.0, -0.05, -0.05))
     }
 
     -bool Playing(QuaxelWorld& world, int visual)
@@ -340,6 +370,27 @@ HellfeatherRavens
                 Birds[i].Timer = Random.Range(4.0, 11.0)
             } else if world.CurrentClipName(visual) == "caw" && !Playing(world, visual) {
                 world.PlayClip(visual, "idle")
+            }
+            // Startle immediately if the roof/perch voxels beneath the bird were destroyed.
+            Birds[i].SupportCheck -= deltaSeconds
+            bool perchLost = false
+            if Birds[i].Spot >= 0 && Birds[i].SupportCheck <= 0.0 {
+                Birds[i].SupportCheck = 0.2
+                if Spots[Birds[i].Spot].Broken || (Birds[i].HadPerchSupport && !PerchSupported(world, at)) {
+                    Spots[Birds[i].Spot].Broken = true
+                    perchLost = true
+                }
+            }
+            if perchLost {
+                Spots[Birds[i].Spot].Taken = false
+                Birds[i].Spot = -1
+                Birds[i].State = 1
+                if !PlanEscape(world, i, at, player) {
+                    vec3 up = at + vec3(0.0, ClimbSpeed * 2.0, 0.0)
+                    SetPath(i, up, up, up, up, 1)
+                }
+                world.PlayClip(visual, "fly")
+                return
             }
             // Boxed in on every side, it stays put.
             if Math.Hypot(at.X - player.X, at.Z - player.Z) < Startle && PlanEscape(world, i, at, player) {
@@ -385,7 +436,7 @@ HellfeatherRavens
         int best = -1
         float bestDistance = 1000000.0
         for s : 0; s < Spots.Len; s++ {
-            if Spots[s].Taken { continue }
+            if Spots[s].Taken || Spots[s].Broken { continue }
             vec3 feet = Spots[s].Feet
             if Math.Hypot(feet.X - player.X, feet.Z - player.Z) < Startle * 2.0 { continue }
             float distance = Math.Hypot(feet.X - from.X, feet.Z - from.Z)

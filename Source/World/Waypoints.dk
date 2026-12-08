@@ -1,24 +1,37 @@
-// Waypoints: a fireplace in each key place of Act I, one per zone. They start
-// cold. Walking up to one, or clicking it, lights it with a blue fire, and a
-// click on a lit one shows every other lit fire to travel to. Ravenford's, in
-// the square, burns from the start. The fireplaces of the Fenmarch's clearings
-// are placed by the terrain as it is generated, after each clearing's
-// buildings (HellfeatherTerrain.OfferWaypoint), so they stand from the start;
-// those below stand beside each level's landing.
+// Waypoints: a fireplace in each key place, one per zone. They start cold.
+// Walking up to one, or clicking it, lights it with a blue fire, and a click
+// on a lit one shows every other lit fire to travel to. Ravenford's, in the
+// square, burns from the start.
+//
+// Every fireplace is a terrain placement, so the chunk under it owns it: those
+// of the Fenmarch's and the Thornmere's clearings are offered with each
+// clearing's buildings (HellfeatherTerrain.OfferWaypoint), and the rest stand
+// at fixed points, laid out with their level (HellfeatherTerrain.FixedFires).
+// The terrain reports each fireplace's node as its chunk is built and evicted,
+// and the fire, its smoke, light and hum live exactly as long as that node.
 HellfeatherWaypoint
 {
     string Name
     HellfeatherRealm Realm
-    // Where it stands, or, before Placed, where to look for open ground.
+    // Where it stands: the fireplace's base once the terrain has built it.
     vec3 Feet
-    // How far from Feet the search for open ground starts, to keep the fire
-    // off the road through a clearing's middle.
-    float Away
-    bool Placed
+    // The zone whose clearing holds it, or -1 for a fire at a fixed point.
+    int Zone = -1
     bool Lit
-    // Placed by the terrain as it was generated, which also draws its
-    // fireplace; the spot only names it.
-    bool Generated
+    // What stands for it on the current level: its placement there, or -1
+    // when it is on another level, and the node showing it, or 0 while its
+    // chunk is not built.
+    int Placement = -1
+    int Node
+    // What burns while that node stands: flame and smoke (-1 when out), where
+    // they were started, the hum and the node it comes from, and the node
+    // carrying its light.
+    int Flame = -1
+    int Smoke = -1
+    vec3 FireAt
+    long Hum
+    int HumNode
+    int LightNode
 }
 
 HellfeatherWaypoints
@@ -74,33 +87,21 @@ HellfeatherWaypoints
 HellfeatherGame : QuaxelGameInstance
 {
     HellfeatherWaypoint [] Waypoints
-    // Per waypoint: its flames, smoke, and the node carrying its light.
-    -int [] WaypointFlames
-    -int [] WaypointSmokes
-    // Where each fire's flame and smoke were started. The effects bake what they
-    // collide with when they start, so a fire whose point moves starts again.
-    -vec3 [] WaypointFireAt
-    // The hum of each lit fire on this level, from a node of its own, and that node.
-    -long [] WaypointHums
-    -int [] WaypointHumNodes
     // The hum's clip, 0 for silence.
     int WaypointHum
-    -int [] WaypointLights
+    // The terrain layout the waypoints' placements were looked up on, and
+    // whether the list has changed since.
+    -int WaypointLayout = -1
+    -bool WaypointsBound
 
-    // One fire per key place, after the Fenmarch's layout is known.
+    // One fire per key place, after the Fenmarch's layout is known. Call
+    // before the ground is built: the fires at fixed points are laid out with it.
     SetUpWaypoints()
     {
         Waypoints.Clear()
-        WaypointFlames.Clear()
-        WaypointSmokes.Clear()
-        WaypointFireAt.Clear()
-        WaypointHums.Clear()
-        WaypointHumNodes.Clear()
-        WaypointLights.Clear()
-        int town = AddWaypoint("Ravenford", HellfeatherRealm.Fenmarch, vec3(-1.0, 0.0, -6.0), 0.0)
-        // Where the town's campfire stood, so it needs no search.
+        int town = AddWaypoint("Ravenford", HellfeatherRealm.Fenmarch, vec3(-1.0, 0.0, -6.0), -1)
+        // Where the town's campfire stood; it burns from the start.
         Waypoints[town].Lit = true
-        Waypoints[town].Placed = true
         // In the order the road reaches them: by passes from Ravenford, then
         // by distance, so the list reads top to bottom as she meets them.
         HellfeatherZone [5] zones = {HellfeatherZone.Croft, HellfeatherZone.FordRoad, HellfeatherZone.FennickWater, HellfeatherZone.OrrasHill, HellfeatherZone.HobbsMill}
@@ -116,20 +117,12 @@ HellfeatherGame : QuaxelGameInstance
             if next < 0 { break }
             added[next] = true
             HellfeatherZone zone = zones[next]
-            int site = sites[next]
-            vec3 middle = Terrain.WorldPoint(Terrain.Layout.Sites[site].X, Terrain.Layout.Sites[site].Z)
-            int waypoint = AddWaypoint(HellfeatherZoneNames.Name(zone), HellfeatherRealm.Fenmarch, Flat(middle), 4.0)
-            // The terrain placed its fireplace with the clearing's buildings.
-            int placement = Terrain.WaypointPlacement(site)
-            if placement >= 0 {
-                Waypoints[waypoint].Feet = Terrain.PlacementPosition(placement)
-                Waypoints[waypoint].Placed = true
-                Waypoints[waypoint].Generated = true
-            }
+            AddZoneWaypoint(zone, HellfeatherRealm.Fenmarch)
         }
-        AddWaypoint("The Undercroft, deeper", HellfeatherRealm.UndercroftDeep, HellfeatherRealm.Landing(HellfeatherRealm.UndercroftDeep) + vec3(2.5, 0.0, 0.5), 0.0)
+        AddWaypoint("The Undercroft, deeper", HellfeatherRealm.UndercroftDeep, HellfeatherRealm.Landing(HellfeatherRealm.UndercroftDeep) + vec3(2.5, 0.0, 0.5), -1)
         AddActTwoBelowWaypoints()
         AddHomeWaypoint()
+        SyncWaypointFires()
     }
 
     // Whether the road from Ravenford reaches site a before site b.
@@ -143,21 +136,61 @@ HellfeatherGame : QuaxelGameInstance
         return Math.Hypot(at.X, at.Z) < Math.Hypot(bt.X, bt.Z)
     }
 
-    -int AddWaypoint(string place, HellfeatherRealm realm, vec3 feet, float away)
+    -int AddWaypoint(string place, HellfeatherRealm realm, vec3 feet, int zone)
     {
         HellfeatherWaypoint waypoint
         waypoint.Name = place
         waypoint.Realm = realm
         waypoint.Feet = feet
-        waypoint.Away = away
+        waypoint.Zone = zone
         Waypoints += waypoint
-        WaypointFlames += -1
-        WaypointSmokes += -1
-        WaypointFireAt += vec3(0.0, 0.0, 0.0)
-        WaypointHums += (long)0
-        WaypointHumNodes += 0
-        WaypointLights += 0
+        WaypointsBound = false
         return (int)Waypoints.Len - 1
+    }
+
+    // The fire of a zone's clearing on the level laid out now, where the
+    // terrain put its fireplace. Gives its index.
+    -int AddZoneWaypoint(HellfeatherZone zone, HellfeatherRealm realm)
+    {
+        int site = Terrain.WaypointSiteOf(zone)
+        vec3 feet = vec3(0.0, 0.0, 0.0)
+        if site >= 0 { feet = Flat(Terrain.WorldPoint(Terrain.Layout.Sites[site].X, Terrain.Layout.Sites[site].Z)) }
+        int placement = site >= 0 ? Terrain.WaypointPlacement(site) | -1
+        if placement >= 0 { feet = Terrain.PlacementPosition(placement) }
+        return AddWaypoint(HellfeatherZoneNames.Name(zone), realm, feet, zone.Value)
+    }
+
+    // Hands the terrain the fires that stand at fixed points, to lay out with
+    // their levels. Call whenever one is added or moves; one already laid out
+    // on the current level keeps its fireplace.
+    SyncWaypointFires()
+    {
+        HellfeatherFixedFire [] fires
+        for i : 0; i < Waypoints.Len; i++ {
+            if Waypoints[i].Zone >= 0 { continue }
+            HellfeatherFixedFire fire
+            fire.Name = Waypoints[i].Name
+            fire.Realm = Waypoints[i].Realm
+            fire.X = Waypoints[i].Feet.X
+            fire.Z = Waypoints[i].Feet.Z
+            bool feathers = IsFeatherFire(i)
+            fire.Volume = feathers ? ActTwoPieces.Volume[HellfeatherActTwoPiece.FeatherFire] | Landmarks.Fireplace
+            fire.Half = feathers ? ActTwoPieces.Half[HellfeatherActTwoPiece.FeatherFire] | HellfeatherTerrain.WaypointHalf
+            fire.Height = feathers ? ActTwoPieces.Tall[HellfeatherActTwoPiece.FeatherFire] | HellfeatherLandmarks.FireplaceHeight / 2 + 1
+            for old : Terrain.FixedFires {
+                if old.Name == fire.Name && old.Realm == fire.Realm && old.Volume == fire.Volume && old.X (0.01)== fire.X && old.Z (0.01)== fire.Z { fire.Placement = old.Placement }
+            }
+            fires += fire
+        }
+        Terrain.FixedFires.Clear()
+        for fire : fires { Terrain.FixedFires += fire }
+        WaypointsBound = false
+    }
+
+    // The encampment's fire is the Feather Fire, once its model is loaded.
+    -bool IsFeatherFire(int i)
+    {
+        return Waypoints[i].Name == HellfeatherQuests.CampName && ActTwoPieces.Has(HellfeatherActTwoPiece.FeatherFire)
     }
 
     // The zone's clearing nearest Ravenford, which the road reaches first.
@@ -196,63 +229,78 @@ HellfeatherGame : QuaxelGameInstance
         return -1
     }
 
-    // Places fireplaces as their ground streams in, keeps their spots, lights
-    // the one she walks up to, and keeps the lit ones on this level burning.
+    // Follows the terrain's fireplaces: each fire burns while its fireplace's
+    // node stands and goes out with it. Also keeps the fires' spots and lights
+    // the one she walks up to.
     StepWaypoints(QuaxelWorld& world, vec3 player)
     {
-        for i : 0; i < Waypoints.Len; i++ {
-            bool here = Waypoints[i].Realm == Terrain.Realm
-            if here && !Waypoints[i].Placed && Terrain.IsReadyWithin(Waypoints[i].Feet, 1) { PlaceWaypoint(i) }
-            if !here || !Waypoints[i].Placed {
-                QuenchWaypoint(world, i)
-                continue
+        if !WaypointsBound || WaypointLayout != Terrain.Layouts { BindWaypoints(world) }
+        int [] placements
+        int [] nodes
+        Terrain.DrainPlacementEvents(placements, nodes)
+        for e : 0; e < placements.Len; e++ {
+            for i : 0; i < Waypoints.Len; i++ {
+                if Waypoints[i].Placement != placements[e] { continue }
+                if nodes[e] == 0 { FireplaceGone(world, i) }
+                else { FireplaceStands(i, nodes[e]) }
             }
+        }
+        for i : 0; i < Waypoints.Len; i++ {
+            if Waypoints[i].Placement < 0 { continue }
             int spot = SpotOfWaypoint(i)
             if spot < 0 {
-                // The encampment's fire is the Feather Fire before the shrine.
-                bool feathers = Waypoints[i].Name == HellfeatherQuests.CampName && ActTwoPieces.Has(HellfeatherActTwoPiece.FeatherFire)
-                int volume = feathers ? ActTwoPieces.Volume[HellfeatherActTwoPiece.FeatherFire] | Landmarks.Fireplace
-                int tall = feathers ? ActTwoPieces.Tall[HellfeatherActTwoPiece.FeatherFire] * 2 | HellfeatherLandmarks.FireplaceHeight
-                if Waypoints[i].Generated {
-                    // The terrain draws the fireplace; the spot is its name and click.
-                    spot = People.Add(HellfeatherSpotKind.Waypoint, HellfeatherWaypoints.Title(Waypoints[i].Name), Waypoints[i].Realm, Waypoints[i].Feet)
-                    People.Spots[spot].Top = (float)tall * HellfeatherArt.FineVoxel + 0.2
-                } else { spot = People.AddModel(HellfeatherSpotKind.Waypoint, HellfeatherWaypoints.Title(Waypoints[i].Name), Waypoints[i].Realm, Waypoints[i].Feet, volume, HellfeatherArt.FineVoxel, tall) }
+                // The terrain draws the fireplace; the spot is its name and click.
+                int tall = IsFeatherFire(i) ? ActTwoPieces.Tall[HellfeatherActTwoPiece.FeatherFire] * 2 | HellfeatherLandmarks.FireplaceHeight
+                spot = People.Add(HellfeatherSpotKind.Waypoint, HellfeatherWaypoints.Title(Waypoints[i].Name), Waypoints[i].Realm, Waypoints[i].Feet)
+                People.Spots[spot].Top = (float)tall * HellfeatherArt.FineVoxel + 0.2
             }
-            if !Waypoints[i].Generated { People.Spots[spot].Feet.Y = Terrain.GroundY(Waypoints[i].Feet.X, Waypoints[i].Feet.Z) }
+            People.Spots[spot].Feet = Waypoints[i].Feet
             if !Waypoints[i].Lit && PlayerHealth > 0 && Math.Hypot(Waypoints[i].Feet.X - player.X, Waypoints[i].Feet.Z - player.Z) <= HellfeatherWaypoints.LightReach { LightWaypoint(i) }
-            // Not until the ground under it has streamed in: a flame started over a
-            // missing chunk is placed and baked against the wrong voxels. Only its
-            // own chunks count: streaming elsewhere as she walks must not put it
-            // out, or the quick flame keeps dying while the slow smoke lingers.
-            bool grounded = Terrain.HasChunksWithin(Waypoints[i].Feet, 1)
-            if Waypoints[i].Lit && grounded && (People.Spots[spot].Visual != 0 || Waypoints[i].Generated) { BurnWaypoint(world, i, People.Spots[spot].Visual, People.Spots[spot].Feet) }
-            else { QuenchWaypoint(world, i) }
+            if Waypoints[i].Lit && Waypoints[i].Node != 0 { BurnWaypoint(world, i) }
         }
     }
 
-    // Open ground for the fire, in rings outward from Away units off its
-    // point. Where there is none it stays on the point.
-    -PlaceWaypoint(int i)
+    // Looks each fire up on the layout made now: the placement of its
+    // fireplace, if it is on this level, and the node already showing it.
+    // Whatever burned on another layout goes out first.
+    -BindWaypoints(QuaxelWorld& world)
     {
-        vec3 origin = Waypoints[i].Feet
-        float clear = HellfeatherWaypoints.Clearance
-        for ring : 0; ring <= 24; ring++ {
-            float distance = Waypoints[i].Away + (float)ring * 0.5
-            int steps = distance <= 0.0 ? 1 | 16
-            for step : 0; step < steps; step++ {
-                float angle = (float)step * 0.39269908 + (float)ring * 0.2
-                float x = origin.X + Math.Cos(angle) * distance
-                float z = origin.Z + Math.Sin(angle) * distance
-                if !Terrain.CircleBlocked(x, z, clear) {
-                    Waypoints[i].Feet = vec3(x, Terrain.GroundY(x, z), z)
-                    Waypoints[i].Placed = true
-                    return
-                }
+        // Events queued before now may name the old layout's placements;
+        // what stands now is read from the terrain instead.
+        int [] placements
+        int [] nodes
+        Terrain.DrainPlacementEvents(placements, nodes)
+        for i : 0; i < Waypoints.Len; i++ {
+            FireplaceGone(world, i)
+            Waypoints[i].Placement = -1
+            if Waypoints[i].Realm != Terrain.Realm { continue }
+            if Waypoints[i].Zone >= 0 {
+                int site = Terrain.WaypointSiteOf(Waypoints[i].Zone)
+                Waypoints[i].Placement = site >= 0 ? Terrain.WaypointPlacement(site) | -1
             }
+            else { Waypoints[i].Placement = Terrain.FixedFirePlacement(Waypoints[i].Name) }
+            if Waypoints[i].Placement < 0 { continue }
+            Waypoints[i].Feet = Terrain.PlacementPosition(Waypoints[i].Placement)
+            int node = Terrain.PlacementNodeOf(Waypoints[i].Placement)
+            if node != 0 { FireplaceStands(i, node) }
         }
-        Waypoints[i].Feet.Y = Terrain.GroundY(origin.X, origin.Z)
-        Waypoints[i].Placed = true
+        WaypointLayout = Terrain.Layouts
+        WaypointsBound = true
+    }
+
+    // Its fireplace was built: the fire can burn on it, at its settled base.
+    -FireplaceStands(int i, int node)
+    {
+        Waypoints[i].Node = node
+        Waypoints[i].Feet = Terrain.PlacementPosition(Waypoints[i].Placement)
+    }
+
+    // Its fireplace's node was destroyed, and the light on it with it.
+    -FireplaceGone(QuaxelWorld& world, int i)
+    {
+        QuenchWaypoint(world, i)
+        Waypoints[i].Node = 0
+        Waypoints[i].LightNode = 0
     }
 
     LightWaypoint(int i)
@@ -262,65 +310,51 @@ HellfeatherGame : QuaxelGameInstance
         Banner.Show("Waypoint lit: " + Waypoints[i].Name, 3.0)
     }
 
-    // Starts whatever of the blue fire is not playing; slots may have been
-    // busy, as for the town's fires.
-    -BurnWaypoint(QuaxelWorld& world, int i, int visual, vec3 feet)
+    // Starts whatever of the blue fire is not playing on its standing
+    // fireplace; slots may have been busy, as for the town's fires.
+    -BurnWaypoint(QuaxelWorld& world, int i)
     {
         // The logs sit three voxels up; the Feather Fire burns in its basket,
         // high on the plinth.
-        bool feathers = Waypoints[i].Name == HellfeatherQuests.CampName && ActTwoPieces.Has(HellfeatherActTwoPiece.FeatherFire)
+        bool feathers = IsFeatherFire(i)
         float rise = feathers ? (float)ActTwoPieces.Tall[HellfeatherActTwoPiece.FeatherFire] * 2.0 * HellfeatherArt.FineVoxel * 0.8 | 3.0 * HellfeatherArt.FineVoxel
-        vec3 point = feet + vec3(0.0, rise, 0.0)
+        vec3 point = Waypoints[i].Feet + vec3(0.0, rise, 0.0)
         vec3 up = vec3(0.0, 1.0, 0.0)
         // The fire moved since it was lit, as when the ground settled under it:
         // start it again where it is, since effects collide where they began.
-        if world.IsEffectPlaying(WaypointFlames[i]) && !(WaypointFireAt[i] (0.05)== point) {
-            world.EndEffect(WaypointFlames[i])
-            world.EndEffect(WaypointSmokes[i])
-            WaypointFlames[i] = -1
-            WaypointSmokes[i] = -1
+        if world.IsEffectPlaying(Waypoints[i].Flame) && !(Waypoints[i].FireAt (0.05)== point) {
+            world.EndEffect(Waypoints[i].Flame)
+            world.EndEffect(Waypoints[i].Smoke)
+            Waypoints[i].Flame = -1
+            Waypoints[i].Smoke = -1
         }
         vec3 tint = feathers ? vec3(0.62, 0.30, 1.0) | vec3(0.25, 0.55, 1.0)
-        bool flameOut = !world.IsEffectPlaying(WaypointFlames[i])
-        bool smokeOut = !world.IsEffectPlaying(WaypointSmokes[i])
+        bool flameOut = !world.IsEffectPlaying(Waypoints[i].Flame)
+        bool smokeOut = !world.IsEffectPlaying(Waypoints[i].Smoke)
         if flameOut || smokeOut {
-            WaypointFireAt[i] = point
+            Waypoints[i].FireAt = point
             vec3 free = FreeFirePoint(world, point)
-            if flameOut { WaypointFlames[i] = world.StartEffect(feathers ? HellfeatherWaypoints.FeatherFlame() | HellfeatherWaypoints.Flame(), free, up) }
-            if smokeOut { WaypointSmokes[i] = world.StartEffect(HellfeatherWaypoints.Smoke(), free + vec3(0.0, 0.5, 0.0), up) }
+            if flameOut { Waypoints[i].Flame = world.StartEffect(feathers ? HellfeatherWaypoints.FeatherFlame() | HellfeatherWaypoints.Flame(), free, up) }
+            if smokeOut { Waypoints[i].Smoke = world.StartEffect(HellfeatherWaypoints.Smoke(), free + vec3(0.0, 0.5, 0.0), up) }
         }
         // A low hum around the fire, heard as she comes near.
-        if WaypointHum > 0 && WaypointHumNodes[i] == 0 {
+        if WaypointHum > 0 && Waypoints[i].HumNode == 0 {
             int hum = world.CreateNode()
             world.AttachTransform(hum, QuaxelTransform.Make(point, vec3(1.0, 1.0, 1.0)))
-            if world.SetAudioSource(hum, HellfeatherSounds.AreaSource()) { WaypointHums[i] = world.PlaySound(WaypointHum, hum, 0.35, true) }
-            WaypointHumNodes[i] = hum
+            if world.SetAudioSource(hum, HellfeatherSounds.AreaSource()) { Waypoints[i].Hum = world.PlaySound(WaypointHum, hum, 0.35, true) }
+            Waypoints[i].HumNode = hum
         }
-        if Waypoints[i].Generated {
-            // The terrain's fireplace has no node of the spot's, so the light gets its own.
-            if WaypointLights[i] == 0 && Fires.EmitPointLights {
-                int node = world.CreateNode()
-                world.AttachTransform(node, QuaxelTransform.Make(feet + vec3(0.0, 0.3, 0.0), vec3(1.0, 1.0, 1.0)))
-                QuaxelPointLight own
-                own.CastShadows = true
-                own.Radius = 7.0
-                own.Intensity = 26.0
-                own.Color = tint
-                world.SetPointLight(node, own)
-                WaypointLights[i] = node
-            }
-            return
-        }
-        if WaypointLights[i] != visual && Fires.EmitPointLights {
+        // The light sits on the fireplace's own node and goes with it.
+        if Waypoints[i].LightNode != Waypoints[i].Node && Fires.EmitPointLights {
             QuaxelPointLight light
-            // In the visual's voxels, from the middle of its box.
+            // In the fireplace's voxels, from the middle of its box.
             light.Offset = vec3(0.0, 4.0, 0.0)
             light.CastShadows = true
             light.Radius = 7.0
             light.Intensity = 26.0
             light.Color = tint
-            world.SetPointLight(visual, light)
-            WaypointLights[i] = visual
+            world.SetPointLight(Waypoints[i].Node, light)
+            Waypoints[i].LightNode = Waypoints[i].Node
         }
     }
 
@@ -337,20 +371,18 @@ HellfeatherGame : QuaxelGameInstance
         return point
     }
 
+    // Puts out its flame, smoke and hum. Its light stays with the fireplace's
+    // node, which is only ever destroyed with it.
     -QuenchWaypoint(QuaxelWorld& world, int i)
     {
-        if WaypointFlames[i] > 0 { world.StopEffect(WaypointFlames[i]) }
-        if WaypointSmokes[i] > 0 { world.StopEffect(WaypointSmokes[i]) }
-        WaypointFlames[i] = -1
-        WaypointSmokes[i] = -1
-        if WaypointHums[i] != (long)0 { world.StopSound(WaypointHums[i]) }
-        if WaypointHumNodes[i] != 0 { world.DestroyNode(WaypointHumNodes[i]) }
-        WaypointHums[i] = (long)0
-        WaypointHumNodes[i] = 0
-        // The light goes with the spot's node when it is taken down; a
-        // generated fire's light has a node of its own.
-        if Waypoints[i].Generated && WaypointLights[i] != 0 { world.DestroyNode(WaypointLights[i]) }
-        WaypointLights[i] = 0
+        if Waypoints[i].Flame > 0 { world.StopEffect(Waypoints[i].Flame) }
+        if Waypoints[i].Smoke > 0 { world.StopEffect(Waypoints[i].Smoke) }
+        Waypoints[i].Flame = -1
+        Waypoints[i].Smoke = -1
+        if Waypoints[i].Hum != (long)0 { world.StopSound(Waypoints[i].Hum) }
+        if Waypoints[i].HumNode != 0 { world.DestroyNode(Waypoints[i].HumNode) }
+        Waypoints[i].Hum = (long)0
+        Waypoints[i].HumNode = 0
     }
 
     // A click on a fireplace in reach: a cold one lights, a lit one shows
@@ -407,7 +439,7 @@ T{
         }
         game.LightWaypoint(hill)
         game.StepWaypoints(world, fire)
-        int flame = game.WaypointFlames[hill]
+        int flame = game.Waypoints[hill].Flame
         T.IsTrue(world.IsEffectPlaying(flame))
         // Start a chunk far away and leave it half built.
         vec3 far = fire + vec3(60.0, 0.0, 0.0)
@@ -418,8 +450,50 @@ T{
         }
         T.IsFalse(game.Terrain.IsReadyWithin(fire, 1))
         game.StepWaypoints(world, fire)
-        T.AreEqual(game.WaypointFlames[hill], flame)
+        T.AreEqual(game.Waypoints[hill].Flame, flame)
         T.IsTrue(world.IsEffectPlaying(flame))
+    }
+
+    // Ravenford's fireplace is the terrain's, laid out at its fixed point: its
+    // fire burns on the fireplace's node, goes out when that chunk is evicted
+    // and burns again when it is built once more.
+    TheTownFireLivesAndDiesWithItsChunk()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        vec3 town = game.Waypoints[0].Feet
+        game.StepWaypoints(world, town)
+        int placement = game.Waypoints[0].Placement
+        T.IsTrue(placement >= 0)
+        T.AreEqual(game.Terrain.Placements[placement].Site, -1)
+        T.AreEqual(game.Terrain.Placements[placement].Volume, game.Landmarks.Fireplace)
+        int node = game.Waypoints[0].Node
+        T.IsTrue(node != 0)
+        T.AreEqual(node, game.Terrain.PlacementNodeOf(placement))
+        int flame = game.Waypoints[0].Flame
+        T.IsTrue(world.IsEffectPlaying(flame))
+        // Far off, the town's chunk goes and its fire with it.
+        vec3 far = town + vec3(200.0, 0.0, 0.0)
+        int calls = 0
+        while !game.Terrain.IsReady(far) && calls < 4000 {
+            T.IsTrue(game.Terrain.Stream(world, far, 100000))
+            calls++
+        }
+        game.StepWaypoints(world, far)
+        T.AreEqual(game.Waypoints[0].Node, 0)
+        // Put out: it stops making flame, and what is in the air fades.
+        T.AreEqual(game.Waypoints[0].Flame, -1)
+        // Back in town it stands and burns again, on its new node.
+        calls = 0
+        while !game.Terrain.IsReady(town) && calls < 4000 {
+            T.IsTrue(game.Terrain.Stream(world, town, 100000))
+            calls++
+        }
+        game.StepWaypoints(world, town)
+        T.AreEqual(game.Waypoints[0].Node, game.Terrain.PlacementNodeOf(placement))
+        T.IsTrue(game.Waypoints[0].Node != 0)
+        T.IsTrue(world.IsEffectPlaying(game.Waypoints[0].Flame))
     }
 
     TheFenmarchFiresArePlacedWithTheTerrainClearOfItsBuildings()
@@ -430,8 +504,9 @@ T{
         int generated = 0
         for waypoint : game.Waypoints {
             if waypoint.Realm != HellfeatherRealm.Fenmarch || waypoint.Name == "Ravenford" { continue }
-            T.IsTrue(waypoint.Placed)
-            T.IsTrue(waypoint.Generated)
+            T.IsTrue(waypoint.Zone >= 0)
+            int site = game.Terrain.WaypointSiteOf(waypoint.Zone)
+            T.IsTrue(site >= 0 && game.Terrain.WaypointPlacement(site) >= 0)
             generated++
         }
         T.AreEqual(generated, 5)
@@ -507,7 +582,7 @@ T{
         HellfeatherActOne.Stand(game, world, near.X, near.Z, 2)
         // Placed with the terrain, it stands on open ground: walkable all round
         // its fireplace, which itself blocks its own few columns.
-        T.IsTrue(game.Waypoints[ford].Placed)
+        T.IsTrue(game.Waypoints[ford].Placement >= 0)
         vec3 fire = game.Waypoints[ford].Feet
         int open = 0
         for step : 0; step < 8; step++ {

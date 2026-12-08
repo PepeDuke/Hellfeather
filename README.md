@@ -127,6 +127,14 @@ Use `--perf-trace FILE.json` to record the walk's measured frames as a performan
 ../Quaxel-Engine/.duck/perfinspector/debug/PerfInspector.exe ravenford-trace.json
 ```
 
+Use `--benchmark-physics` (optionally with `--physics-chunks N`, default `128`) to rain broken voxel chunks onto Ravenford, let them collide, settle, and sleep, and record nested physics scopes (`broadphase buckets`, `terrain collision`, `placement collision`, `body-body collision`, `solver prepare`, `solver solve`, `integrate & sleep`) into PerfInspector:
+
+```powershell
+./.duck/build/windows/release/Hellfeather.exe --benchmark-physics --cpu-profile
+./.duck/build/windows/release/Hellfeather.exe --benchmark-physics --perf-trace physics-trace.json
+../Quaxel-Engine/.duck/perfinspector/debug/PerfInspector.exe physics-trace.json
+```
+
 Add `--frame-times` to record each measured frame. After the walk, the game prints
 the total elapsed milliseconds and three series in matching frame order: wall,
 main-thread CPU, and GPU milliseconds.

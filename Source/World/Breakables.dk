@@ -1,291 +1,363 @@
-// Props that her blows break: the dead trees and loose stones scattered
-// through the clearings, which matter to nothing. Each takes a few hits; when
-// it breaks, a stump or a stub stays where it stood (its foot still blocks the
-// way, as the terrain baked it) and the rest flies apart in pieces that fall,
-// bounce, settle and sink away. A broken prop stays broken until the level is
-// built afresh.
-
-// One kind of breakable prop: its volume, the stump left in its place and the
-// pieces the rest breaks into. Offsets are each piece's middle from the
-// prop's middle, in voxels.
-HellfeatherBreakable
-{
-    int Volume
-    int Stump
-    int [] Pieces
-    vec3 [] Offsets
-    int Health
-}
-
-// A piece in the air or settling.
-HellfeatherDebris
-{
-    int Node
-    vec3 Velocity
-    // Radians per second about X and Z, and the turn reached.
-    vec3 Spin
-    vec3 Turn
-    float HalfHeight
-    float Age
-    bool Resting
-}
-
-HellfeatherBreakables
-#{
-    // Seconds a piece lies still before it sinks, and how long it takes to sink.
-    #float RestSeconds = 3.0
-    #float SinkSeconds = 1.5
-    // World units per second squared.
-    #float Gravity = 18.0
-    // The share of the stump's height kept, of the prop's whole height.
-    #float StumpShare = 0.14
-    // How far a blow reaches past her weapon's reach to catch a prop.
-    #float Slack = 0.6
-
-    // Splits a prop into its stump and pieces: the stump is its lowest part,
-    // kept at the prop's size so it stands where the prop stood; the rest is
-    // cut into Bands slices up its height, and each slice in half across X
-    // where it is wide.
-    HellfeatherBreakable Make(QuaxelWorld& world, int volume, int health, int bands)
-    {
-        HellfeatherBreakable made
-        made.Volume = volume
-        made.Health = health
-        made.Stump = -1
-        QuaxelVolumeBounds bounds = world.GetVolumeBounds(volume)
-        if !bounds.Occupied { return made }
-        int tall = bounds.High.Y - bounds.Low.Y + 1
-        int cut = bounds.Low.Y + Math.Max(1, (int)((float)tall * StumpShare))
-        made.Stump = world.CreateVolume(bounds.Dims.X, bounds.Dims.Y, bounds.Dims.Z)
-        if made.Stump < 0 { return made }
-        for y : bounds.Low.Y; y < cut; y++ { CopyLayer(world, volume, made.Stump, y, bounds, bounds.Low.X, bounds.High.X, 0, 0) }
-        int rest = bounds.High.Y - cut + 1
-        if rest <= 0 { return made }
-        int band = Math.Max(1, (rest + bands - 1) / bands)
-        int middleX = (bounds.Low.X + bounds.High.X) / 2
-        for low : cut; low <= bounds.High.Y; low += band {
-            int high = Math.Min(bounds.High.Y, low + band - 1)
-            bool split = bounds.High.X - bounds.Low.X >= 12
-            int halves = split ? 2 | 1
-            for h : 0; h < halves; h++ {
-                int fromX = split && h == 1 ? middleX + 1 | bounds.Low.X
-                int toX = split && h == 0 ? middleX | bounds.High.X
-                AddPiece(world, volume, made, bounds, fromX, toX, low, high)
-            }
-        }
-        return made
-    }
-
-    -CopyLayer(QuaxelWorld& world, int from, int to, int y, QuaxelVolumeBounds bounds, int fromX, int toX, int shiftX, int shiftY)
-    {
-        for x : fromX; x <= toX; x++ {
-            for z : bounds.Low.Z; z <= bounds.High.Z; z++ {
-                int voxel = world.GetVoxel(from, x, y, z)
-                if voxel >= 0 { world.SetVoxel(to, x - shiftX, y - shiftY, z, voxel) }
-            }
-        }
-    }
-
-    // One piece: the voxels of a box of the prop, in a volume of its own
-    // sized to the box. Empty boxes make no piece.
-    -AddPiece(QuaxelWorld& world, int volume, HellfeatherBreakable& made, QuaxelVolumeBounds bounds, int fromX, int toX, int lowY, int highY)
-    {
-        int wide = toX - fromX + 1
-        int tall = highY - lowY + 1
-        int piece = world.CreateVolume(wide, tall, bounds.Dims.Z)
-        if piece < 0 { return }
-        bool any = false
-        for y : lowY; y <= highY; y++ {
-            for x : fromX; x <= toX; x++ {
-                for z : bounds.Low.Z; z <= bounds.High.Z; z++ {
-                    int voxel = world.GetVoxel(volume, x, y, z)
-                    if voxel < 0 { continue }
-                    world.SetVoxel(piece, x - fromX, y - lowY, z, voxel)
-                    any = true
-                }
-            }
-        }
-        if !any { return }
-        made.Pieces += piece
-        // Volumes sit centered on their node, so a piece's middle is its box's
-        // middle, measured from the whole prop's middle.
-        made.Offsets += vec3((float)fromX + (float)wide * 0.5 - (float)bounds.Dims.X * 0.5, (float)lowY + (float)tall * 0.5 - (float)bounds.Dims.Y * 0.5, 0.0)
-    }
-}
+// Native voxel destruction and 6-iteration rigid-body physics integration for
+// Hellfeather. Every prop, destructible structure, and terrain surface carries
+// a material/hardness profile; attacks and abilities carve real voxels using
+// weapon-node swept collision and per-ability 3D shapes, splitting detached
+// geometry into simulated voxel clumps that settle to sleep in terrain chunks.
 
 HellfeatherGame : QuaxelGameInstance
 {
-    HellfeatherBreakable [] Breakables
-    HellfeatherDebris [] Debris
-    // Damage taken by props not yet broken, by placement index on this level.
-    -int [] PropDamage
-    -HellfeatherRealm PropDamageRealm
+    // Registered breakable volume IDs (kept for tests & spatial queries).
+    int [] BreakableVolumes
+    // Previous-frame live weapon blade endpoints for swept collision.
+    -bool HasPrevWeaponPose
+    -vec3 PrevWeaponBase
+    -vec3 PrevWeaponTip
 
-    // The dead trees and the stones break; walls, braziers and the rest do not.
-    -SetUpBreakables(QuaxelWorld& world, HellfeatherProps props)
+    // Registers material and hardness profiles for all Act I & Act II props,
+    // destructible structures, protected landmarks, and terrain surfaces.
+    -SetUpBreakables(QuaxelWorld& world, HellfeatherProps props, HellfeatherActTwoProps pieces)
     {
-        Breakables.Clear()
+        BreakableVolumes.Clear()
+        Terrain.ResetDestructionForNewWorld(world)
+
+        // Act I natural props: trees, rocks, stone walls, banners, reeds, braziers, gibbets.
         for i : 0; i < 3; i++ {
-            if props.Trees[i] >= 0 { Breakables += HellfeatherBreakables.Make(world, props.Trees[i], 45, 4) }
-            if props.Rocks[i] >= 0 { Breakables += HellfeatherBreakables.Make(world, props.Rocks[i], 90, 2) }
+            RegisterBreakable(props.Trees[i], QuaxelDestructibleMaterial.Wood())
+            RegisterBreakable(props.Rocks[i], QuaxelDestructibleMaterial.Stone())
         }
+        for i : 0; i < 2; i++ {
+            RegisterBreakable(props.Walls[i], QuaxelDestructibleMaterial.Masonry())
+            RegisterBreakable(props.Reeds[i], QuaxelDestructibleMaterial.Foliage())
+        }
+        RegisterBreakable(props.Banner, QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(props.Brazier, QuaxelDestructibleMaterial.Stone())
+        RegisterBreakable(props.Gibbet, QuaxelDestructibleMaterial.Wood())
+
+        // Ravenford crates, barrels, stalls, rails and destructible houses/walls.
+        RegisterBreakable(Terrain.Town.Volumes.Crate, QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(Terrain.Town.Volumes.Barrel, QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(Terrain.Town.Volumes.Rail, QuaxelDestructibleMaterial.Wood())
+        for i : 0; i < 2; i++ {
+            RegisterBreakable(Terrain.Town.Volumes.Stalls[i], QuaxelDestructibleMaterial.Wood())
+            RegisterBreakable(Terrain.Town.Volumes.Houses[i], QuaxelDestructibleMaterial.Structure())
+        }
+        RegisterBreakable(Terrain.House.Volume, QuaxelDestructibleMaterial.Structure())
+        RegisterBreakable(Terrain.Town.Volumes.Warehouse, QuaxelDestructibleMaterial.Structure())
+        RegisterBreakable(Terrain.Town.Volumes.Stable, QuaxelDestructibleMaterial.Structure())
+        RegisterBreakable(Terrain.Town.Volumes.WallAlongX, QuaxelDestructibleMaterial.Structure())
+        RegisterBreakable(Terrain.Town.Volumes.WallAlongZ, QuaxelDestructibleMaterial.Structure())
+
+        // Act II wooden/foliage/stone props & structures.
+        RegisterBreakable(pieces.Built.BlossomTree, QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Built.CuffBanner, QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.CampWagon], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.CampWagonB], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.DryingRack], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.FeatherSack], QuaxelDestructibleMaterial.Foliage())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.LatrineScreen], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.LongTable], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.RavenCage], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.StakePalisade], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.SwanScare], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.TinkersCart], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.WaterBarrels], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.RoadGibbet], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.RoadGibbetEmpty], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.SwanNest], QuaxelDestructibleMaterial.Foliage())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.DrownedCart], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.PilgrimTent], QuaxelDestructibleMaterial.Foliage())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.PilgrimTentB], QuaxelDestructibleMaterial.Foliage())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.PilgrimTentStruck], QuaxelDestructibleMaterial.Foliage())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.DyeVats], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.Bookshelf], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.RecordShelf], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.ClerksDesk], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.WardBed], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.RestraintChair], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.MedicineCart], QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.WardCurtain], QuaxelDestructibleMaterial.Foliage())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.ClothiersRow], QuaxelDestructibleMaterial.Structure())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.ClothiersRowB], QuaxelDestructibleMaterial.Structure())
+        RegisterBreakable(pieces.Volume[HellfeatherActTwoPiece.TitheHouse], QuaxelDestructibleMaterial.Structure())
+
+        // Gameplay-critical landmarks stay indestructible.
+        Terrain.RegisterDestructibleVolume(props.Shrine, QuaxelDestructibleMaterial.Indestructible())
+        Terrain.RegisterDestructibleVolume(Terrain.WaypointFire, QuaxelDestructibleMaterial.Indestructible())
+        Terrain.RegisterDestructibleVolume(Landmarks.Fireplace, QuaxelDestructibleMaterial.Indestructible())
+        Terrain.RegisterDestructibleVolume(Terrain.Town.Church, QuaxelDestructibleMaterial.Indestructible())
+        Terrain.RegisterDestructibleVolume(Terrain.Town.Volumes.Campfire, QuaxelDestructibleMaterial.Indestructible())
+        Terrain.RegisterDestructibleVolume(pieces.Volume[HellfeatherActTwoPiece.PilgrimShrine], QuaxelDestructibleMaterial.Indestructible())
+        Terrain.RegisterDestructibleVolume(pieces.Volume[HellfeatherActTwoPiece.FeatherFire], QuaxelDestructibleMaterial.Indestructible())
+        Terrain.RegisterDestructibleVolume(pieces.Volume[HellfeatherActTwoPiece.RoadsideShrine], QuaxelDestructibleMaterial.Indestructible())
+
+        // Two-layer terrain surface profiles:
+        // - Soft outdoor topsoil: 1 destructible voxel layer over indestructible subsoil.
+        // - Mountain rock slopes: 4 destructible outer crust layers over indestructible core.
+        // - Stonework roads, bridges, water and interior floors: indestructible.
+        QuaxelDestructibleMaterial topsoil = QuaxelDestructibleMaterial.Earth()
+        topsoil.MaxTopsoilDepth = 1
+        QuaxelDestructibleMaterial mountainCrust = QuaxelDestructibleMaterial.MountainRock()
+        mountainCrust.MaxTopsoilDepth = 4
+        QuaxelDestructibleMaterial bedrock = QuaxelDestructibleMaterial.Indestructible()
+
+        Terrain.DefaultTerrainMaterial = topsoil
+        Terrain.MountainTerrainMaterial = mountainCrust
+        Terrain.RegisterDestructibleSurface(QuaxelTerrainSurface.Grass, topsoil)
+        Terrain.RegisterDestructibleSurface(QuaxelTerrainSurface.Yard, topsoil)
+        Terrain.RegisterDestructibleSurface(QuaxelTerrainSurface.Path, topsoil)
+        Terrain.RegisterDestructibleSurface(HellfeatherSurface.Earth, topsoil)
+        Terrain.RegisterDestructibleSurface(HellfeatherSurface.Mud, topsoil)
+        Terrain.RegisterDestructibleSurface(HellfeatherSurface.Trodden, topsoil)
+        Terrain.RegisterDestructibleSurface(HellfeatherSurface.Ash, topsoil)
+        Terrain.RegisterDestructibleSurface(HellfeatherSurface.Cracked, topsoil)
+        Terrain.RegisterDestructibleSurface(HellfeatherSurface.Cobble, bedrock)
+        Terrain.RegisterDestructibleSurface(HellfeatherSurface.Flagstone, bedrock)
+        Terrain.RegisterDestructibleSurface(QuaxelTerrainSurface.Bridge, bedrock)
+        Terrain.RegisterDestructibleSurface(HellfeatherSurface.Planks, bedrock)
+        Terrain.RegisterDestructibleSurface(QuaxelTerrainSurface.Water, bedrock)
+        Terrain.RegisterDestructibleSurface(HellfeatherSurface.Void, bedrock)
     }
 
-    -int BreakableOf(int volume)
+    -RegisterBreakable(int volume, QuaxelDestructibleMaterial mat)
     {
-        for i : 0; i < Breakables.Len; i++ {
-            if Breakables[i].Volume == volume { return (int)i }
-        }
-        return -1
+        if volume < 0 { return }
+        Terrain.RegisterDestructibleVolume(volume, mat)
+        BreakableVolumes += volume
     }
 
-    // A blow from origin, facing along facing, reaching reach: the nearest
-    // breakable prop in front takes the damage. True when one was struck.
-    bool StrikeProps(QuaxelWorld& world, vec3 origin, vec3 facing, float reach, int damage)
+    // Dispatches a QuaxelBreakRequest against world geometry and plays hit audio.
+    QuaxelBreakResult ApplyWorldBreak(QuaxelWorld& world, QuaxelBreakRequest req)
     {
-        if Breakables.Len == 0 || damage <= 0 { return false }
-        if PropDamageRealm != Terrain.Realm {
-            PropDamage.Clear()
-            PropDamageRealm = Terrain.Realm
+        QuaxelBreakResult res = Terrain.ApplyBreak(world, req)
+        if res.HitAnything && (res.VoxelsRemoved > 0 || res.ClumpsSpawned > 0) {
+            bool hardHit = (res.HitMaterialFlags & (QuaxelVoxelMaterial.Stone | QuaxelVoxelMaterial.Earth)) != 0
+            Sfx.Swing(world, HellfeatherSwing.Hit, hardHit ? HellfeatherWeaponCategory.Blunt | HellfeatherWeaponCategory.Axe)
         }
-        int [] volumes
-        for kind : Breakables { volumes += kind.Volume }
-        // The middle of the swing, a little ahead of her.
-        vec3 ahead = origin + facing * (reach * 0.5)
-        int node = 0
-        int placement = Terrain.FindPlacement(world, ahead.X, ahead.Z, reach * 0.5 + HellfeatherBreakables.Slack, volumes, node)
-        if placement < 0 { return false }
-        QuaxelTerrainPlacement found = Terrain.PlacementAt(placement)
-        int kind = BreakableOf(found.Volume)
-        if kind < 0 { return false }
-        vec3 at = world.GetPosition(node)
-        world.StartEffect(QuaxelEffectStyle.Dust(), vec3(at.X, origin.Y + 0.6, at.Z), Math.Normalize(vec3(origin.X - at.X, 0.4, origin.Z - at.Z)))
-        while PropDamage.Len <= placement { PropDamage += 0 }
-        PropDamage[placement] += damage
-        if PropDamage[placement] < Breakables[kind].Health { return true }
-        BreakProp(world, placement, kind, node, origin)
-        return true
+        return res
     }
 
-    // The prop falls apart: its stump stays and its pieces fly away from her.
-    BreakProp(QuaxelWorld& world, int placement, int kind, int node, vec3 from)
+    // True when a moving projectile segment intersects any visible placement's
+    // real occupied voxels (using exact VolumeModel inverse transforms).
+    bool ProjectileHitsPlacement(QuaxelWorld& world, vec3 prevPos, vec3 curPos, float radius)
     {
-        QuaxelTransform pose = world.GetTransform(node)
-        float cell = pose.Scale.X
-        Terrain.ReplacePlacement(world, placement, Breakables[kind].Stump)
-        vec3 away = Math.Normalize(vec3(pose.Position.X - from.X, 0.0, pose.Position.Z - from.Z))
-        if away.X == 0.0 && away.Z == 0.0 { away = vec3(1.0, 0.0, 0.0) }
-        for p : 0; p < Breakables[kind].Pieces.Len; p++ {
-            int piece = world.CreateNode()
-            QuaxelTransform placed = pose
-            placed.Position = pose.Position + Breakables[kind].Offsets[p] * cell
-            world.AttachTransform(piece, placed)
-            if !world.AttachVoxels(piece, Breakables[kind].Pieces[p]) {
-                world.DestroyNode(piece)
-                continue
+        return Terrain.SegmentHitsPlacementVoxel(world, prevPos, curPos, radius)
+    }
+
+    // Live weapon-node swept collision called each fixed step while swinging.
+    StepWeaponBreak(QuaxelWorld& world, bool swinging, int frame, HellfeatherAction action)
+    {
+        if !swinging || BowEquipped() {
+            HasPrevWeaponPose = false
+            return
+        }
+        vec3 curBase = vec3(0.0, 0.0, 0.0)
+        vec3 curTip = vec3(0.0, 0.0, 0.0)
+        float radius = 0.22
+        if !Wardrobe.WeaponBladeSegment(world, curBase, curTip, radius) {
+            HasPrevWeaponPose = false
+            return
+        }
+        if frame >= 2 && frame <= 5 {
+            stats : Stats()
+            int breakPower = stats.BreakPower()
+            if WarCrySeconds > 0.0 { breakPower = breakPower * 150 / 100 }
+            HellfeatherWeaponCategory cat = WeaponCategory()
+            vec3 aim = PlayerAimFacing(world)
+            vec3 tangent = HasPrevWeaponPose ? (curTip - PrevWeaponTip) | aim
+            QuaxelBreakRequest bladeReq = HellfeatherBreakTable.MakeWeaponSwing(action, cat, breakPower, curBase, curTip, radius, tangent, aim, 100)
+            ApplyWorldBreak(world, bladeReq)
+            if HasPrevWeaponPose && (curTip - PrevWeaponTip).Length() > 0.05 {
+                QuaxelBreakRequest sweepReq = HellfeatherBreakTable.MakeWeaponSwing(action, cat, breakPower, PrevWeaponTip, curTip, radius, tangent, aim, 100)
+                ApplyWorldBreak(world, sweepReq)
             }
-            QuaxelVolumeBounds bounds = world.GetVolumeBounds(Breakables[kind].Pieces[p])
-            // Higher pieces fly farther; each spins its own way.
-            float lift = (float)(p + 1) / (float)Breakables[kind].Pieces.Len
-            int seed = HellfeatherArt.Hash(placement, p, 11)
-            float side = (float)(seed % 200 - 100) * 0.01
-            HellfeatherDebris debris
-            debris.Node = piece
-            debris.Velocity = away * (1.5 + 2.5 * lift) + vec3(-away.Z, 0.0, away.X) * side * 1.5 + vec3(0.0, 2.0 + 3.0 * lift, 0.0)
-            debris.Spin = vec3(away.Z * (3.0 + 4.0 * lift), 0.0, -away.X * (3.0 + 4.0 * lift)) + vec3(side * 2.0, 0.0, side)
-            debris.HalfHeight = (float)bounds.Dims.Y * 0.5 * cell
-            Debris += debris
         }
-        world.StartEffect(QuaxelEffectStyle.Dust(), pose.Position, vec3(0.0, 1.0, 0.0))
-        Sfx.Swing(world, HellfeatherSwing.Hit, HellfeatherWeaponCategory.Blunt)
-        if placement < PropDamage.Len { PropDamage[placement] = 0 }
+        PrevWeaponBase = curBase
+        PrevWeaponTip = curTip
+        HasPrevWeaponPose = true
     }
 
-    // Falls, bounces and tumbles each piece until it lies still, then sinks it
-    // into the ground and lets it go.
-    StepDebris(QuaxelWorld& world, float deltaSeconds)
+    // Shatters a standalone voxel node (e.g. a broken Shield Wall) into physical clumps.
+    ShatterNodeVolume(QuaxelWorld& world, int node, vec3 impactOrigin, float impulseStrength)
     {
-        for i : (int)Debris.Len - 1; i >= 0; i-- {
-            Debris[i].Age += deltaSeconds
-            QuaxelTransform pose = world.GetTransform(Debris[i].Node)
-            float ground = Terrain.GroundY(pose.Position.X, pose.Position.Z)
-            if !Debris[i].Resting {
-                Debris[i].Velocity.Y -= HellfeatherBreakables.Gravity * deltaSeconds
-                pose.Position = pose.Position + Debris[i].Velocity * deltaSeconds
-                Debris[i].Turn = Debris[i].Turn + Debris[i].Spin * deltaSeconds
-                float floor = ground + Debris[i].HalfHeight * 0.5
-                if pose.Position.Y < floor {
-                    pose.Position.Y = floor
-                    // A bounce loses most of the fall and some of the slide.
-                    Debris[i].Velocity = vec3(Debris[i].Velocity.X * 0.55, -Debris[i].Velocity.Y * 0.3, Debris[i].Velocity.Z * 0.55)
-                    Debris[i].Spin = Debris[i].Spin * 0.5
-                    if Math.Abs(Debris[i].Velocity.Y) < 0.6 {
-                        Debris[i].Resting = true
-                        Debris[i].Age = 0.0
-                    }
+        if node <= 0 || !world.Exists(node) || !world.Has(node, QuaxelComponents.Voxels) { return }
+        int vol = world.VolumeOf(node)
+        ivec3 dims = world.VolumeCells(vol)
+        if dims.X <= 0 || dims.Y <= 0 || dims.Z <= 0 { return }
+        QuaxelTransform tr = world.GetTransform(node)
+        float vox = tr.Scale.X
+        vec3 origin = tr.Position - tr.Rotation.Rotate(vec3((float)dims.X * vox * 0.5, (float)dims.Y * vox * 0.5, (float)dims.Z * vox * 0.5))
+        int midX = dims.X / 2
+        int midY = dims.Y / 2
+        QuaxelDestructibleMaterial mat = QuaxelDestructibleMaterial.Stone()
+        mat.Density = 550.0
+        for qx : 0; qx < 2; qx++ {
+            for qy : 0; qy < 2; qy++ {
+                int x0 = qx == 0 ? 0 | midX
+                int x1 = qx == 0 ? midX | dims.X
+                int y0 = qy == 0 ? 0 | midY
+                int y1 = qy == 0 ? midY | dims.Y
+                int cw = Math.Max(1, x1 - x0)
+                int ch = Math.Max(1, y1 - y0)
+                int cVol = Terrain.AcquireDebrisVolume(world, cw, ch, dims.Z)
+                if cVol < 0 { return }
+                int count = 0
+                for z : 0; z < dims.Z; z++ | y : y0; y < y1; y++ | x : x0; x < x1; x++ {
+                    int color = world.GetVoxel(vol, x, y, z)
+                    if color < 0 { continue }
+                    world.SetVoxel(cVol, x - x0, y - y0, z, color)
+                    count++
                 }
-                pose.Rotation = quat.FromEuler(Debris[i].Turn.X, 0.0, Debris[i].Turn.Z)
-            } else if Debris[i].Age > HellfeatherBreakables.RestSeconds {
-                float sink = (Debris[i].Age - HellfeatherBreakables.RestSeconds) / HellfeatherBreakables.SinkSeconds
-                pose.Position.Y -= Debris[i].HalfHeight * 2.0 * deltaSeconds / HellfeatherBreakables.SinkSeconds
-                if sink >= 1.0 {
-                    world.DestroyNode(Debris[i].Node)
-                    Debris -= [i]
+                if count < 4 {
+                    Terrain.ReleaseDebrisVolume(world, cVol)
                     continue
                 }
+                vec3 localC = vec3(((float)x0 + (float)cw * 0.5) * vox, ((float)y0 + (float)ch * 0.5) * vox, (float)dims.Z * vox * 0.5)
+                vec3 worldC = origin + tr.Rotation.Rotate(localC)
+                vec3 away = worldC - impactOrigin
+                vec3 flat = vec3(away.X, 0.0, away.Z)
+                if flat.Length() > 0.02 { flat = Math.Normalize(flat) } else { flat = vec3(1.0, 0.0, 0.0) }
+                vec3 vel = flat * impulseStrength + vec3(0.0, 2.6 + (float)qy * 1.4, 0.0)
+                vec3 spin = vec3((float)(qx == 0 ? -4 | 4), 2.0, (float)(qy == 0 ? 3 | -5))
+                vec3 half = vec3((float)cw * vox * 0.5, (float)ch * vox * 0.5, (float)dims.Z * vox * 0.5)
+                Terrain.SpawnDebrisBody(world, cVol, worldC, tr.Rotation, vox, count, half, mat, vel, spin)
             }
-            world.SetTransform(Debris[i].Node, pose)
         }
     }
 
-    // Takes every piece away, as when she leaves the level.
+    // Convenience strike helper (used by direct strike frames & unit tests).
+    bool StrikeProps(QuaxelWorld& world, vec3 origin, vec3 facing, float reach, int breakPower)
+    {
+        vec3 dir = Math.Normalize(vec3(facing.X, 0.0, facing.Z))
+        if dir.Length() < 0.01 { dir = vec3(0.0, 0.0, 1.0) }
+        vec3 base = origin + vec3(0.0, 0.65, 0.0)
+        vec3 tip = base + dir * reach
+        QuaxelBreakRequest req = HellfeatherBreakTable.MakeWeaponSwing(HellfeatherAction.Attack, WeaponCategory(), Math.Max(breakPower, Stats().BreakPower()), base, tip, 0.32, dir, dir, 100)
+        QuaxelBreakResult res = ApplyWorldBreak(world, req)
+        return res.HitAnything
+    }
+
+    // Steps the 6-iteration rigid-body physics world and chunk sleep registry.
+    StepDebris(QuaxelWorld& world, float deltaSeconds)
+    {
+        if PlayerNode > 0 && world.Exists(PlayerNode) {
+            Terrain.PhysicsFocusPosition = world.GetPosition(PlayerNode)
+        }
+        Terrain.StepPhysics(world, deltaSeconds)
+    }
+
+    // Releases all rigid bodies and Copy-on-Write edited placement volumes on level change.
     ClearDebris(QuaxelWorld& world)
     {
-        for debris : Debris { world.DestroyNode(debris.Node) }
-        Debris.Clear()
-        PropDamage.Clear()
+        HasPrevWeaponPose = false
+        Terrain.ClearPhysicsAndDestruction(world)
     }
 }
 T{
-    APropSplitsIntoAStumpAndPieces()
+    WeaponsCarryDistinctBreakingPowerByCategory()
     {
-        QuaxelWorld world()
-        int volume = world.CreateVolume(16, 40, 8)
-        for y : 0; y < 40; y++ {
-            for x : 4; x < 14; x++ { world.SetVoxel(volume, x, y, 3, 7) }
-        }
-        HellfeatherBreakable made = HellfeatherBreakables.Make(world, volume, 30, 4)
-        T.IsTrue(made.Stump >= 0)
-        T.IsTrue(made.Pieces.Len >= 4)
-        T.AreEqual(made.Pieces.Len, made.Offsets.Len)
-        // The stump keeps the foot at the prop's size, and nothing above it.
-        T.AreEqual(world.GetVoxel(made.Stump, 5, 0, 3), 7)
-        T.AreEqual(world.GetVoxel(made.Stump, 5, 39, 3), -1)
+        HellfeatherStats axeStats
+        HellfeatherStats.AddItem(axeStats, HellfeatherItems.HandAxe)
+        HellfeatherStats maulStats
+        HellfeatherStats.AddItem(maulStats, HellfeatherItems.MillstoneMaul)
+        HellfeatherStats wandStats
+        HellfeatherStats.AddItem(wandStats, HellfeatherItems.EmberWand)
+        T.IsTrue(maulStats.BreakPower() > axeStats.BreakPower())
+        T.IsTrue(axeStats.BreakPower() > wandStats.BreakPower())
     }
 
-    DeadTreesBreakUnderBlowsAndLeaveStumps()
+    VoxelDestructionCarvesDeadTreesSpawnsClumpsAndSleepsInTerrainChunks()
     {
         HellfeatherGame game()
         QuaxelWorld world()
         T.IsTrue(game.Prepare(world))
-        T.IsTrue(game.Breakables.Len > 0)
-        int [] volumes
-        for kind : game.Breakables { volumes += kind.Volume }
-        // Any breakable prop near the start of the level.
+        T.IsTrue(game.BreakableVolumes.Len > 0)
+        T.AreEqual(game.Terrain.PhysicsSolverIterations, 6)
+
+        // Find any dead tree near the start of the level.
+        int [] treeVols
+        for i : 0; i < 3; i++ {
+            if game.Terrain.Valley.Props.Trees[i] >= 0 { treeVols += game.Terrain.Valley.Props.Trees[i] }
+        }
         vec3 player = world.GetPosition(game.PlayerNode)
         int node = 0
-        int placement = game.Terrain.FindPlacement(world, player.X, player.Z, 60.0, volumes, node)
-        T.IsTrue(placement >= 0)
+        int placement = game.Terrain.FindPlacement(world, player.X, player.Z, 60.0, treeVols, node)
+        T.IsTrue(placement >= 0 && node > 0)
         vec3 at = world.GetPosition(node)
-        vec3 origin = vec3(at.X - 1.0, at.Y, at.Z)
+        vec3 origin = vec3(at.X - 0.9, at.Y - 0.3, at.Z)
         vec3 facing = vec3(1.0, 0.0, 0.0)
-        T.IsTrue(game.StrikeProps(world, origin, facing, 2.0, 1))
-        for n : 0; n < 20; n++ { game.StrikeProps(world, origin, facing, 2.0, 40) }
-        QuaxelTerrainPlacement broken = game.Terrain.PlacementAt(placement)
-        T.IsTrue(broken.ShownVolume >= 0)
-        T.IsTrue(game.Debris.Len > 0)
-        // The pieces come to rest and go.
-        for n : 0; n < 600; n++ { game.StepDebris(world, 1.0 / 60.0) }
-        T.AreEqual(game.Debris.Len, (long)0)
+
+        // Slice across the tree trunk: carves voxels via CoW and detaches upper clumps.
+        T.IsTrue(game.StrikeProps(world, origin, facing, 2.0, 28))
+        QuaxelTerrainPlacement carved = game.Terrain.PlacementAt(placement)
+        T.IsTrue(carved.ShownVolume >= 0)
+        T.IsTrue(game.Terrain.ActiveBodyCount() > 0)
+
+        // Simulate 4 seconds: clumps tumble, collide, settle, and sleep in terrain chunks!
+        for n : 0; n < 240; n++ { game.StepDebris(world, 1.0 / 60.0) }
+        T.IsTrue(game.Terrain.SleepingBodyCount() > 0)
+
+        // Fireball blast on nearby open topsoil beside the tree carves 1-voxel topsoil and wakes sleeping clumps!
+        vec3 blastAt = vec3(at.X + 0.75, game.Terrain.TerrainHeightAt(at.X + 0.75, at.Z), at.Z)
+        for d : 1; d <= 8; d++ {
+            float tx = at.X + (float)d * 0.5
+            float tz = at.Z
+            int surf = game.Terrain.SurfaceAt(tx, tz)
+            if !game.Terrain.IsBlocked(tx, tz) && (surf == QuaxelTerrainSurface.Grass || surf == QuaxelTerrainSurface.Yard || surf == QuaxelTerrainSurface.Path || surf == HellfeatherSurface.Earth) {
+                blastAt = vec3(tx, game.Terrain.TerrainHeightAt(tx, tz), tz)
+                break
+            }
+        }
+        float beforeH = game.Terrain.TerrainHeightAt(blastAt.X, blastAt.Z)
+        QuaxelBreakRequest fb = HellfeatherBreakTable.MakeFireballImpact(blastAt, 100, false)
+        QuaxelBreakResult fbRes = game.ApplyWorldBreak(world, fb)
+        T.IsTrue(fbRes.HitAnything)
+        T.IsTrue(fbRes.TerrainColumnsCarved > 0)
+        T.IsTrue(game.Terrain.TerrainHeightAt(blastAt.X, blastAt.Z) < beforeH)
+
+        // Clearing on level travel releases all dynamic bodies cleanly.
+        game.ClearDebris(world)
+        T.AreEqual(game.Terrain.ActiveBodyCount(), 0)
+    }
+
+    SmashingBrazierExtinguishesNeverRelightsAndClearsCollision()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        vec3 player = world.GetPosition(game.PlayerNode)
+        // Light all braziers near town square.
+        game.Fires.Step(world, game.Terrain.Valley.Props.Brazier, game.Terrain.Town.Volumes.Campfire, player, 1.0)
+        int [] brazierVols
+        brazierVols += game.Terrain.Valley.Props.Brazier
+        int bNode = 0
+        int bIdx = game.Terrain.FindPlacement(world, player.X, player.Z, 40.0, brazierVols, bNode)
+        T.IsTrue(bIdx >= 0 && bNode > 0)
+        vec3 bPos = world.GetPosition(bNode)
+        // Ensure this brazier is lit first.
+        game.Fires.Step(world, game.Terrain.Valley.Props.Brazier, game.Terrain.Town.Volumes.Campfire, bPos, 1.0)
+        T.IsTrue(world.Has(bNode, QuaxelComponents.PointLight))
+
+        // Completely smash the brazier with a heavy blast.
+        QuaxelBreakRequest smash
+        smash.Shape = QuaxelBreakShape.Sphere
+        smash.Origin = bPos
+        smash.Radius = 1.8
+        smash.CarveNoise = 0.0
+        smash.BreakPower = 80
+        smash.TargetFlags = QuaxelVoxelMaterial.All
+        smash.CarveToDebris = false
+        QuaxelBreakResult res = game.ApplyWorldBreak(world, smash)
+        T.IsTrue(res.HitAnything)
+
+        // Step Fires and Effects for several seconds: parent brazier must stay dead, unlit, and walkable!
+        for step : 0; step < 240; step++ {
+            game.StepDebris(world, 1.0 / 60.0)
+            world.AdvanceEffects(1.0 / 60.0)
+            game.Fires.Step(world, game.Terrain.Valley.Props.Brazier, game.Terrain.Town.Volumes.Campfire, bPos, 1.0 / 60.0)
+        }
+        T.IsFalse(world.Has(bNode, QuaxelComponents.PointLight))
+        T.IsFalse(world.Has(bNode, QuaxelComponents.AudioSource))
+        T.IsTrue(world.IsHidden(bNode))
+        T.IsFalse(game.Terrain.IsBlocked(bPos.X, bPos.Z))
     }
 }

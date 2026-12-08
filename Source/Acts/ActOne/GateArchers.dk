@@ -12,6 +12,8 @@ HellfeatherGateArcher
     float FacingZ = 1.0
     int Node
     int Visual
+    // Whether the terrain owns Node (HellfeatherGame.StepGroundOwnership).
+    bool Owned
     // Seconds into the shoot clip, or below zero while idle.
     float Clock = -1.0
     bool Loosed
@@ -112,6 +114,21 @@ HellfeatherGame : QuaxelGameInstance
         GateArchers[i].Clock = -1.0
     }
 
+    // The terrain let go of the span under an archer and his node with it;
+    // he is raised again when she comes near. False if no archer had that node.
+    -bool GateArcherUnloaded(int node)
+    {
+        for archer : GateArchers {
+            if node == 0 || archer.Node != node { continue }
+            archer.Node = 0
+            archer.Visual = 0
+            archer.Owned = false
+            archer.Clock = -1.0
+            return true
+        }
+        return false
+    }
+
     -bool RaiseGateArcher(QuaxelWorld& world, int i, vec3 span)
     {
         int animation = People.AnimationFor(world, HellfeatherGateArchers.Model(i))
@@ -132,6 +149,7 @@ HellfeatherGame : QuaxelGameInstance
         world.SkipAnimation(visual, (float)i * 1.7)
         GateArchers[i].Node = node
         GateArchers[i].Visual = visual
+        GateArchers[i].Owned = false
         GateArchers[i].Clock = -1.0
         GateArchers[i].Cooldown = (float)i * 0.7
         return true
@@ -267,6 +285,66 @@ HellfeatherGame : QuaxelGameInstance
     }
 }
 T{
+    // The people, ravens and gate archers near her stand on the terrain's
+    // ground: it owns their nodes, and when it lets that ground go they lose
+    // them, to get new ones as she comes back.
+    WhatStandsInTownBelongsToItsGround()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Simulate(world, input, 30)
+        int spot = -1
+        for i : 0; i < game.People.Spots.Len; i++ {
+            if spot < 0 && game.People.Spots[i].Node != 0 { spot = (int)i }
+        }
+        T.IsTrue(spot >= 0)
+        int person = game.People.Spots[spot].Node
+        T.IsTrue(game.People.Spots[spot].Owned && game.Terrain.Owns(world, person))
+        int bird = -1
+        for i : 0; i < game.Ravens.Birds.Len; i++ {
+            if bird < 0 && game.Ravens.Birds[i].Awake { bird = (int)i }
+        }
+        T.IsTrue(bird >= 0)
+        T.IsTrue(game.Terrain.Owns(world, game.Ravens.Birds[bird].Node))
+        T.IsTrue(game.GateArchers[0].Node != 0)
+        int archer = game.GateArchers[0].Node
+        T.IsTrue(game.Terrain.Owns(world, archer))
+
+        // The town's ground is let go while she stands still.
+        vec3 home = world.GetPosition(game.PlayerNode)
+        vec3 far = home + vec3(400.0, 0.0, 0.0)
+        int calls = 0
+        while !game.Terrain.IsReady(far) && calls < 4000 {
+            T.IsTrue(game.Terrain.Stream(world, far, 100000))
+            calls++
+        }
+        game.StepGroundOwnership(world)
+        T.IsFalse(world.Exists(person))
+        T.AreEqual(game.People.Spots[spot].Node, 0)
+        T.IsFalse(game.People.Spots[spot].Owned)
+        T.IsFalse(game.Ravens.Birds[bird].Awake)
+        T.IsFalse(world.Exists(archer))
+        T.AreEqual(game.GateArchers[0].Node, 0)
+
+        // Back home, each stands again on a new node the terrain owns.
+        calls = 0
+        while !game.Terrain.IsReady(home) && calls < 4000 {
+            T.IsTrue(game.Terrain.Stream(world, home, 100000))
+            calls++
+        }
+        game.Simulate(world, input, 30)
+        T.IsTrue(game.People.Spots[spot].Node != 0 && game.People.Spots[spot].Node != person)
+        T.IsTrue(game.Terrain.Owns(world, game.People.Spots[spot].Node))
+        T.IsTrue(game.GateArchers[0].Node != 0 && game.Terrain.Owns(world, game.GateArchers[0].Node))
+        int awake = 0
+        for b : game.Ravens.Birds {
+            if b.Awake && game.Terrain.Owns(world, b.Node) { awake++ }
+        }
+        T.IsTrue(awake > 0)
+    }
+
     TheGateArchersStandOnTheSpanAndShootWhatComesNear()
     {
         HellfeatherGame game()
