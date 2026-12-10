@@ -7,7 +7,22 @@
 // What has the screen.
 HellfeatherScreen : int
 #@{
-    Playing, MainMenu, Paused
+    Playing, MainMenu, Paused,
+    // Logging in or registering, online, until the server accepts her.
+    Account
+}
+
+// Which screen of the main menu shows over its scene.
+HellfeatherMenuPage : int
+#@{
+    // Online Play or Offline Play.
+    Start,
+    // The characters saved on this PC.
+    Offline,
+    // Logging in or registering online.
+    Account,
+    // Her characters on the server.
+    Online
 }
 
 HellfeatherMenuChoice : int
@@ -767,6 +782,24 @@ HellfeatherGame : QuaxelGameInstance
     HellfeatherMenu Menu
     // The main menu's list of saved characters.
     HellfeatherCharacterMenu Characters
+    HellfeatherAccountScreen Account
+    HellfeatherMenuPage Page = HellfeatherMenuPage.Start
+    HellfeatherStartMenu StartMenu
+    HellfeatherNamePrompt Naming
+    // A request about her online characters, waiting for the connection.
+    uint8 [256] RosterRequest
+    int RosterRequestLength
+    // Her characters as the server lists them, until the list's end arrives.
+    HellfeatherSaveSummary [] RosterIncoming
+    // The nickname she asked the server for, to choose that one once made.
+    string RosterAsked = ""
+    // Set once the server lets her play a character, until her record arrives.
+    bool EnteringOnline
+    // Answers heard about her characters.
+    int RosterAnswers
+    // A register or login message waiting for the connection; wiped once sent.
+    uint8 [256] AccountRequest
+    int AccountRequestLength
     HellfeatherMenuScene MenuScene
     // Set once she is played in this world, so another character needs a fresh one.
     -bool Started
@@ -777,6 +810,14 @@ HellfeatherGame : QuaxelGameInstance
     bool Restart
     int NextSlot
     bool NextIsNew
+    // The next game connects to the server and asks her to log in.
+    bool NextOnline
+    // The next game opens on the main menu's start screen, as after logging out.
+    bool NextToMenu
+    // A new character's nickname, for the next game.
+    string NextNickname = ""
+    // Said on the start screen after the restart, as when the connection was lost.
+    string NextNotice = ""
     // Frames the loading screen has been shown. The run ends after
     // HellfeatherMenu.LoadingFrames, so the click that asked is heard first.
     -int LoadingFrames
@@ -784,6 +825,15 @@ HellfeatherGame : QuaxelGameInstance
     bool WorldPaused() { return Screen == HellfeatherScreen.Paused || CutsceneHoldsWorld() || Console.Open }
 
     bool Restarting() { return Restart && LoadingFrames >= HellfeatherMenu.LoadingFrames }
+
+    // Whether a text field takes typed keys this step: the login form, or
+    // naming a character.
+    bool TextFieldOpen()
+    {
+        if Options.Open { return false }
+        if Screen == HellfeatherScreen.Account { return true }
+        return Screen == HellfeatherScreen.MainMenu && (Naming.Open || Page == HellfeatherMenuPage.Account)
+    }
 
     // True while no character has been played or loaded in this world, so one
     // can start in it as it is.
@@ -794,7 +844,17 @@ HellfeatherGame : QuaxelGameInstance
     bool EnterMainMenu(QuaxelWorld& world)
     {
         if !MenuScene.Built && !MenuScene.Build(world, Terrain.Valley.Props, Terrain.Town.Volumes.Campfire) { return false }
-        Characters.Refresh(ActiveSlot)
+        // Online she logs in, then picks from her characters on the server;
+        // offline she starts on the start screen, or on her saves when she
+        // came back from playing.
+        Naming.Close()
+        if GameNetRole == QuaxelNetRole.Client { Page = Account.LoggedIn ? HellfeatherMenuPage.Online | HellfeatherMenuPage.Account }
+        else if Started { Page = HellfeatherMenuPage.Offline }
+        else {
+            Page = HellfeatherMenuPage.Start
+            StartMenu.Show()
+        }
+        if Page != HellfeatherMenuPage.Online { Characters.Refresh(ActiveSlot) }
         if !DressPreview(world) || !MenuScene.Enter(world) { return false }
         Screen = HellfeatherScreen.MainMenu
         return true
@@ -872,7 +932,9 @@ HellfeatherGame : QuaxelGameInstance
         else if choice == HellfeatherMenuChoice.Options { OpenOptions() }
         else if choice == HellfeatherMenuChoice.MainMenu {
             SaveCharacter()
-            if !EnterMainMenu(world) { Print("The main menu failed to build") }
+            // Online, the main menu is offline: she logs out and the world is rebuilt.
+            if GameNetRole == QuaxelNetRole.Client { RestartToMenu() }
+            else if !EnterMainMenu(world) { Print("The main menu failed to build") }
         }
         else if choice == HellfeatherMenuChoice.ExitGame {
             SaveCharacter()
@@ -884,9 +946,20 @@ HellfeatherGame : QuaxelGameInstance
     ChooseCharacter(QuaxelWorld& world, HellfeatherCharacterAction action)
     {
         if action == HellfeatherCharacterAction.None || Restart { return }
+        if Characters.Online {
+            ChooseOnlineCharacter(world, action)
+            return
+        }
         if action == HellfeatherCharacterAction.Select { DressPreview(world) }
         else if action == HellfeatherCharacterAction.Continue { ContinueCharacter(world, Characters.SelectedSlot()) }
-        else if action == HellfeatherCharacterAction.NewCharacter { NewCharacter(world) }
+        else if action == HellfeatherCharacterAction.NewCharacter {
+            if Characters.Full() { Characters.Notice = "Every slot is taken: delete a character first" }
+            else { Naming.Show() }
+        }
+        else if action == HellfeatherCharacterAction.Back {
+            Page = HellfeatherMenuPage.Start
+            StartMenu.Show()
+        }
         else if action == HellfeatherCharacterAction.ConfirmDelete {
             int slot = Characters.SelectedSlot()
             if slot <= 0 { return }
@@ -912,7 +985,7 @@ HellfeatherGame : QuaxelGameInstance
         RestartWith(slot, false)
     }
 
-    -NewCharacter(QuaxelWorld& world)
+    -NewCharacter(QuaxelWorld& world, string nickname)
     {
         int slot = HellfeatherSaves.FreeSlot()
         if slot <= 0 {
@@ -921,6 +994,7 @@ HellfeatherGame : QuaxelGameInstance
         }
         if Pristine() {
             ActiveSlot = slot
+            SetNickname(nickname)
             if !SaveCharacter() {
                 ActiveSlot = 0
                 Characters.Notice = "The save folder cannot be written"
@@ -929,6 +1003,7 @@ HellfeatherGame : QuaxelGameInstance
             Play(world)
             return
         }
+        NextNickname = nickname
         RestartWith(slot, true)
     }
 
@@ -940,6 +1015,145 @@ HellfeatherGame : QuaxelGameInstance
         NextSlot = slot
         NextIsNew = fresh
         LoadingFrames = 0
+    }
+
+    // Rebuilds the game to play online: a fresh world from the server's seed,
+    // connected, asking her to log in.
+    -RestartOnline()
+    {
+        if Started { SaveCharacter() }
+        Restart = true
+        NextOnline = true
+        NextSlot = 0
+        NextIsNew = false
+        LoadingFrames = 0
+    }
+
+    // Rebuilds the game offline, on the start screen: logging out.
+    RestartToMenu()
+    {
+        if Started { SaveCharacter() }
+        Restart = true
+        NextToMenu = true
+        NextOnline = false
+        NextSlot = 0
+        NextIsNew = false
+        LoadingFrames = 0
+    }
+
+    // -- The start screen and online characters -------------------------------
+
+    -ChooseStart(QuaxelWorld& world, HellfeatherStartAction action)
+    {
+        if action == HellfeatherStartAction.None || Restart { return }
+        if action == HellfeatherStartAction.Online {
+            if !HasOnlineClientSupport() {
+                StartMenu.Notice = "This build plays offline only"
+                return
+            }
+            if !OnlineServerSet() {
+                StartMenu.Notice = "No online server is set in this build"
+                return
+            }
+            RestartOnline()
+        }
+        else if action == HellfeatherStartAction.Offline {
+            Page = HellfeatherMenuPage.Offline
+            Characters.Refresh(ActiveSlot)
+            DressPreview(world)
+        }
+        else if action == HellfeatherStartAction.Options { OpenOptions() }
+        else if action == HellfeatherStartAction.ExitGame { QuaxelPlatform.RequestWindowClose() }
+    }
+
+    -ChooseOnlineCharacter(QuaxelWorld& world, HellfeatherCharacterAction action)
+    {
+        if action == HellfeatherCharacterAction.Select { DressPreview(world) }
+        else if action == HellfeatherCharacterAction.Continue {
+            uint64 id = Characters.SelectedCharacterId()
+            if id == (uint64)0 || EnteringOnline { return }
+            uint8 [256] buf
+            AskRoster(buf, HellfeatherRosterCodec.EncodePlay(id, buf))
+            Characters.Notice = "Entering the world..."
+        }
+        else if action == HellfeatherCharacterAction.NewCharacter {
+            if Characters.Full() { Characters.Notice = HellfeatherRosterCodec.Message(HellfeatherRosterCode.Full) }
+            else { Naming.Show() }
+        }
+        else if action == HellfeatherCharacterAction.ConfirmDelete {
+            uint64 id = Characters.SelectedCharacterId()
+            if id == (uint64)0 { return }
+            uint8 [256] buf
+            AskRoster(buf, HellfeatherRosterCodec.EncodeDelete(id, buf))
+        }
+        else if action == HellfeatherCharacterAction.Back { RestartToMenu() }
+        else if action == HellfeatherCharacterAction.Options { OpenOptions() }
+        else if action == HellfeatherCharacterAction.ExitGame { QuaxelPlatform.RequestWindowClose() }
+    }
+
+    // The name prompt's Create or Cancel.
+    -ChooseName(QuaxelWorld& world, HellfeatherNameAction action)
+    {
+        if action == HellfeatherNameAction.Cancel {
+            Naming.Close()
+            return
+        }
+        if action != HellfeatherNameAction.Create { return }
+        if Characters.Online {
+            uint8 [256] buf
+            RosterAsked = Naming.Text
+            AskRoster(buf, HellfeatherRosterCodec.EncodeCreate(Naming.Text, buf))
+            Naming.Waiting = true
+            return
+        }
+        string nick = Naming.Text
+        Naming.Close()
+        NewCharacter(world, nick)
+    }
+
+    // Queues a request about her characters for the connection to send.
+    -AskRoster(uint8 [256]& buf, int length)
+    {
+        if length <= 0 { return }
+        RosterRequest = buf
+        RosterRequestLength = length
+    }
+
+    // One character of the list the server is sending.
+    HearRosterEntry(HellfeatherSaveSummary row)
+    {
+        if RosterIncoming.Len < 64 { RosterIncoming += row }
+    }
+
+    // The end of a list, or the answer to Play.
+    HearRosterDone(QuaxelWorld& world, HellfeatherRosterOp answering, HellfeatherRosterCode code)
+    {
+        string said = HellfeatherRosterCodec.Message(code)
+        RosterAnswers++
+        if answering == HellfeatherRosterOp.Play {
+            if code == HellfeatherRosterCode.Ok { EnteringOnline = true }
+            else { Characters.Notice = said }
+            return
+        }
+        uint64 prefer = (uint64)0
+        if answering == HellfeatherRosterOp.Create && code == HellfeatherRosterCode.Ok {
+            for row : RosterIncoming {
+                if HellfeatherNames.SameNickname(row.Nickname, RosterAsked) { prefer = row.CharacterId }
+            }
+        }
+        HellfeatherSaveSummary [] rows
+        for row : RosterIncoming { rows += row }
+        RosterIncoming.Clear()
+        Characters.ShowOnline(rows, prefer)
+        if answering == HellfeatherRosterOp.Create {
+            if code == HellfeatherRosterCode.Ok { Naming.Close() }
+            else {
+                Naming.Waiting = false
+                Naming.Notice = said
+            }
+        }
+        Characters.Notice = answering == HellfeatherRosterOp.Create ? "" | said
+        if Screen == HellfeatherScreen.MainMenu { DressPreview(world) }
     }
 
     // Runs the menus' part of a step. Returns true while a menu holds the game still.
@@ -958,11 +1172,33 @@ HellfeatherGame : QuaxelGameInstance
             PlayMenuSounds(world)
             return true
         }
+        // Online, nothing plays until the server has let her in.
+        if GameNetRole == QuaxelNetRole.Client && !Account.LoggedIn && Screen == HellfeatherScreen.Playing { Screen = HellfeatherScreen.Account }
+        if Screen == HellfeatherScreen.Account {
+            HandleAccount(Account.StepKeys(input))
+            // The connection keeps its packets going, which carry her login.
+            if GameNetRole == QuaxelNetRole.Client { OnlineClientAfterTick(world, deltaSeconds) }
+            PlayMenuSounds(world)
+            return true
+        }
         if Screen == HellfeatherScreen.MainMenu {
             MenuScene.Step(world, deltaSeconds)
             // The land around her keeps streaming in behind the menu.
             if !Terrain.Stream(world, world.GetPosition(PlayerNode), TerrainColumnsPerStep()) { Print("Terrain streaming failed") }
-            ChooseCharacter(world, Characters.StepKeys(input))
+            if Naming.Open { ChooseName(world, Naming.StepKeys(input)) }
+            else if Page == HellfeatherMenuPage.Start { ChooseStart(world, StartMenu.StepKeys(input)) }
+            else if Page == HellfeatherMenuPage.Account { HandleAccount(Account.StepKeys(input)) }
+            else { ChooseCharacter(world, Characters.StepKeys(input)) }
+            // Online, the connection keeps its packets going, which carry her
+            // login and her requests; once she may play and her record is in,
+            // she goes in.
+            if GameNetRole == QuaxelNetRole.Client {
+                OnlineClientAfterTick(world, deltaSeconds)
+                if EnteringOnline && HasRecord {
+                    EnteringOnline = false
+                    Play(world)
+                }
+            }
             PlayMenuSounds(world)
             return true
         }
@@ -1002,8 +1238,13 @@ HellfeatherGame : QuaxelGameInstance
         if Restart {
             // Saying so before the world is rebuilt. The window keeps showing
             // it while the next run builds the world.
-            HellfeatherLoadingScreen.Draw(ui, width, height, NextIsNew ? "Creating world..." | "Loading character...", NextSlot)
+            string loading = NextOnline ? "Connecting..." | (NextToMenu ? "Logging out..." | (NextIsNew ? "Creating world..." | "Loading character..."))
+            HellfeatherLoadingScreen.Draw(ui, width, height, loading, NextSlot)
             LoadingFrames++
+            return
+        }
+        if Building {
+            UpdateBuildingUi(ui, world, width, height, mouseX, mouseY, mouseDown)
             return
         }
         if Options.Open {
@@ -1011,19 +1252,74 @@ HellfeatherGame : QuaxelGameInstance
             ApplyOptions(world)
         }
         else if Screen == HellfeatherScreen.MainMenu {
-            ChooseCharacter(world, Characters.Draw(ui, width, height, mouseX, mouseY, mouseDown))
+            if Page == HellfeatherMenuPage.Start { ChooseStart(world, StartMenu.Draw(ui, width, height, mouseX, mouseY, mouseDown)) }
+            else if Page == HellfeatherMenuPage.Account { HandleAccount(Account.Draw(ui, width, height, mouseX, mouseY, mouseDown)) }
+            else {
+                // The list stays drawn under the name prompt but takes no clicks.
+                HellfeatherCharacterAction listed = Characters.Draw(ui, width, height, Naming.Open ? -1000 | mouseX, Naming.Open ? -1000 | mouseY, mouseDown)
+                if !Naming.Open { ChooseCharacter(world, listed) }
+                else { ChooseName(world, Naming.Draw(ui, width, height, mouseX, mouseY, mouseDown)) }
+            }
         }
+        else if Screen == HellfeatherScreen.Account { HandleAccount(Account.Draw(ui, width, height, mouseX, mouseY, mouseDown)) }
         else { Choose(world, Menu.Draw(ui, width, height, mouseX, mouseY, mouseDown, gridHeight / 2 + 8, true)) }
         PlayMenuSounds(world)
+    }
+
+    // What she did on the account screen: a form to send, or the terms to read.
+    HandleAccount(HellfeatherAccountAction action)
+    {
+        if action == HellfeatherAccountAction.Back {
+            Account.WipePasswords()
+            RestartToMenu()
+            return
+        }
+        if action == HellfeatherAccountAction.OpenTerms {
+            if !HellfeatherAccountKeys.OpenTerms() { Print("The Terms of Service could not be opened: " + HellfeatherAccountKeys.TermsUrl) }
+            return
+        }
+        if action != HellfeatherAccountAction.Login && action != HellfeatherAccountAction.Register { return }
+        uint8 [256] request
+        AccountRequestLength = Account.Encode(request)
+        AccountRequest = request
+        for i : 0; i < 256; i++ { request[i] = (uint8)0 }
+        Account.WipePasswords()
+        if AccountRequestLength <= 0 { return }
+        Account.Waiting = true
+        Account.Status = ""
+    }
+
+    // The server's answer to her login or registration.
+    HearAccount(QuaxelAccountResultCode code, string userName)
+    {
+        Account.Hear(code, userName)
+        if !Account.LoggedIn { return }
+        // In: her characters on the server, from the list it sends.
+        if Screen == HellfeatherScreen.MainMenu && Page == HellfeatherMenuPage.Account {
+            Page = HellfeatherMenuPage.Online
+            RosterIncoming.Clear()
+            HellfeatherSaveSummary [] none
+            Characters.ShowOnline(none, (uint64)0)
+            Characters.Notice = "Loading characters..."
+            uint8 [256] buf
+            AskRoster(buf, HellfeatherRosterCodec.EncodeList(buf))
+        }
+        if Screen == HellfeatherScreen.Account { Screen = HellfeatherScreen.Playing }
     }
 
     // The menus' clicks and hovers, from the mouse or the keys.
     -PlayMenuSounds(QuaxelWorld& world)
     {
-        bool click = Characters.TakeClick()
+        bool click = Account.TakeClick()
+        click = StartMenu.TakeClick() || click
+        click = Naming.TakeClick() || click
+        click = Characters.TakeClick() || click
         click = Menu.TakeClick() || click
         click = Options.TakeClick() || click
-        bool hover = Characters.TakeHover()
+        bool hover = Account.TakeHover()
+        hover = StartMenu.TakeHover() || hover
+        hover = Naming.TakeHover() || hover
+        hover = Characters.TakeHover() || hover
         hover = Menu.TakeHover() || hover
         hover = Options.TakeHover() || hover
         if click { Sfx.Play(world, HellfeatherSound.UiClick) }
@@ -1191,9 +1487,20 @@ T{
         T.AreEqual(after.X, before.X)
         T.IsTrue(game.MenuScene.Fires.Burning() > 0)
         T.IsTrue(game.MenuScene.Feathers.Live() > 0)
-        // Nothing has been played here, so a new character starts in this world.
+        // The menu opens on the start screen; Offline Play lists the saves.
+        T.IsTrue(game.Page == HellfeatherMenuPage.Start)
+        game.ChooseStart(world, HellfeatherStartAction.Offline)
+        T.IsTrue(game.Page == HellfeatherMenuPage.Offline)
+        // New Character asks for her nickname first.
         game.ChooseCharacter(world, HellfeatherCharacterAction.NewCharacter)
+        T.IsTrue(game.Naming.Open)
+        T.AreEqual(game.Screen, HellfeatherScreen.MainMenu)
+        game.Naming.Text = "Ashwing"
+        // Nothing has been played here, so the new character starts in this world.
+        game.ChooseName(world, HellfeatherNameAction.Create)
+        T.IsFalse(game.Naming.Open)
         T.AreEqual(game.Screen, HellfeatherScreen.Playing)
+        T.AreEqual(game.HeroName(), "Wren \"Ashwing\"")
         T.AreEqual(world.ActiveCamera, game.CameraNode)
         T.AreEqual(game.MenuScene.Fires.Burning(), 0)
         T.AreEqual(game.ActiveSlot, 1)
@@ -1210,8 +1517,12 @@ T{
         // Another new character needs the world rebuilt.
         game.Pause()
         game.Choose(world, HellfeatherMenuChoice.MainMenu)
+        T.IsTrue(game.Page == HellfeatherMenuPage.Offline)
         game.ChooseCharacter(world, HellfeatherCharacterAction.NewCharacter)
+        game.Naming.Text = "Emberly"
+        game.ChooseName(world, HellfeatherNameAction.Create)
         T.IsTrue(game.Restart)
+        T.AreEqual(game.NextNickname, "Emberly")
         T.AreEqual(game.NextSlot, 2)
         T.IsTrue(game.NextIsNew)
         // The run ends only after the loading frame.

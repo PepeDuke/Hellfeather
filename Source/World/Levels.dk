@@ -97,36 +97,90 @@ HellfeatherGame : QuaxelGameInstance
         KeepLevel(Terrain.Realm)
         ClearShots(world)
         Ravens.Clear(world)
+        ResetChalkYard(world)
+        ResetQuayLights(world)
         Featherfall.Stop(world)
         ClearDebris(world)
         Terrain.Realm = realm
         bool inside = HellfeatherRealm.IsInterior(realm)
+        bool crossing = realm == HellfeatherRealm.OrrasCrossing
         QuaxelTerrainConfig config = realm == HellfeatherRealm.Fenmarch ? FenmarchConfig() | (inside ? HellfeatherRealm.Interior(realm) | HellfeatherRealm.Undercroft(realm))
-        if realm == HellfeatherRealm.Thornmere { config = HellfeatherRealm.ThornmereConfig(TerrainSeed()) }
+        if crossing { config = HellfeatherRealm.OrrasCrossingConfig(TerrainSeed()) }
+        else if realm == HellfeatherRealm.Thornmere { config = HellfeatherRealm.ThornmereConfig(TerrainSeed()) }
         else if HellfeatherRealm.IsActTwo(realm) && !inside { config = HellfeatherRealm.Below(realm) }
         // The levels below change with the world too; rooms indoors do not.
-        if !inside && realm != HellfeatherRealm.Fenmarch && realm != HellfeatherRealm.Thornmere { config.Seed = Reseed(config.Seed) }
+        if !inside && !crossing && realm != HellfeatherRealm.Fenmarch && realm != HellfeatherRealm.Thornmere { config.Seed = Reseed(config.Seed) }
         ReadyActTwoTerrain()
         Hindrance.Clear()
+        // The server's copy of her game builds the new level's ground over
+        // its next steps (StepTrip), so no one else's game waits on it.
+        if DeferTripGround {
+            if !Terrain.BeginReconfigure(world, config) { return false }
+            TripPending = true
+            TripRealm = realm
+            TripArrival = arrival
+            TripDown = down
+            return true
+        }
         if !Terrain.Reconfigure(world, config, arrival) { return false }
+        return FinishTravel(world, realm, arrival, down)
+    }
+
+    // The rest of a trip, once the ground she arrives on is built.
+    -bool FinishTravel(QuaxelWorld& world, HellfeatherRealm realm, vec3 arrival, bool down)
+    {
+        bool inside = HellfeatherRealm.IsInterior(realm)
+        bool crossing = realm == HellfeatherRealm.OrrasCrossing
         arrival = OpenNear(arrival)
         QuaxelTransform transform = world.GetTransform(PlayerNode)
         transform.Position = StandingAt(arrival.X, arrival.Z, PlayerRadius())
         world.SetTransform(PlayerNode, transform)
         if realm == HellfeatherRealm.Fenmarch { SetUpFenmarchRavens(world) }
+        else if crossing { SetUpCrossingRavens(world) }
         else if realm == HellfeatherRealm.Thornmere { SetUpThornmere(world) }
         else if HellfeatherRealm.IsActTwo(realm) && !inside { SetUpBelowActTwo(world, realm) }
         else if !inside { SetUpUndercroft(world, realm) }
         bool fresh = !ReturnToLevel(realm)
-        // Nothing hostile comes indoors.
-        if fresh && !inside {
+        // Nothing hostile comes indoors or into the sanctuary city of Orra's Crossing.
+        if fresh && !inside && !crossing {
             PopulateEnemies()
             AddUniques()
         }
+        SignalEnter(realm)
         ArriveActOne(world, realm, fresh, arrival)
         if HellfeatherRealm.IsActTwo(realm) { ArriveActTwo(world, realm, fresh && !inside, arrival) }
-        if !HellfeatherRealm.IsOverland(realm) { Banner.Show(HellfeatherZoneNames.RealmName(realm), 2.5) }
+        if !HellfeatherRealm.IsOverland(realm) || crossing { Banner.Show(HellfeatherZoneNames.RealmName(realm), 2.5) }
         return UpdateSpawns(world, world.GetPosition(PlayerNode))
+    }
+
+    // Set on the server's copy of a player's game: a trip leaves its ground
+    // to StepTrip instead of building it all at once.
+    bool DeferTripGround
+    // A trip whose ground is still being built, and where it goes.
+    bool TripPending
+    -HellfeatherRealm TripRealm
+    -vec3 TripArrival
+    -bool TripDown
+
+    // One step of a deferred trip: as much of the new ground as budget
+    // allows, then the rest of the trip once she has ground to stand on.
+    // False if it failed, and she is nowhere; true while building or done.
+    bool StepTrip(QuaxelWorld& world, int budget)
+    {
+        if !TripPending { return true }
+        // Nothing is built all at once, not even the chunk she lands on: it
+        // all goes by the budget.
+        int force = Terrain.ForceRadius
+        Terrain.ForceRadius = -1
+        bool streamed = Terrain.Stream(world, TripArrival, budget)
+        Terrain.ForceRadius = force
+        if !streamed {
+            TripPending = false
+            return false
+        }
+        if !Terrain.IsReady(TripArrival) { return true }
+        TripPending = false
+        return FinishTravel(world, TripRealm, TripArrival, TripDown)
     }
 
     // Moves the level's enemies and their encounters into its keeping.

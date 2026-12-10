@@ -1,0 +1,280 @@
+// Item moves online (Multiplayer.md section 13). Everything she does to her
+// own items is one of these actions: lifting and dropping in the bag,
+// wearing, the belt and quiver, her chest, the rune board, and what an action
+// uses up (a potion, a feather skill's feathers, an arrow, a portal).
+//
+// Offline nothing changes: the panels and the game do what they always did.
+// Online her client does the same at once, so she sees it straight away, and
+// also logs it (LogItemAction). The client sends the log to the server,
+// whose copy of her does each action again through the same code
+// (DoItemAction) and so decides what really happened. The server then sends
+// her items as it has them (her record), with the number of the last action
+// it did; her client takes them only when no action of hers is still on its
+// way, so a refused move snaps back and nothing flickers.
+
+HellfeatherItemActionKind : int
+#@{
+    None,
+    // In the bag: lift from a cell, drop the held item at a cell.
+    PickUp,
+    Drop,
+    // Click a worn slot, a belt pocket, a quiver pocket with whatever is held.
+    ClickSlot,
+    ClickPocket,
+    ClickQuiver,
+    // Put the held item back in the bag (closing it).
+    Stow,
+    // Her chest: lift from it, place the held item in it, store the held
+    // item anywhere in it, move an item to the bag, store a Shift-lifted item.
+    ChestLift,
+    ChestPlace,
+    ChestStore,
+    ChestToBag,
+    QuickStore,
+    // The rune board: place the held rune, lift a rune, open a socket.
+    RunePlace,
+    RuneLift,
+    RuneExpand,
+    // What an action uses up: A is the action.
+    UseAction,
+    Shoot,
+    UsePortal
+}
+
+HellfeatherItemAction
+{
+    uint16 Seq
+    HellfeatherItemActionKind Kind = HellfeatherItemActionKind.None
+    int A
+    int B
+}
+
+HellfeatherItemActionCodec
+#{
+    #int Length = 11
+
+    int Encode(HellfeatherItemAction action, uint8 [256]& outBuf)
+    {
+        outBuf[0] = (uint8)((uint)action.Seq & (uint)255)
+        outBuf[1] = (uint8)(((uint)action.Seq >> (uint)8) & (uint)255)
+        outBuf[2] = (uint8)(int)action.Kind
+        WriteI32(outBuf, 3, action.A)
+        WriteI32(outBuf, 7, action.B)
+        return HellfeatherItemActionCodec.Length
+    }
+
+    bool Decode(uint8 [256]& buf, int length, HellfeatherItemAction& outAction)
+    {
+        if length != HellfeatherItemActionCodec.Length { return false }
+        outAction.Seq = (uint16)((uint)buf[0] | ((uint)buf[1] << (uint)8))
+        int kind = (int)buf[2]
+        if !IsValid((HellfeatherItemActionKind)kind) || kind == 0 { return false }
+        outAction.Kind = (HellfeatherItemActionKind)kind
+        outAction.A = ReadI32(buf, 3)
+        outAction.B = ReadI32(buf, 7)
+        return true
+    }
+
+    -WriteI32(uint8 [256]& buf, int at, int value)
+    {
+        uint v = (uint)value
+        buf[at] = (uint8)(v & (uint)255)
+        buf[at + 1] = (uint8)((v >> (uint)8) & (uint)255)
+        buf[at + 2] = (uint8)((v >> (uint)16) & (uint)255)
+        buf[at + 3] = (uint8)((v >> (uint)24) & (uint)255)
+    }
+
+    -int ReadI32(uint8 [256]& buf, int at)
+    {
+        uint v = (uint)buf[at] | ((uint)buf[at + 1] << (uint)8) | ((uint)buf[at + 2] << (uint)16) | ((uint)buf[at + 3] << (uint)24)
+        return (int)v
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    // Online: her item actions not yet sent, and the number of the last one.
+    HellfeatherItemAction [] ItemActionsToSend
+    uint16 ItemSeq
+    // Online: whether her record has arrived since she joined.
+    bool HasRecord
+
+    // Logs an item action she just did, for the server. Only an online client
+    // logs: offline and on the server nothing needs to know.
+    LogItemAction(HellfeatherItemActionKind kind, int a, int b)
+    {
+        if GameNetRole != QuaxelNetRole.Client { return }
+        ItemSeq = (uint16)(((uint)ItemSeq + (uint)1) & (uint)65535)
+        HellfeatherItemAction action
+        action.Seq = ItemSeq
+        action.Kind = kind
+        action.A = a
+        action.B = b
+        ItemActionsToSend += action
+    }
+
+    // The panels' own logs, after they update.
+    -TakePanelItemLogs()
+    {
+        for i : 0; i < Inventory.ItemLog.Len; i++ { LogItemAction(Inventory.ItemLog[i].Kind, Inventory.ItemLog[i].A, Inventory.ItemLog[i].B) }
+        Inventory.ItemLog.Clear()
+        for i : 0; i < Runes.ItemLog.Len; i++ { LogItemAction(Runes.ItemLog[i].Kind, Runes.ItemLog[i].A, Runes.ItemLog[i].B) }
+        Runes.ItemLog.Clear()
+    }
+
+    // On the server: does an action her client sent, through the same code
+    // her panels use. Anything out of range does nothing; her chest works
+    // only where she stands at it. True when it was done.
+    bool DoItemAction(QuaxelWorld& world, HellfeatherItemAction action)
+    {
+        HellfeatherItemActionKind kind = action.Kind
+        int a = action.A
+        int b = action.B
+        if kind == HellfeatherItemActionKind.PickUp { return Inventory.Items.Held == HellfeatherItems.None && Inventory.Items.PickUp(a, b) }
+        if kind == HellfeatherItemActionKind.Drop { return Inventory.Items.Held != HellfeatherItems.None && Inventory.Items.Drop(a, b) }
+        if kind == HellfeatherItemActionKind.ClickSlot {
+            if a < 0 || !IsValid((HellfeatherSlot)a) { return false }
+            return Inventory.Items.ClickSlot((HellfeatherSlot)a)
+        }
+        if kind == HellfeatherItemActionKind.ClickPocket {
+            if a < 0 || a >= Inventory.Items.BeltSlots() { return false }
+            return Inventory.Items.ClickPocket(a)
+        }
+        if kind == HellfeatherItemActionKind.ClickQuiver {
+            if a < 0 || a >= Inventory.Items.QuiverSlots() { return false }
+            Inventory.Items.ClickQuiverPocket(a)
+            return true
+        }
+        if kind == HellfeatherItemActionKind.Stow {
+            Inventory.Items.StowHeld()
+            return true
+        }
+        bool chest = kind == HellfeatherItemActionKind.ChestLift || kind == HellfeatherItemActionKind.ChestPlace || kind == HellfeatherItemActionKind.ChestStore || kind == HellfeatherItemActionKind.ChestToBag || kind == HellfeatherItemActionKind.QuickStore
+        if chest {
+            if FarFromChest(world) { return false }
+            if kind == HellfeatherItemActionKind.QuickStore {
+                Inventory.QuickStoreRequest = true
+                ApplyQuickStore()
+                return true
+            }
+            if kind == HellfeatherItemActionKind.ChestLift { Stash.Request = HellfeatherChestRequest.Lift }
+            if kind == HellfeatherItemActionKind.ChestPlace { Stash.Request = HellfeatherChestRequest.Place }
+            if kind == HellfeatherItemActionKind.ChestStore { Stash.Request = HellfeatherChestRequest.Store }
+            if kind == HellfeatherItemActionKind.ChestToBag { Stash.Request = HellfeatherChestRequest.ToBag }
+            Stash.RequestX = a
+            Stash.RequestY = b
+            ApplyChestRequest()
+            return true
+        }
+        if kind == HellfeatherItemActionKind.RunePlace || kind == HellfeatherItemActionKind.RuneLift || kind == HellfeatherItemActionKind.RuneExpand {
+            Runes.Level = Passives.Level.Level
+            Runes.Held = Inventory.Items.Held
+            bool done = Runes.DoAt(kind, a, b)
+            Inventory.Items.ReplaceHeld(Runes.Held)
+            return done
+        }
+        if kind == HellfeatherItemActionKind.UseAction {
+            if a < 0 || !IsValid((HellfeatherAction)a) { return false }
+            SettleAction((HellfeatherAction)a)
+            return true
+        }
+        if kind == HellfeatherItemActionKind.Shoot {
+            SettleArrow()
+            return true
+        }
+        if kind == HellfeatherItemActionKind.UsePortal {
+            // The server's copy opens the pair itself, so she can be let
+            // through it; OpenPortal pays for it the same way.
+            if NetPuppet { return OpenPortal(world) }
+            SettlePortal()
+            return true
+        }
+        return false
+    }
+
+    // Online: her record from the server. The first, as she joins, is all of
+    // her; after that only her items are taken from it, and only when no
+    // action of hers is still on its way (Seq is the last one the server did).
+    bool HearRecord(uint8 []& record, uint16 seq)
+    {
+        if !HasRecord {
+            if !LoadRecord(record) { return false }
+            HasRecord = true
+            return true
+        }
+        if seq != ItemSeq || ItemActionsToSend.Len > 0 { return false }
+        return LoadItems(record)
+    }
+}
+T{
+    // A bag move done on her client and again on the server comes out the
+    // same; one the server can't do (her chest from afar) leaves her items as
+    // the server has them.
+    TheServerDoesHerItemActionsAgain()
+    {
+        HellfeatherGame client()
+        QuaxelWorld clientWorld()
+        T.IsTrue(client.Prepare(clientWorld))
+        client.GameNetRole = QuaxelNetRole.Client
+        HellfeatherGame server()
+        QuaxelWorld serverWorld()
+        server.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(server.Prepare(serverWorld))
+        uint8 [] start
+        T.IsTrue(client.WriteRecord(start))
+        T.IsTrue(server.LoadRecord(start))
+        T.IsTrue(client.HearRecord(start, (uint16)0))
+
+        // Lift the first bag item and drop it somewhere free.
+        T.IsTrue(client.Inventory.Items.Bag.Len > 0)
+        int x = client.Inventory.Items.Bag[0].X
+        int y = client.Inventory.Items.Bag[0].Y
+        HellfeatherItems item = client.Inventory.Items.Bag[0].Item
+        T.IsTrue(client.Inventory.Items.PickUp(x, y))
+        client.LogItemAction(HellfeatherItemActionKind.PickUp, x, y)
+        int toX = -1
+        int toY = -1
+        for cy : 0; cy < 8 && toX < 0; cy++ {
+            for cx : 0; cx < 12 && toX < 0; cx++ {
+                if (cx != x || cy != y) && client.Inventory.Items.IsFree(item, cx, cy) {
+                    toX = cx
+                    toY = cy
+                }
+            }
+        }
+        T.IsTrue(toX >= 0)
+        T.IsTrue(client.Inventory.Items.Drop(toX, toY))
+        client.LogItemAction(HellfeatherItemActionKind.Drop, toX, toY)
+        T.AreEqual(client.ItemActionsToSend.Len, (long)2)
+
+        // Over the wire and done again on the server.
+        uint8 [256] buf
+        for i : 0; i < client.ItemActionsToSend.Len; i++ {
+            int n = HellfeatherItemActionCodec.Encode(client.ItemActionsToSend[i], buf)
+            HellfeatherItemAction heard
+            T.IsTrue(HellfeatherItemActionCodec.Decode(buf, n, heard))
+            T.IsTrue(server.DoItemAction(serverWorld, heard))
+        }
+        int moved = server.Inventory.Items.EntryAt(toX, toY)
+        T.IsTrue(moved >= 0)
+        T.AreEqual(server.Inventory.Items.Bag[moved].Item, item)
+
+        // Her chest is far away: the server refuses, and nothing changes.
+        HellfeatherItemAction store
+        store.Kind = HellfeatherItemActionKind.ChestToBag
+        T.IsFalse(server.DoItemAction(serverWorld, store))
+        HellfeatherItemAction nonsense
+        nonsense.Kind = HellfeatherItemActionKind.ClickSlot
+        nonsense.A = 999
+        T.IsFalse(server.DoItemAction(serverWorld, nonsense))
+
+        // The server's items come back: taken only once nothing is in flight.
+        uint8 [] after
+        T.IsTrue(server.WriteRecord(after))
+        T.IsFalse(client.HearRecord(after, client.ItemSeq))
+        client.ItemActionsToSend.Clear()
+        T.IsFalse(client.HearRecord(after, (uint16)1))
+        T.IsTrue(client.HearRecord(after, client.ItemSeq))
+        T.AreEqual(client.Inventory.Items.EntryAt(toX, toY), moved)
+    }
+}

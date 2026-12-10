@@ -1,0 +1,327 @@
+// Which online characters belong to which account, and their nicknames
+// (Multiplayer.md section 24). Only server code changes it, and only after
+// checking: a valid nickname no other living character has (ignoring case),
+// at most HellfeatherRosterCodec.MaxCharacters each, and only the owner can
+// play or delete one. A deleted character leaves the list and frees its
+// nickname; its record stays in the ledger's folder.
+//
+// Characters made before rosters existed have the account's own id; Adopt
+// lists such a record under its account the first time she logs in.
+//
+// With Folder set it is kept on disk as two copies, roster.a.bin and
+// roster.b.bin, written in turn, so a crash mid-write leaves the last good one.
+
+HellfeatherRosterCharacter
+{
+    uint64 CharacterId
+    uint64 AccountId
+    string Nickname = ""
+    long CreatedSeconds
+    bool Deleted
+}
+
+HellfeatherRoster
+{
+    HellfeatherRosterCharacter [] Characters
+    // Ids for new characters start above every account id, so they can't
+    // meet a character that has her account's id.
+    uint64 NextId = (uint64)4294967296
+    uint64 Generation
+    string Folder = ""
+    int Created
+    int DeletedCount
+
+    int CountFor(uint64 accountId)
+    {
+        int n = 0
+        for c : Characters {
+            if c.AccountId == accountId && !c.Deleted { n++ }
+        }
+        return n
+    }
+
+    int Find(uint64 characterId)
+    {
+        for i : 0; i < Characters.Len; i++ {
+            if Characters[i].CharacterId == characterId && !Characters[i].Deleted { return (int)i }
+        }
+        return -1
+    }
+
+    bool Owns(uint64 accountId, uint64 characterId)
+    {
+        int i = Find(characterId)
+        return i >= 0 && Characters[i].AccountId == accountId
+    }
+
+    string NicknameOf(uint64 characterId)
+    {
+        int i = Find(characterId)
+        return i >= 0 ? Characters[i].Nickname | ""
+    }
+
+    bool NicknameTaken(string nick)
+    {
+        for c : Characters {
+            if !c.Deleted && HellfeatherNames.SameNickname(c.Nickname, nick) { return true }
+        }
+        return false
+    }
+
+    // Makes her a new character. CharacterId gets its id.
+    HellfeatherRosterCode Create(uint64 accountId, string nick, long nowSeconds, uint64& outCharacterId)
+    {
+        if accountId == (uint64)0 { return HellfeatherRosterCode.NotLoggedIn }
+        if !HellfeatherNames.ValidNickname(nick) { return HellfeatherRosterCode.BadName }
+        if CountFor(accountId) >= HellfeatherRosterCodec.MaxCharacters { return HellfeatherRosterCode.Full }
+        if NicknameTaken(nick) { return HellfeatherRosterCode.NameTaken }
+        HellfeatherRosterCharacter made
+        made.CharacterId = NextId
+        made.AccountId = accountId
+        made.Nickname = nick
+        made.CreatedSeconds = nowSeconds
+        NextId = NextId + (uint64)1
+        Characters += made
+        if !Save() {
+            Characters--
+            NextId = NextId - (uint64)1
+            return HellfeatherRosterCode.ServerError
+        }
+        Created++
+        outCharacterId = made.CharacterId
+        return HellfeatherRosterCode.Ok
+    }
+
+    HellfeatherRosterCode Delete(uint64 accountId, uint64 characterId)
+    {
+        int i = Find(characterId)
+        if i < 0 || Characters[i].AccountId != accountId { return HellfeatherRosterCode.NotFound }
+        Characters[i].Deleted = true
+        if !Save() {
+            Characters[i].Deleted = false
+            return HellfeatherRosterCode.ServerError
+        }
+        DeletedCount++
+        return HellfeatherRosterCode.Ok
+    }
+
+    // A record from before rosters, kept under the account's own id, joins
+    // her list, named after her user name when that is a free nickname.
+    Adopt(uint64 accountId, string userName, QuaxelLedgerService& ledger)
+    {
+        if accountId == (uint64)0 || CountFor(accountId) > 0 || Find(accountId) >= 0 { return }
+        for c : Characters {
+            if c.CharacterId == accountId { return }
+        }
+        if !ledger.HasRecord(accountId) { return }
+        HellfeatherRosterCharacter adopted
+        adopted.CharacterId = accountId
+        adopted.AccountId = accountId
+        adopted.Nickname = HellfeatherNames.ValidNickname(userName) && !NicknameTaken(userName) ? userName | ""
+        Characters += adopted
+        Save()
+    }
+
+    // Her living characters, oldest first, as the menu lists them.
+    List(uint64 accountId, QuaxelLedgerService& ledger, HellfeatherSaveSummary []& outRows)
+    {
+        outRows.Clear()
+        for c : Characters {
+            if c.AccountId != accountId || c.Deleted { continue }
+            HellfeatherSaveSummary row
+            uint8 [] record
+            uint64 version = (uint64)0
+            if ledger.ReadRecord(c.CharacterId, record, version) { row = HellfeatherSaves.SummaryOfRecord(record) }
+            else {
+                // Not played yet: a new character, as the server will make her.
+                row.Readable = true
+                row.Gear[0] = HellfeatherItems.LeatherArmor
+                row.Gear[1] = HellfeatherItems.HandAxe
+                row.Gear[3] = HellfeatherItems.MinersHelmet
+            }
+            row.CharacterId = c.CharacterId
+            row.Nickname = c.Nickname
+            outRows += row
+        }
+    }
+
+    // -- Disk -----------------------------------------------------------------
+
+    string FilePath(int which) { return Folder + (which == 0 ? "/roster.a.bin" | "/roster.b.bin") }
+
+    bool Save()
+    {
+        if Length(Folder) == 0 { return true }
+        Generation = Generation + (uint64)1
+        uint8 [] bytes
+        QuaxelLedgerRecordFormat.PutU32(bytes, HellfeatherRoster.Magic)
+        QuaxelLedgerRecordFormat.PutU32(bytes, HellfeatherRoster.FormatVersion)
+        QuaxelLedgerRecordFormat.PutU64(bytes, Generation)
+        QuaxelLedgerRecordFormat.PutU64(bytes, NextId)
+        QuaxelLedgerRecordFormat.PutU32(bytes, (uint32)Characters.Len)
+        for c : Characters {
+            QuaxelLedgerRecordFormat.PutU64(bytes, c.CharacterId)
+            QuaxelLedgerRecordFormat.PutU64(bytes, c.AccountId)
+            QuaxelLedgerRecordFormat.PutU64(bytes, (uint64)c.CreatedSeconds)
+            bytes += c.Deleted ? (uint8)1 | (uint8)0
+            int n = Math.Min((int)Length(c.Nickname), HellfeatherNames.MaxNickname)
+            bytes += (uint8)n
+            for i : 0; i < n; i++ { bytes += (uint8)(int)CodeUnitAt(c.Nickname, (long)i) }
+        }
+        QuaxelFiles.MakeFolders(Folder)
+        int newest = NewestFile()
+        int target = newest == 0 ? 1 | 0
+        return QuaxelFiles.WriteBytes(FilePath(target), bytes)
+    }
+
+    // Loads the newest good copy. True when there was none (a new server) or it loaded.
+    bool Load()
+    {
+        if Length(Folder) == 0 { return true }
+        int which = NewestFile()
+        if which < 0 { return true }
+        uint8 [] bytes
+        if !QuaxelFiles.ReadBytes(FilePath(which), bytes) { return false }
+        return Restore(bytes)
+    }
+
+    -int NewestFile()
+    {
+        int best = -1
+        uint64 bestGeneration = (uint64)0
+        for which : 0; which < 2; which++ {
+            uint8 [] bytes
+            if !QuaxelFiles.ReadBytes(FilePath(which), bytes) { continue }
+            HellfeatherRoster probe
+            if !probe.Restore(bytes) { continue }
+            if best < 0 || probe.Generation > bestGeneration {
+                best = which
+                bestGeneration = probe.Generation
+            }
+        }
+        return best
+    }
+
+    // Reads a saved roster, checking every length against what's left.
+    bool Restore(uint8 []& bytes)
+    {
+        int at = 0
+        if bytes.Len < 28 { return false }
+        if QuaxelLedgerRecordFormat.GetU32(bytes, at) != HellfeatherRoster.Magic { return false }
+        if QuaxelLedgerRecordFormat.GetU32(bytes, at) != HellfeatherRoster.FormatVersion { return false }
+        uint64 generation = QuaxelLedgerRecordFormat.GetU64(bytes, at)
+        uint64 nextId = QuaxelLedgerRecordFormat.GetU64(bytes, at)
+        uint32 count = QuaxelLedgerRecordFormat.GetU32(bytes, at)
+        if count > (uint32)1000000 { return false }
+        HellfeatherRosterCharacter [] read
+        for k : (uint32)0; k < count; k++ {
+            if at + 26 > (int)bytes.Len { return false }
+            HellfeatherRosterCharacter c
+            c.CharacterId = QuaxelLedgerRecordFormat.GetU64(bytes, at)
+            c.AccountId = QuaxelLedgerRecordFormat.GetU64(bytes, at)
+            c.CreatedSeconds = (long)QuaxelLedgerRecordFormat.GetU64(bytes, at)
+            uint8 deleted = bytes[at]
+            int n = (int)bytes[at + 1]
+            at += 2
+            if deleted > (uint8)1 || n > HellfeatherNames.MaxNickname || at + n > (int)bytes.Len { return false }
+            c.Deleted = deleted == (uint8)1
+            string nick = ""
+            for i : 0; i < n; i++ { nick = nick + (string)char((int)bytes[at + i]) }
+            at += n
+            if Length(nick) > 0 && !HellfeatherNames.ValidNickname(nick) { return false }
+            if c.CharacterId == (uint64)0 || c.AccountId == (uint64)0 { return false }
+            c.Nickname = nick
+            read += c
+        }
+        if at != (int)bytes.Len { return false }
+        Characters.Clear()
+        for c : read { Characters += c }
+        Generation = generation
+        NextId = nextId
+        return true
+    }
+}
+#{
+    // "HFRS".
+    #uint32 Magic = (uint32)0x53524648
+    #uint32 FormatVersion = (uint32)1
+}
+T{
+    RosterChecksNamesOwnersAndLimits()
+    {
+        HellfeatherRoster roster
+        QuaxelLedgerService ledger
+        uint64 id = (uint64)0
+        T.IsTrue(roster.Create((uint64)1, "Raven", (long)100, id) == HellfeatherRosterCode.Ok)
+        T.IsTrue(id > (uint64)4294967295)
+        uint64 other = (uint64)0
+        // Names are unique ignoring case, and must follow the rules.
+        T.IsTrue(roster.Create((uint64)2, "rAVEN", (long)100, other) == HellfeatherRosterCode.NameTaken)
+        T.IsTrue(roster.Create((uint64)2, "Raven'; DROP", (long)100, other) == HellfeatherRosterCode.BadName)
+        T.IsTrue(roster.Create((uint64)0, "Nobody", (long)100, other) == HellfeatherRosterCode.NotLoggedIn)
+        // Only her own characters are hers to delete.
+        T.IsTrue(roster.Owns((uint64)1, id))
+        T.IsFalse(roster.Owns((uint64)2, id))
+        T.IsTrue(roster.Delete((uint64)2, id) == HellfeatherRosterCode.NotFound)
+        T.IsTrue(roster.Delete((uint64)1, id) == HellfeatherRosterCode.Ok)
+        T.IsFalse(roster.Owns((uint64)1, id))
+        // A deleted character frees her name.
+        T.IsTrue(roster.Create((uint64)2, "rAVEN", (long)100, other) == HellfeatherRosterCode.Ok)
+        T.IsTrue(other != id)
+        // At most eight each.
+        string [8] names = {"Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel"}
+        for i : 0; i < 8; i++ { T.IsTrue(roster.Create((uint64)3, names[i], (long)100, other) == HellfeatherRosterCode.Ok) }
+        T.IsTrue(roster.Create((uint64)3, "India", (long)100, other) == HellfeatherRosterCode.Full)
+        HellfeatherSaveSummary [] rows
+        roster.List((uint64)3, ledger, rows)
+        T.AreEqual((int)rows.Len, 8)
+        T.AreEqual(rows[0].Nickname, "Alpha")
+        T.AreEqual(rows[0].Level, 1)
+    }
+
+    RosterSurvivesARestartAndAdoptsOldRecords()
+    {
+        string folder = ".duck/test-roster"
+        QuaxelFiles.Remove(folder + "/roster.a.bin")
+        QuaxelFiles.Remove(folder + "/roster.b.bin")
+        HellfeatherRoster roster
+        roster.Folder = folder
+        uint64 id = (uint64)0
+        T.IsTrue(roster.Create((uint64)7, "Raven", (long)100, id) == HellfeatherRosterCode.Ok)
+        // A record from before rosters, under account 9's own id.
+        QuaxelLedgerService ledger
+        uint8 [] old = {(uint8)1, (uint8)2}
+        uint64 version = (uint64)0
+        T.IsTrue(ledger.WriteRecord((uint64)9, (uint64)0, old, version))
+        roster.Adopt((uint64)9, "OldTimer", ledger)
+        T.IsTrue(roster.Owns((uint64)9, (uint64)9))
+        T.AreEqual(roster.NicknameOf((uint64)9), "OldTimer")
+        // Adopting again, or an account with no old record, changes nothing.
+        roster.Adopt((uint64)9, "OldTimer", ledger)
+        roster.Adopt((uint64)10, "Nobody", ledger)
+        T.AreEqual(roster.CountFor((uint64)9), 1)
+        T.AreEqual(roster.CountFor((uint64)10), 0)
+
+        HellfeatherRoster again
+        again.Folder = folder
+        T.IsTrue(again.Load())
+        T.IsTrue(again.Owns((uint64)7, id))
+        T.AreEqual(again.NicknameOf(id), "Raven")
+        T.IsTrue(again.Owns((uint64)9, (uint64)9))
+        // New ids carry on past the saved ones.
+        uint64 next = (uint64)0
+        T.IsTrue(again.Create((uint64)7, "Wing", (long)200, next) == HellfeatherRosterCode.Ok)
+        T.IsTrue(next > id)
+
+        // A cut or tampered file is refused.
+        uint8 [] bytes
+        T.IsTrue(QuaxelFiles.ReadBytes(folder + "/roster.a.bin", bytes) || QuaxelFiles.ReadBytes(folder + "/roster.b.bin", bytes))
+        HellfeatherRoster probe
+        T.IsTrue(probe.Restore(bytes))
+        bytes--
+        T.IsFalse(probe.Restore(bytes))
+        bytes += (uint8)0
+        bytes += (uint8)0
+        T.IsFalse(probe.Restore(bytes))
+    }
+}

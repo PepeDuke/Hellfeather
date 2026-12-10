@@ -1,0 +1,88 @@
+// An online start doesn't make her wait for the world before she can log in.
+// Prepare only connects and shows the login form; the world is then built a
+// stage a frame (each well under a second), behind the form, while she
+// types and the server answers. Typed keys queue in the engine meanwhile, so
+// nothing typed during a long frame is lost. Once the last stage is done
+// the menu goes on as usual: her characters, then into play.
+HellfeatherGame : QuaxelGameInstance
+{
+    // True while an online start still builds its world.
+    bool Building
+    -int BuildStage
+    -bool BuildFailed
+
+    // How many stages are done, and how many there are, for the progress note.
+    int BuildStagesDone() { return BuildStage }
+    int BuildStageCount() { return HellfeatherGame.TerrainStages + 3 }
+
+    // Starts an online run: connects at once and leaves the world to StepBuild.
+    -bool PrepareOnlineStaged(QuaxelWorld& world)
+    {
+        Building = true
+        BuildStage = 0
+        BuildFailed = false
+        Page = Account.LoggedIn ? HellfeatherMenuPage.Online | HellfeatherMenuPage.Account
+        Screen = HellfeatherScreen.MainMenu
+        OnlineClientConnect(world)
+        return true
+    }
+
+    // Builds the next stage; false when it failed.
+    -bool StepBuild(QuaxelWorld& world)
+    {
+        int stage = BuildStage
+        BuildStage++
+        int terrain = HellfeatherGame.TerrainStages
+        if stage < terrain { return SpawnTerrainStage(world, stage) }
+        if stage == terrain { return SpawnPlayer(world) }
+        if stage == terrain + 1 {
+            bool ready = SpawnEnemies(world) && SpawnCamera(world) && SpawnGlobes(world) && Ground.Build(world) && GoToStart(world)
+            if ready { ApplySavedWaypoints() }
+            return ready
+        }
+        // Last, the menu's scene and her page, as a start that built at once has.
+        Building = false
+        return EnterMainMenu(world)
+    }
+
+    // One step while building: the next stage, then the login form and the
+    // connection, which keeps its packets going.
+    -StepWhileBuilding(QuaxelWorld& world, QuaxelInputState& input, float deltaSeconds)
+    {
+        if !BuildFailed && !StepBuild(world) {
+            BuildFailed = true
+            Print("The online world could not be built")
+            Account.Status = "The world could not be built; go back and try again"
+            Account.StatusIsError = true
+        }
+        if Page == HellfeatherMenuPage.Account { HandleAccount(Account.StepKeys(input)) }
+        OnlineClientAfterTick(world, deltaSeconds)
+        PlayMenuSounds(world)
+    }
+
+    // The login form over a plain screen while the world is built; once she is
+    // in, a note until her characters can be shown in the finished scene.
+    -UpdateBuildingUi(QuaxelUi& ui, QuaxelWorld& world, int width, int height, int mouseX, int mouseY, bool mouseDown)
+    {
+        int scale = ui.ScaleFor(width, height)
+        int gridWidth = width / scale
+        int gridHeight = height / scale
+        ui.OverlayRect(0, 0, gridWidth, gridHeight, 0xFF0B0908)
+        if Page == HellfeatherMenuPage.Account { HandleAccount(Account.Draw(ui, width, height, mouseX, mouseY, mouseDown)) }
+        string note = BuildFailed ? "The world could not be built" | "Preparing the world..."
+        // Under the form (at most 178 tall, centred), or alone in the middle.
+        int noteY = Page == HellfeatherMenuPage.Account ? gridHeight / 2 + 96 | gridHeight / 2
+        ui.OverlayText((gridWidth - (int)Length(note) * 6) / 2, noteY, note, Page == HellfeatherMenuPage.Account ? (uint)0xFF7A6E60 | (uint)0xFFD0C0A0)
+        // A thin bar under the note, filling as the stages are done.
+        int barWide = 120
+        int filled = barWide * Math.Min(BuildStagesDone(), BuildStageCount()) / BuildStageCount()
+        int barY = noteY + 11
+        ui.OverlayRect((gridWidth - barWide) / 2, barY, barWide, 2, 0xFF2A221C)
+        ui.OverlayRect((gridWidth - barWide) / 2, barY, filled, 2, 0xFFC8963C)
+        PlayMenuSounds(world)
+    }
+}
+#{
+    // SpawnTerrainStage's stages.
+    #int TerrainStages = 5
+}

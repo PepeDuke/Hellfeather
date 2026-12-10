@@ -1,0 +1,662 @@
+// Logging in and registering, for online play. Shown after connecting until
+// the server accepts her; offline play never sees it.
+//
+// The fields keep to the server's rules as they're typed: each has its
+// length cap and its allowed characters (QuaxelAccountRules), so nothing
+// longer or stranger can be sent. The checks run again before sending, to
+// say what's wrong at once, but only the server's answer counts. Passwords
+// are shown as stars unless their eye is clicked, can't be copied while
+// hidden, and are wiped from memory once sent. Keys go through
+// HellfeatherTextEdit, and pasted text is typed in through the same rules.
+// Everything is in UI grid pixels.
+
+HellfeatherAccountAction : int
+#@{
+    None, Login, Register, OpenTerms,
+    // Back to the start screen, offline.
+    Back
+}
+
+HellfeatherAccountField : int
+#@{
+    LoginName, LoginPassword, Email, UserName, Password, Confirm
+}
+
+HellfeatherAccountScreen
+{
+    bool Registering
+    string LoginName = ""
+    string LoginPassword = ""
+    string Email = ""
+    string UserName = ""
+    string Password = ""
+    string Confirm = ""
+    bool AcceptedTerms
+    HellfeatherAccountField Focus = HellfeatherAccountField.LoginName
+    // What the last answer or check said.
+    string Status = ""
+    bool StatusIsError
+    // True from sending until the server answers.
+    bool Waiting
+    // True once the server let her in.
+    bool LoggedIn
+    string PlayingAs = ""
+    // Answers heard from the server, and whether one refused a user name.
+    int Answers
+    bool HeardBadUserName
+    // The cursor, held keys and the clipboard, for the focused field.
+    HellfeatherTextEdit Keys
+    -HellfeatherAccountField Editing = HellfeatherAccountField.LoginName
+    // Which password fields show their text, by field.
+    -bool [8] Revealed
+    // Starts held, so the press that opened the screen cannot also choose.
+    -bool MouseHeld = true
+    -bool Clicked
+    -bool Hovered
+    -int Hovering = -1
+    -int Element
+
+    bool TakeClick()
+    {
+        bool was = Clicked
+        Clicked = false
+        return was
+    }
+
+    bool TakeHover()
+    {
+        bool was = Hovered
+        Hovered = false
+        return was
+    }
+
+    // -- Fields ---------------------------------------------------------------
+
+    int MaxLength(HellfeatherAccountField field)
+    {
+        if field == HellfeatherAccountField.UserName { return QuaxelAccountRules.MaxUserName }
+        if field == HellfeatherAccountField.LoginPassword || field == HellfeatherAccountField.Password || field == HellfeatherAccountField.Confirm { return QuaxelAccountRules.MaxPassword }
+        return QuaxelAccountRules.MaxEmail
+    }
+
+    bool IsPassword(HellfeatherAccountField field)
+    {
+        return field == HellfeatherAccountField.LoginPassword || field == HellfeatherAccountField.Password || field == HellfeatherAccountField.Confirm
+    }
+
+    // Whether a character may be typed into a field at all.
+    bool Allows(HellfeatherAccountField field, int c)
+    {
+        if IsPassword(field) { return c >= 32 && c <= 126 }
+        bool plain = QuaxelAccountRules.IsLetter(c) || QuaxelAccountRules.IsDigit(c) || c == 95
+        if field == HellfeatherAccountField.UserName { return plain }
+        // Email, and a login by user name or email.
+        return plain || c == 64 || c == 46 || c == 45 || c == 43 || c == 37
+    }
+
+    string Text(HellfeatherAccountField field)
+    {
+        if field == HellfeatherAccountField.LoginName { return LoginName }
+        if field == HellfeatherAccountField.LoginPassword { return LoginPassword }
+        if field == HellfeatherAccountField.Email { return Email }
+        if field == HellfeatherAccountField.UserName { return UserName }
+        if field == HellfeatherAccountField.Password { return Password }
+        return Confirm
+    }
+
+    -SetText(HellfeatherAccountField field, string text)
+    {
+        if field == HellfeatherAccountField.LoginName { LoginName = text }
+        else if field == HellfeatherAccountField.LoginPassword { LoginPassword = text }
+        else if field == HellfeatherAccountField.Email { Email = text }
+        else if field == HellfeatherAccountField.UserName { UserName = text }
+        else if field == HellfeatherAccountField.Password { Password = text }
+        else { Confirm = text }
+    }
+
+    // Types one character into the focused field at the cursor, if it fits
+    // the field's rules.
+    Type(int c)
+    {
+        FollowFocus()
+        string now = Text(Focus)
+        if (int)Length(now) >= MaxLength(Focus) || !Allows(Focus, c) { return }
+        SetText(Focus, Keys.Insert(now, c))
+    }
+
+    // A field newly focused starts with the cursor at its end.
+    -FollowFocus()
+    {
+        if Editing == Focus { return }
+        Editing = Focus
+        Keys.ToEnd()
+    }
+
+    bool IsRevealed(HellfeatherAccountField field) { return Revealed[field.Value] }
+
+    ToggleReveal(HellfeatherAccountField field)
+    {
+        Revealed[field.Value] = !Revealed[field.Value]
+    }
+
+    -HideAll()
+    {
+        for i : 0; i < 8; i++ { Revealed[i] = false }
+    }
+
+    // Copying a password needs it shown.
+    -bool MayCopy(HellfeatherAccountField field) { return !IsPassword(field) || IsRevealed(field) }
+
+    // The fields of the shown form, top to bottom.
+    int FieldCount() { return Registering ? 4 | 2 }
+
+    HellfeatherAccountField FieldAt(int i)
+    {
+        if !Registering { return i == 0 ? HellfeatherAccountField.LoginName | HellfeatherAccountField.LoginPassword }
+        if i == 0 { return HellfeatherAccountField.Email }
+        if i == 1 { return HellfeatherAccountField.UserName }
+        if i == 2 { return HellfeatherAccountField.Password }
+        return HellfeatherAccountField.Confirm
+    }
+
+    -int FocusIndex()
+    {
+        for i : 0; i < FieldCount(); i++ {
+            if FieldAt(i) == Focus { return i }
+        }
+        return 0
+    }
+
+    ShowLogin()
+    {
+        Registering = false
+        Focus = HellfeatherAccountField.LoginName
+        Status = ""
+        HideAll()
+    }
+
+    ShowRegister()
+    {
+        Registering = true
+        Focus = HellfeatherAccountField.Email
+        Status = ""
+        HideAll()
+    }
+
+    // Forgets every password typed, as soon as it has been sent.
+    WipePasswords()
+    {
+        LoginPassword = ""
+        Password = ""
+        Confirm = ""
+    }
+
+    // -- Checks before sending ------------------------------------------------
+
+    // True when the form may go to the server; otherwise Status says why.
+    bool ReadyToSend()
+    {
+        if Waiting { return false }
+        QuaxelAccountResultCode code = QuaxelAccountResultCode.Ok
+        if Registering {
+            QuaxelAccountField email
+            QuaxelAccountField userName
+            QuaxelAccountField password
+            QuaxelAccountField confirm
+            email.Set(Email)
+            userName.Set(UserName)
+            password.Set(Password)
+            confirm.Set(Confirm)
+            code = QuaxelAccountRules.CheckRegistration(email, userName, password, confirm, AcceptedTerms)
+            password.Wipe()
+            confirm.Wipe()
+        } else {
+            QuaxelAccountField loginName
+            QuaxelAccountField password
+            loginName.Set(LoginName)
+            password.Set(LoginPassword)
+            bool named = QuaxelAccountRules.ValidUserName(loginName) || QuaxelAccountRules.ValidEmail(loginName)
+            if !named || !QuaxelAccountRules.ValidPassword(password) { code = QuaxelAccountResultCode.WrongLogin }
+            password.Wipe()
+        }
+        if code != QuaxelAccountResultCode.Ok {
+            Status = QuaxelAccountRules.Message(code)
+            StatusIsError = true
+            return false
+        }
+        return true
+    }
+
+    // The message for the server, in outBuf; 0 when nothing is to be sent.
+    int Encode(uint8 [256]& outBuf)
+    {
+        int n = 0
+        if Registering {
+            QuaxelAccountField email
+            QuaxelAccountField userName
+            QuaxelAccountField password
+            QuaxelAccountField confirm
+            email.Set(Email)
+            userName.Set(UserName)
+            password.Set(Password)
+            confirm.Set(Confirm)
+            n = QuaxelAccountCodec.EncodeRegister(email, userName, password, confirm, AcceptedTerms, outBuf)
+            password.Wipe()
+            confirm.Wipe()
+        } else {
+            QuaxelAccountField loginName
+            QuaxelAccountField password
+            loginName.Set(LoginName)
+            password.Set(LoginPassword)
+            n = QuaxelAccountCodec.EncodeLogin(loginName, password, outBuf)
+            password.Wipe()
+        }
+        return n
+    }
+
+    // The server's answer.
+    Hear(QuaxelAccountResultCode code, string userName)
+    {
+        Waiting = false
+        Answers++
+        if code == QuaxelAccountResultCode.BadUserName { HeardBadUserName = true }
+        if code == QuaxelAccountResultCode.Ok {
+            LoggedIn = true
+            PlayingAs = userName
+            Status = "Welcome, " + userName
+            StatusIsError = false
+            return
+        }
+        Status = QuaxelAccountRules.Message(code)
+        StatusIsError = true
+    }
+
+    // -- Keys -----------------------------------------------------------------
+
+    HellfeatherAccountAction StepKeys(QuaxelInputState& input)
+    {
+        HellfeatherAccountAction action = HellfeatherAccountAction.None
+        FollowFocus()
+        Keys.Take()
+        bool shift = input.Down[HellfeatherKeys.Shift]
+        for i : 0; i < Keys.EventCount; i++ {
+            int code = Keys.Events[i]
+            if Keys.IsKey(code, HellfeatherKeys.Escape) {
+                action = HellfeatherAccountAction.Back
+            } else if Keys.IsKey(code, HellfeatherKeys.Tab) || Keys.IsKey(code, HellfeatherKeys.Down) {
+                bool back = shift && Keys.IsKey(code, HellfeatherKeys.Tab)
+                Focus = FieldAt((FocusIndex() + (back ? FieldCount() - 1 | 1)) % FieldCount())
+            } else if Keys.IsKey(code, HellfeatherKeys.Up) {
+                Focus = FieldAt((FocusIndex() + FieldCount() - 1) % FieldCount())
+            } else if Keys.IsKey(code, HellfeatherKeys.Enter) {
+                // Enter moves on, and sends from the last field.
+                if FocusIndex() < FieldCount() - 1 { Focus = FieldAt(FocusIndex() + 1) }
+                else if ReadyToSend() { action = Registering ? HellfeatherAccountAction.Register | HellfeatherAccountAction.Login }
+            } else if code > 0 {
+                Type(code)
+            } else {
+                FollowFocus()
+                SetText(Focus, Keys.Apply(Text(Focus), code, MayCopy(Focus)))
+                string pasted = Keys.TakePasted()
+                for j : (long)0; j < Length(pasted); j++ { Type((int)CodeUnitAt(pasted, j)) }
+            }
+            FollowFocus()
+        }
+        return action
+    }
+
+    // -- Drawing --------------------------------------------------------------
+
+    HellfeatherAccountAction Draw(QuaxelUi& ui, int width, int height, int mouseX, int mouseY, bool mouseDown)
+    {
+        int scale = ui.ScaleFor(width, height)
+        int gridWidth = width / scale
+        int gridHeight = height / scale
+        int px = mouseX / scale
+        int py = mouseY / scale
+        bool pressed = mouseDown && !MouseHeld
+        MouseHeld = mouseDown
+        Element = 0
+        int wasHovering = Hovering
+        Hovering = -1
+        HellfeatherAccountAction action = HellfeatherAccountAction.None
+
+        int wide = 228
+        int tall = Registering ? 178 | 128
+        int left = (gridWidth - wide) / 2
+        int top = Math.Max(4, (gridHeight - tall) / 2)
+        ui.OverlayRect(0, 0, gridWidth, gridHeight, 0xC0000000)
+        ui.OverlayRect(left - 1, top - 1, wide + 2, tall + 2, 0xFF5A4636)
+        ui.OverlayRect(left, top, wide, tall, 0xF00C0A0A)
+        Centered(ui, gridWidth, top + 6, "Online play", 0xFFE0B860)
+
+        // Tabs.
+        int tabWide = (wide - 12) / 2
+        if Button(ui, left + 4, top + 18, tabWide, 13, "Log in", !Registering, px, py, pressed) && Registering { ShowLogin() }
+        if Button(ui, left + 8 + tabWide, top + 18, tabWide, 13, "Register", Registering, px, py, pressed) && !Registering { ShowRegister() }
+
+        int y = top + 38
+        for i : 0; i < FieldCount(); i++ {
+            HellfeatherAccountField field = FieldAt(i)
+            if DrawField(ui, left + 8, y, wide - 16, Label(field), field, px, py, pressed) { Focus = field }
+            y += 23
+        }
+        if Registering {
+            // The box, and the terms as a link to read them.
+            bool overBox = Inside(px, py, left + 8, y, 9, 9)
+            ui.OverlayRect(left + 8, y, 9, 9, overBox ? (uint)0xFFE0B060 | (uint)0xFF8A7458)
+            ui.OverlayRect(left + 9, y + 1, 7, 7, 0xFF100C0B)
+            if AcceptedTerms { ui.OverlayRect(left + 10, y + 2, 5, 5, 0xFFE0B860) }
+            if overBox && pressed {
+                AcceptedTerms = !AcceptedTerms
+                Clicked = true
+            }
+            ui.OverlayText(left + 22, y + 1, "I accept the", 0xFFB8A888)
+            int linkX = left + 22 + 13 * 6
+            string link = "Terms of Service"
+            bool overLink = Inside(px, py, linkX, y - 1, (int)Length(link) * 6, 10)
+            ui.OverlayText(linkX, y + 1, link, overLink ? (uint)0xFFF4D894 | (uint)0xFF7EB0E0)
+            ui.OverlayRect(linkX, y + 9, (int)Length(link) * 6 - 1, 1, overLink ? (uint)0xFFF4D894 | (uint)0xFF7EB0E0)
+            if overLink && pressed {
+                action = HellfeatherAccountAction.OpenTerms
+                Clicked = true
+            }
+            y += 16
+        }
+        string send = Waiting ? "Please wait..." | (Registering ? "Create account" | "Log in")
+        if Button(ui, left + (wide - 120) / 2, y, 120, 15, send, true, px, py, pressed) && ReadyToSend() {
+            action = Registering ? HellfeatherAccountAction.Register | HellfeatherAccountAction.Login
+        }
+        // Back, to play offline instead.
+        if Button(ui, left + 4, top + 4, 34, 11, "Back", false, px, py, pressed) { action = HellfeatherAccountAction.Back }
+        if Length(Status) > 0 { Centered(ui, gridWidth, y + 21, Status, StatusIsError ? (uint)0xFFD07060 | (uint)0xFF90C080) }
+        if Hovering >= 0 && Hovering != wasHovering { Hovered = true }
+        return action
+    }
+
+    string Label(HellfeatherAccountField field)
+    {
+        if field == HellfeatherAccountField.LoginName { return "User name or email" }
+        if field == HellfeatherAccountField.LoginPassword || field == HellfeatherAccountField.Password { return "Password" }
+        if field == HellfeatherAccountField.Email { return "Email" }
+        if field == HellfeatherAccountField.UserName { return "User name" }
+        return "Password again"
+    }
+
+    // A labelled box; true when it was clicked, which also puts the cursor
+    // where it was clicked. The text scrolls to keep the cursor in view. A
+    // password has an eye at its end that shows or hides it.
+    -bool DrawField(QuaxelUi& ui, int x, int y, int w, string label, HellfeatherAccountField field, int px, int py, bool pressed)
+    {
+        int index = Element
+        Element++
+        bool focused = Focus == field
+        bool password = IsPassword(field)
+        bool over = Inside(px, py, x, y + 8, w, 12)
+        if over { Hovering = index }
+        ui.OverlayText(x, y, label, 0xFF9A8A78)
+        ui.OverlayRect(x, y + 8, w, 12, focused ? (uint)0xFFC8963C | over ? (uint)0xFF8A7458 | (uint)0xFF4A3C30)
+        ui.OverlayRect(x + 1, y + 9, w - 2, 10, 0xFF100C0B)
+
+        // The eye takes the last 13 pixels of a password box.
+        int eyeX = x + w - 13
+        bool overEye = password && Inside(px, py, eyeX, y + 8, 13, 12)
+        if password { DrawEye(ui, eyeX + 2, y + 11, IsRevealed(field), overEye) }
+
+        string text = Text(field)
+        string shown = text
+        if password && !IsRevealed(field) {
+            string stars = ""
+            for i : (long)0; i < Length(text); i++ { stars = stars + "*" }
+            shown = stars
+        }
+        int fits = (w - (password ? 19 | 6)) / 6 - 1
+        if focused { FollowFocus() }
+        long start = Keys.ViewStart(shown, fits, focused)
+        string visible = HellfeatherTextEdit.Slice(shown, start, start + (long)fits)
+        ui.OverlayText(x + 3, y + 11, visible, 0xFFF0E0C0)
+        if focused {
+            int cursorX = x + 3 + (int)(Keys.At(shown) - start) * 6
+            ui.OverlayRect(cursorX, y + 10, 1, 8, 0xFFE0B860)
+        }
+        if !(over && pressed) { return false }
+        Clicked = true
+        if overEye {
+            ToggleReveal(field)
+            return false
+        }
+        // The click puts the cursor at the nearest gap between characters.
+        Focus = field
+        FollowFocus()
+        long gap = start + (long)Math.Max(0, (px - x - 3 + 3) / 6)
+        Keys.PlaceAt(text, gap)
+        return true
+    }
+
+    // An eye, 9 by 6: open when the password shows, crossed out when hidden.
+    -DrawEye(QuaxelUi& ui, int x, int y, bool open, bool over)
+    {
+        uint color = over ? (uint)0xFFF4D894 | open ? (uint)0xFFE0B860 | (uint)0xFF8A7458
+        ui.OverlayRect(x + 2, y, 5, 1, color)
+        ui.OverlayRect(x + 1, y + 1, 1, 1, color)
+        ui.OverlayRect(x + 7, y + 1, 1, 1, color)
+        ui.OverlayRect(x, y + 2, 1, 2, color)
+        ui.OverlayRect(x + 8, y + 2, 1, 2, color)
+        ui.OverlayRect(x + 3, y + 2, 3, 2, color)
+        ui.OverlayRect(x + 1, y + 4, 1, 1, color)
+        ui.OverlayRect(x + 7, y + 4, 1, 1, color)
+        ui.OverlayRect(x + 2, y + 5, 5, 1, color)
+        if !open {
+            // A slash from bottom left to top right, over a dark edge.
+            for i : 0; i < 8; i++ {
+                int sx = x + i
+                int sy = y + 6 - i
+                ui.OverlayRect(sx, sy + 1, 1, 1, 0xFF100C0B)
+                ui.OverlayRect(sx, sy, 1, 1, color)
+            }
+        }
+    }
+
+    -bool Button(QuaxelUi& ui, int x, int y, int w, int h, string label, bool lit, int px, int py, bool pressed)
+    {
+        int index = Element
+        Element++
+        bool over = Inside(px, py, x, y, w, h)
+        if over { Hovering = index }
+        ui.OverlayRect(x, y, w, h, over ? (uint)0xFFE0B060 | lit ? (uint)0xFFC8963C | (uint)0xFF4A3C30)
+        ui.OverlayRect(x + 1, y + 1, w - 2, h - 2, lit ? (uint)0xF0301A10 | (uint)0xE0100C0B)
+        int textWidth = (int)Length(label) * 6 - 1
+        ui.OverlayText(x + (w - textWidth) / 2, y + (h - 7) / 2 + 1, label, lit ? (uint)0xFFF4D894 | (uint)0xFFA89880)
+        if over && pressed { Clicked = true }
+        return over && pressed
+    }
+
+    -bool Inside(int px, int py, int x, int y, int w, int h) { return px >= x && px < x + w && py >= y && py < y + h }
+
+    -Centered(QuaxelUi& ui, int gridWidth, int y, string text, uint color)
+    {
+        ui.OverlayText((gridWidth - (int)Length(text) * 6 + 1) / 2, y, text, color)
+    }
+}
+
+// Characters from keys, as on a US keyboard (Windows virtual-key codes).
+HellfeatherAccountKeys
+#{
+    // The Terms of Service page. Fixed here, never from input or a file, so
+    // opening it can't run anything else. Set to the real page before release.
+    #string TermsUrl = "https://hellfeather.game/terms"
+
+    int CharFor(int key, bool shift)
+    {
+        if key >= 65 && key <= 90 { return shift ? key | key + 32 }
+        if key >= 48 && key <= 57 {
+            if !shift { return key }
+            string symbols = ")!@#$%^&*("
+            return (int)CodeUnitAt(symbols, (long)(key - 48))
+        }
+        if key >= 96 && key <= 105 { return key - 48 }
+        if key == 32 { return 32 }
+        if key == 110 { return 46 }
+        if key == 107 { return 43 }
+        if key == 109 { return 45 }
+        if key == 106 { return 42 }
+        if key == 111 { return 47 }
+        if key == 173 || key == 189 { return shift ? 95 | 45 }
+        if key == 186 { return shift ? 58 | 59 }
+        if key == 187 { return shift ? 43 | 61 }
+        if key == 188 { return shift ? 60 | 44 }
+        if key == 190 { return shift ? 62 | 46 }
+        if key == 191 { return shift ? 63 | 47 }
+        if key == 192 { return shift ? 126 | 96 }
+        if key == 219 { return shift ? 123 | 91 }
+        if key == 220 { return shift ? 124 | 92 }
+        if key == 221 { return shift ? 125 | 93 }
+        if key == 222 { return shift ? 34 | 39 }
+        return 0
+    }
+
+    // Opens the terms in her browser. The address is the fixed one above, and
+    // only plain URL characters pass, so nothing can ride along into the command.
+    bool OpenTerms()
+    {
+        string url = HellfeatherAccountKeys.TermsUrl
+        for i : (long)0; i < Length(url); i++ {
+            int c = (int)CodeUnitAt(url, i)
+            bool ok = QuaxelAccountRules.IsLetter(c) || QuaxelAccountRules.IsDigit(c) || c == 58 || c == 47 || c == 46 || c == 45 || c == 95
+            if !ok { return false }
+        }
+        return QuaxelProcess.Run("start \"\" \"" + url + "\"") == 0
+    }
+}
+T{
+    FieldsTakeOnlyWhatTheirRulesAllow()
+    {
+        HellfeatherAccountScreen screen
+        screen.ShowRegister()
+        // A user name takes letters, digits and _ only, and stops at 20.
+        screen.Focus = HellfeatherAccountField.UserName
+        string typed = "Rav'en; DROP--<x>_1234567890abcdefghij"
+        for i : (long)0; i < Length(typed); i++ { screen.Type((int)CodeUnitAt(typed, i)) }
+        T.AreEqual(screen.UserName, "RavenDROPx_123456789")
+        // An email stops at 100 and refuses quotes and spaces.
+        screen.Focus = HellfeatherAccountField.Email
+        for i : 0; i < 130; i++ { screen.Type(97) }
+        screen.Type(34)
+        T.AreEqual((int)Length(screen.Email), QuaxelAccountRules.MaxEmail)
+        // Passwords take any printable character, up to 64.
+        screen.Focus = HellfeatherAccountField.Password
+        string pass = "' OR 1=1; -- \"x\""
+        for i : (long)0; i < Length(pass); i++ { screen.Type((int)CodeUnitAt(pass, i)) }
+        screen.Type(9)
+        T.AreEqual(screen.Password, pass)
+        for i : 0; i < 100; i++ { screen.Type(65) }
+        T.AreEqual((int)Length(screen.Password), QuaxelAccountRules.MaxPassword)
+    }
+
+    TheFormSaysWhatIsWrongBeforeSending()
+    {
+        HellfeatherAccountScreen screen
+        screen.ShowRegister()
+        screen.Email = "raven@example.com"
+        screen.UserName = "Raven"
+        screen.Password = "feathers and ash"
+        screen.Confirm = "feathers and asx"
+        screen.AcceptedTerms = true
+        T.IsFalse(screen.ReadyToSend())
+        T.AreEqual(screen.Status, QuaxelAccountRules.Message(QuaxelAccountResultCode.PasswordsDiffer))
+        screen.Confirm = "feathers and ash"
+        screen.AcceptedTerms = false
+        T.IsFalse(screen.ReadyToSend())
+        T.AreEqual(screen.Status, QuaxelAccountRules.Message(QuaxelAccountResultCode.TermsNotAccepted))
+        screen.AcceptedTerms = true
+        T.IsTrue(screen.ReadyToSend())
+        uint8 [256] buf
+        int n = screen.Encode(buf)
+        QuaxelAccountField email
+        QuaxelAccountField userName
+        QuaxelAccountField password
+        QuaxelAccountField confirm
+        bool terms = false
+        T.IsTrue(QuaxelAccountCodec.DecodeRegister(buf, n, email, userName, password, confirm, terms))
+        T.IsTrue(terms)
+        screen.WipePasswords()
+        T.AreEqual(screen.Password, "")
+        T.AreEqual(screen.Confirm, "")
+        // The server's answer.
+        screen.Waiting = true
+        screen.Hear(QuaxelAccountResultCode.TooManyRegistrations, "")
+        T.IsFalse(screen.Waiting || screen.LoggedIn)
+        screen.Hear(QuaxelAccountResultCode.Ok, "Raven")
+        T.IsTrue(screen.LoggedIn)
+    }
+
+    KeysTypeAndMoveBetweenFields()
+    {
+        HellfeatherAccountScreen screen
+        QuaxelInputState input
+        screen.Keys.HoldAll()
+        HellfeatherTextEdit.TypeIn("R2")
+        QuaxelPlatform.PushTextEvent(-HellfeatherKeys.Tab)
+        screen.StepKeys(input)
+        T.AreEqual(screen.LoginName, "R2")
+        T.AreEqual(screen.Focus, HellfeatherAccountField.LoginPassword)
+    }
+
+    ArrowsBackspaceAndDeleteEditAtTheCursor()
+    {
+        HellfeatherAccountScreen screen
+        QuaxelInputState input
+        screen.Keys.HoldAll()
+        // Typed in order, even all in one step: nothing is lost or reordered.
+        HellfeatherTextEdit.TypeIn("ravn_ash")
+        QuaxelPlatform.PushTextEvent(-HellfeatherKeys.Backspace)
+        QuaxelPlatform.PushTextEvent(-HellfeatherKeys.Backspace)
+        QuaxelPlatform.PushTextEvent(-HellfeatherKeys.Backspace)
+        QuaxelPlatform.PushTextEvent(-HellfeatherKeys.Backspace)
+        screen.StepKeys(input)
+        T.AreEqual(screen.LoginName, "ravn")
+        // Left twice, then e lands before v; Delete takes the v.
+        QuaxelPlatform.PushTextEvent(-HellfeatherKeys.Left)
+        QuaxelPlatform.PushTextEvent(-HellfeatherKeys.Left)
+        QuaxelPlatform.PushTextEvent(101)
+        QuaxelPlatform.PushTextEvent(-HellfeatherKeys.Delete)
+        screen.StepKeys(input)
+        T.AreEqual(screen.LoginName, "raen")
+        // Home, then x goes first; End, then y goes last.
+        QuaxelPlatform.PushTextEvent(-HellfeatherKeys.Home)
+        QuaxelPlatform.PushTextEvent(120)
+        QuaxelPlatform.PushTextEvent(-HellfeatherKeys.End)
+        QuaxelPlatform.PushTextEvent(121)
+        screen.StepKeys(input)
+        T.AreEqual(screen.LoginName, "xraeny")
+    }
+
+    AHiddenPasswordCannotBeCopiedButPastesByItsRules()
+    {
+        HellfeatherAccountScreen screen
+        QuaxelInputState input
+        screen.Keys.HoldAll()
+        screen.Focus = HellfeatherAccountField.LoginPassword
+        screen.LoginPassword = "secret feathers"
+        QuaxelPlatform.WriteClipboard("before")
+        QuaxelPlatform.PushTextEvent(QuaxelTextInput.Copy)
+        QuaxelPlatform.PushTextEvent(QuaxelTextInput.Cut)
+        screen.StepKeys(input)
+        T.AreEqual(QuaxelPlatform.ReadClipboard(256), "before")
+        T.AreEqual(screen.LoginPassword, "secret feathers")
+        // Shown, it copies.
+        screen.ToggleReveal(HellfeatherAccountField.LoginPassword)
+        QuaxelPlatform.PushTextEvent(QuaxelTextInput.Copy)
+        screen.StepKeys(input)
+        T.AreEqual(QuaxelPlatform.ReadClipboard(256), "secret feathers")
+        // A pasted user name drops what it can't take.
+        screen.Focus = HellfeatherAccountField.LoginName
+        QuaxelPlatform.WriteClipboard("Rav'en;\n DROP")
+        QuaxelPlatform.PushTextEvent(QuaxelTextInput.Paste)
+        screen.StepKeys(input)
+        T.AreEqual(screen.LoginName, "RavenDROP")
+        // Switching forms hides passwords again.
+        screen.ShowRegister()
+        T.IsFalse(screen.IsRevealed(HellfeatherAccountField.LoginPassword))
+    }
+}

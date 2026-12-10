@@ -1,0 +1,107 @@
+// A server-run area (Multiplayer.md section 13): the server keeps its own copy
+// of the game for each online player and steps it from that player's
+// commands, so enemies, combat and the story run where the player can't
+// change them. Movement stays with the server's shared move step: each step
+// puts her where the server has her first. Menus, cutscenes and the camera
+// never wait on her here; the mouse is the command's aim.
+
+HellfeatherGame : QuaxelGameInstance
+{
+    // Set while the server drives her from a player's commands.
+    bool NetPuppet
+    // Where the command steers her this step.
+    vec3 PuppetSteering
+
+    // The action a command's buttons ask for. Several actions share Ability4;
+    // it stands for the Fireball here, as in the server's shared step.
+    HellfeatherAction ActionForButtons(QuaxelPlayerCommand cmd)
+    {
+        if cmd.HasButton(QuaxelCommandButtons.Dash) { return HellfeatherAction.Dash }
+        if cmd.HasButton(QuaxelCommandButtons.Secondary) { return HellfeatherAction.Cleave }
+        if cmd.HasButton(QuaxelCommandButtons.Primary) { return HellfeatherAction.Attack }
+        if cmd.HasButton(QuaxelCommandButtons.Ability1) { return HellfeatherAction.Thrust }
+        if cmd.HasButton(QuaxelCommandButtons.Ability2) { return HellfeatherAction.WarCry }
+        if cmd.HasButton(QuaxelCommandButtons.Ability3) { return HellfeatherAction.ShieldWall }
+        if cmd.HasButton(QuaxelCommandButtons.Ability4) { return HellfeatherAction.Fireball }
+        return HellfeatherAction.None
+    }
+
+    // For tests: puts the weakest kind of enemy at a spot, awake on the next
+    // step. Returns its index, or -1 without a spot or a kind.
+    int SpawnTestEnemy(QuaxelWorld& world, vec3 at)
+    {
+        int kind = -1
+        for k : 0; k < Spawner.Table.Kinds.Len; k++ {
+            if Spawner.Table.Kinds[k].MaxHealth <= 0 { continue }
+            if kind < 0 || Spawner.Table.Kinds[k].MaxHealth < Spawner.Table.Kinds[kind].MaxHealth { kind = (int)k }
+        }
+        if kind < 0 { return -1 }
+        EnemyController enemy = MakeEnemy(kind, at.X, at.Z)
+        EnemyEncounter encounter
+        encounter.Center = enemy.Home
+        encounter.First = (int)Enemies.Len
+        encounter.Count = 1
+        encounter.Group = -1
+        int index = (int)Enemies.Len
+        Enemies += enemy
+        Spawner.Encounters += encounter
+        return index
+    }
+
+    // One server step of her area. Position is where the server's move step
+    // has her; NewAction is true on the command that pressed an action.
+    StepPuppet(QuaxelWorld& world, vec3 position, QuaxelPlayerCommand cmd, bool newAction)
+    {
+        NetPuppet = true
+        Screen = HellfeatherScreen.Playing
+        if Controllers.Len > 0 && world.Has(Controllers[0].Node, QuaxelComponents.Transform) {
+            QuaxelTransform placed = world.GetTransform(Controllers[0].Node)
+            placed.Position = position
+            world.SetTransform(Controllers[0].Node, placed)
+        }
+        PuppetSteering = cmd.MoveDirection()
+        HasMouseAimOverride = true
+        MouseAimOverride = HellfeatherCommandBuilder.AimDirectionFromYaw(cmd.AimYaw)
+        if newAction { RequestedAction = ActionForButtons(cmd) }
+        QuaxelInputState input
+        input.Clear()
+        Simulate(world, input, 1)
+    }
+}
+T{
+    // The server's copy walks where it is put, swings when told, and kills
+    // what is in reach: the kill reaches the quest signals the ledger reads.
+    APuppetFightsWhereTheServerPutsHer()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.GameNetRole = QuaxelNetRole.Server
+        game.RecordQuestSignals = true
+        T.IsTrue(game.Prepare(world))
+        vec3 start = world.GetPosition(game.PlayerNode)
+        QuaxelPlayerCommand still
+        game.StepPuppet(world, start, still, false)
+        T.IsTrue(game.NetPuppet)
+
+        // Placed somewhere else, she is there after the step.
+        vec3 there = start + vec3(3.0, 0.0, 0.0)
+        there.Y = game.Terrain.GroundY(there.X, there.Z) + game.PlayerRadius()
+        game.StepPuppet(world, there, still, false)
+        vec3 now = world.GetPosition(game.PlayerNode)
+        T.IsTrue(Math.Hypot(now.X - there.X, now.Z - there.Z) < 0.5)
+
+        // An enemy right in front of her, hit until it dies.
+        int before = (int)game.QuestSignals.Len
+        int enemy = game.SpawnTestEnemy(world, there + vec3(0.0, 0.0, 1.2))
+        T.IsTrue(enemy >= 0)
+        QuaxelPlayerCommand swing
+        swing.Buttons = (uint16)QuaxelCommandButtons.Primary
+        swing.AimYaw = QuaxelPlayerCommand.QuantizeYaw(0.0)
+        for i : 0; i < 600 && game.Enemies[enemy].Health > 0; i++ {
+            game.StepPuppet(world, there, swing, i % 30 == 0)
+        }
+        T.IsTrue(game.Enemies[enemy].Health <= 0)
+        T.IsTrue(game.QuestSignals.Len > before)
+        T.AreEqual(game.ActionForButtons(swing), HellfeatherAction.Attack)
+    }
+}

@@ -1,0 +1,120 @@
+// What the game witnesses that can move a quest, in the words the ledger's
+// quest rules use (Quaxel-Engine/Source/Net/Server/Ledger/LedgerQuests.dk;
+// Hellfeather's rules are Net/Server/HellfeatherQuestBook.dk): a reply chosen
+// talking with someone or something, a kill, arriving in a level, a quest
+// fight won. Online the server runs the area, so the game that records these
+// is the server's, and it hands them to the ledger; the ledger decides
+// whether each one is a valid step. Offline nothing records them. An online
+// client sends only its talks (QuestTalksToSend) and keeps the record the
+// ledger tells it (LedgerSteps, LedgerDone).
+
+// The same order as QuaxelQuestTrigger.
+HellfeatherQuestSignalKind : int
+#@{
+    None,
+    Talk,
+    Kill,
+    Enter,
+    Event
+}
+
+HellfeatherQuestSignal
+{
+    HellfeatherQuestSignalKind Kind
+    uint32 Subject
+    uint32 Choice
+    uint32 Place
+}
+
+// The ids signals and the quest book share.
+HellfeatherQuestIds
+#{
+    // Any enemy that drops black feathers, as one kind of kill.
+    #uint32 Feathered = 100000
+
+    uint32 Person(HellfeatherPerson person) { return person == HellfeatherPerson.None ? (uint32)0 | (uint32)(person.Value + 1) }
+    uint32 Thing(HellfeatherSpotKind kind) { return (uint32)(1000 + kind.Value) }
+    uint32 Reply(HellfeatherReply reply) { return (uint32)reply.Value }
+    uint32 Kind(int kind) { return kind < 0 ? (uint32)0 | (uint32)(kind + 1) }
+    uint32 Zone(int zone) { return zone < 0 ? (uint32)0 | (uint32)(zone + 1) }
+    uint32 Realm(HellfeatherRealm realm) { return (uint32)(realm.Value + 1) }
+    uint32 Fight(int fight) { return fight <= 0 ? (uint32)0 | (uint32)fight }
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    // Set where the game runs an area for the server.
+    bool RecordQuestSignals
+    HellfeatherQuestSignal [] QuestSignals
+    // Online: replies chosen, for the client to send the server.
+    HellfeatherQuestSignal [] QuestTalksToSend
+    // Online: each quest as the ledger keeps it, a bit per step done, by quest
+    // id (the log's index plus one; 0 unused).
+    uint32 [13] LedgerSteps
+    bool [13] LedgerDone
+    int LedgerNotices
+
+    // The ledger moved a step of one of her quests (online).
+    HearQuestNotice(QuaxelQuestNotice notice)
+    {
+        if notice.QuestId == (uint32)0 || notice.QuestId > (uint32)12 { return }
+        int q = (int)notice.QuestId
+        bool was = LedgerDone[q]
+        LedgerSteps[q] = notice.StepsDone
+        LedgerDone[q] = notice.Completed
+        LedgerNotices++
+        if notice.Completed && !was { Banner.Show(HellfeatherQuests.TitleOf(q - 1) + ": done", 3.0) }
+    }
+
+    // Who or what a spot is to the quest rules: its person, or the thing.
+    uint32 SpotSubject(int spot)
+    {
+        if spot < 0 || spot >= People.Spots.Len { return (uint32)0 }
+        return People.Spots[spot].Kind == HellfeatherSpotKind.Person ? HellfeatherQuestIds.Person(People.Spots[spot].Person) | HellfeatherQuestIds.Thing(People.Spots[spot].Kind)
+    }
+
+    -Signal(HellfeatherQuestSignalKind kind, uint32 subject, uint32 choice, uint32 place)
+    {
+        if !RecordQuestSignals || subject == (uint32)0 { return }
+        HellfeatherQuestSignal signal
+        signal.Kind = kind
+        signal.Subject = subject
+        signal.Choice = choice
+        signal.Place = place
+        QuestSignals += signal
+    }
+
+    // A reply chosen talking at a spot: with its person, or with the thing it is.
+    SignalTalk(int spot, HellfeatherReply reply)
+    {
+        uint32 subject = SpotSubject(spot)
+        if subject == (uint32)0 { return }
+        Signal(HellfeatherQuestSignalKind.Talk, subject, HellfeatherQuestIds.Reply(reply), (uint32)0)
+        // Online the client tells the server what she chose; the server
+        // checks it and the ledger decides what it counts for.
+        if GameNetRole == QuaxelNetRole.Client && reply != HellfeatherReply.Leave {
+            HellfeatherQuestSignal talk
+            talk.Kind = HellfeatherQuestSignalKind.Talk
+            talk.Subject = subject
+            talk.Choice = HellfeatherQuestIds.Reply(reply)
+            QuestTalksToSend += talk
+        }
+    }
+
+    // A kill: of its kind, and also as a feathered enemy when it drops feathers.
+    SignalKill(int i)
+    {
+        if i < 0 || i >= Enemies.Len { return }
+        int kind = Enemies[i].Kind
+        uint32 place = HellfeatherQuestIds.Zone(ZoneOf(i))
+        Signal(HellfeatherQuestSignalKind.Kill, HellfeatherQuestIds.Kind(kind), (uint32)0, place)
+        if kind >= 0 && kind < Spawner.Table.Kinds.Len && Spawner.Table.Kinds[kind].Feathers > 0 {
+            Signal(HellfeatherQuestSignalKind.Kill, HellfeatherQuestIds.Feathered, (uint32)0, place)
+        }
+    }
+
+    SignalEnter(HellfeatherRealm realm) { Signal(HellfeatherQuestSignalKind.Enter, HellfeatherQuestIds.Realm(realm), (uint32)0, (uint32)0) }
+
+    // A quest fight won (HellfeatherQuestFight).
+    SignalFightWon(int fight) { Signal(HellfeatherQuestSignalKind.Event, HellfeatherQuestIds.Fight(fight), (uint32)0, (uint32)0) }
+}

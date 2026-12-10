@@ -1,0 +1,353 @@
+// Phase 1 multiplayer split for Hellfeather (Multiplayer.md sections 3, 5, 7.4, 19):
+//   - HellfeatherCommandBuilder: turns raw input, camera and cursor aim into world-space
+//     QuaxelPlayerCommand values with edge-tracked ActionSeq.
+//   - HellfeatherPresentationSink: routes presentation SFX/VFX through QuaxelSimEventDeduper
+//     so reconciliation replays (IsReplay == true) and headless servers stay silent.
+//   - HellfeatherGame NetStep / BuildCommand / StepPlayerCommand hooks sharing
+//     HellfeatherMoveStep with offline FixedStep.
+
+HellfeatherSimEventKind : uint8
+#@{
+    None,
+    Footstep,
+    SwingStart,
+    SwingWhoosh,
+    DashDust,
+    WorldBreak,
+    PotionDrink,
+    ManaDrink,
+    WarCry
+}
+
+HellfeatherSimEvent
+{
+    uint32 Tick
+    uint32 SourceNetId
+    uint16 Sequence
+    HellfeatherSimEventKind Kind
+    vec3 Position
+    vec3 Direction
+    int Value
+}
+
+// Filters and optionally records simulation presentation events so replays never
+// play duplicate sounds/particles and headless servers stay silent.
+HellfeatherPresentationSink
+{
+    QuaxelSimEventDeduper Deduper
+    HellfeatherSimEvent [] Recorded
+    bool RecordEvents
+    int PresentedCount
+    int SuppressedReplayCount
+    int SuppressedServerCount
+
+    Reset()
+    {
+        Deduper.Reset()
+        while Recorded.Len > 0 { Recorded-- }
+        PresentedCount = 0
+        SuppressedReplayCount = 0
+        SuppressedServerCount = 0
+    }
+
+    bool ShouldPresent(uint32 tick, uint32 sourceNetId, uint16 seq, HellfeatherSimEventKind kind, vec3 pos, vec3 dir, int value, bool isReplay, QuaxelNetRole role)
+    {
+        if RecordEvents {
+            HellfeatherSimEvent ev
+            ev.Tick = tick
+            ev.SourceNetId = sourceNetId
+            ev.Sequence = seq
+            ev.Kind = kind
+            ev.Position = pos
+            ev.Direction = dir
+            ev.Value = value
+            Recorded += ev
+        }
+        if role == QuaxelNetRole.Server {
+            SuppressedServerCount++
+            return false
+        }
+        QuaxelSimEvent key
+        key.Tick = tick
+        key.SourceNetId = sourceNetId
+        key.Sequence = seq
+        key.Position = pos
+        key.Direction = dir
+        key.Payload = value
+        bool fresh = Deduper.ShouldPresent(key)
+        if isReplay && !fresh {
+            SuppressedReplayCount++
+            return false
+        }
+        PresentedCount++
+        return true
+    }
+}
+
+// Builds world-space QuaxelPlayerCommand values from camera/input/mouse state.
+HellfeatherCommandBuilder
+{
+    -uint16 PreviousButtons
+    -uint8 ActionSeq
+    QuaxelPlayerCommand LastCommand
+
+    Reset()
+    {
+        PreviousButtons = (uint16)0
+        ActionSeq = (uint8)0
+        QuaxelPlayerCommand empty
+        LastCommand = empty
+    }
+
+    QuaxelPlayerCommand Build(uint32 tick, vec3 worldMoveDir, vec3 worldAimDir, float aimDistanceMeters, uint16 buttons)
+    {
+        QuaxelPlayerCommand cmd
+        cmd.Tick = tick
+        cmd.MoveX = QuaxelPlayerCommand.QuantizeAxis(worldMoveDir.X)
+        cmd.MoveZ = QuaxelPlayerCommand.QuantizeAxis(worldMoveDir.Z)
+
+        float aimLen = Math.Hypot(worldAimDir.X, worldAimDir.Z)
+        float aimYaw = aimLen > 0.001 ? Math.Atan2(worldAimDir.X, worldAimDir.Z) | 0.0
+        cmd.AimYaw = QuaxelPlayerCommand.QuantizeYaw(aimYaw)
+
+        float clampedDist = Math.Clamp(aimDistanceMeters, 0.0, 655.0)
+        cmd.AimDistance = (uint16)(int)Math.Round(clampedDist * 100.0)
+        cmd.Buttons = buttons
+
+        uint16 newPresses = (uint16)(buttons & (uint16)(~PreviousButtons))
+        if newPresses != (uint16)0 {
+            ActionSeq = (uint8)((int)ActionSeq + 1)
+        }
+        PreviousButtons = buttons
+        cmd.ActionSeq = ActionSeq
+        LastCommand = cmd
+        return cmd
+    }
+}
+#{
+    uint16 ButtonsForAction(HellfeatherAction action)
+    {
+        if action == HellfeatherAction.Dash { return (uint16)QuaxelCommandButtons.Dash }
+        if action == HellfeatherAction.Attack { return (uint16)QuaxelCommandButtons.Primary }
+        if action == HellfeatherAction.Cleave { return (uint16)QuaxelCommandButtons.Secondary }
+        if action == HellfeatherAction.Thrust { return (uint16)QuaxelCommandButtons.Ability1 }
+        if action == HellfeatherAction.WarCry { return (uint16)QuaxelCommandButtons.Ability2 }
+        if action == HellfeatherAction.ShieldWall { return (uint16)QuaxelCommandButtons.Ability3 }
+        if action != HellfeatherAction.None { return (uint16)QuaxelCommandButtons.Ability4 }
+        return (uint16)0
+    }
+
+    vec3 AimDirectionFromYaw(uint16 encodedYaw)
+    {
+        float yaw = QuaxelPlayerCommand.UnquantizeYaw(encodedYaw)
+        return vec3(Math.Sin(yaw), 0.0, Math.Cos(yaw))
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    QuaxelNetRole GameNetRole = QuaxelNetRole.Offline
+    bool UseNetworkedStep
+    HellfeatherCommandBuilder CommandBuilder
+    QuaxelPlayerCommand CurrentCommand
+    uint32 CurrentTick
+    bool CurrentTickIsReplay
+    uint16 TeleportCounter
+    HellfeatherPresentationSink Presentation
+    -uint16 TickEventSeq
+
+    QuaxelNetRole NetRole() { return GameNetRole }
+
+    bool UseNetStep() { return UseNetworkedStep }
+
+    bool ShouldPresentEvent(HellfeatherSimEventKind kind, vec3 pos, vec3 dir, int value)
+    {
+        TickEventSeq = (uint16)((int)TickEventSeq + 1)
+        return Presentation.ShouldPresent(CurrentTick, (uint32)1, TickEventSeq, kind, pos, dir, value, CurrentTickIsReplay, GameNetRole)
+    }
+
+    // Captures the local player's full MoveState from simulation fields for MoveStep or hashing.
+    HellfeatherMoveState CaptureMoveState(QuaxelWorld& world, int controllerIdx)
+    {
+        HellfeatherMoveState state
+        if controllerIdx < 0 || controllerIdx >= (int)Controllers.Len { return state }
+        if world.Has(Controllers[controllerIdx].Node, QuaxelComponents.Transform) {
+            QuaxelTransform tr = world.GetTransform(Controllers[controllerIdx].Node)
+            state.Position = tr.Position
+        }
+        state.Velocity = Controllers[controllerIdx].Anim.Velocity
+        state.Yaw = CurrentCommand.AimYaw
+        state.TeleportCounter = TeleportCounter
+        state.DashSeconds = DashSeconds
+        state.DashDirection = DashDirection
+        state.ThrustSeconds = ThrustSeconds
+        state.ThrustDirection = ThrustDirection
+        stats : Stats()
+        state.MaxSpeed = PlayerSpeed() * (float)stats.MoveSpeed / 100.0 * (float)(100 - PlayerAfflictions.Slow()) / 100.0 * HinderedPace()
+        state.DashSpeed = DashSpeed()
+        state.ThrustSpeed = HellfeatherRunes.ThrustSpeed
+        state.PlayerRadius = PlayerRadius()
+        state.Held = PlayerHeld() || InCloseUp()
+        state.PivotBraking = Controllers[controllerIdx].Anim.TurnClip == "turn_180"
+        state.TurnCooldown = Controllers[controllerIdx].Anim.TurnCooldown
+        if state.ThrustSeconds > 0.0 { state.Mode = HellfeatherMoveMode.Thrust }
+        else if state.DashSeconds > 0.0 { state.Mode = HellfeatherMoveMode.Dash }
+        else { state.Mode = HellfeatherMoveMode.Normal }
+        return state
+    }
+
+    // Applies the result of pure HellfeatherMoveStep.Step back into world transforms,
+    // locomotion velocity, dash/thrust timers, and combat/destruction side effects.
+    ApplyMoveStepResult(QuaxelWorld& world, int controllerIdx, HellfeatherMoveStepResult& res, float deltaSeconds)
+    {
+        if controllerIdx < 0 || controllerIdx >= (int)Controllers.Len { return }
+        if !world.Has(Controllers[controllerIdx].Node, QuaxelComponents.Transform) { return }
+
+        QuaxelTransform transform = world.GetTransform(Controllers[controllerIdx].Node)
+        transform.Position = res.Next.Position
+        world.SetTransform(Controllers[controllerIdx].Node, transform)
+
+        Controllers[controllerIdx].Speed = res.Next.MaxSpeed
+        Controllers[controllerIdx].Anim.Velocity = res.Next.Velocity
+        if res.PivotStarted {
+            Controllers[controllerIdx].Anim.TurnClip = "turn_180"
+            Controllers[controllerIdx].Anim.TurnCooldown = 0.35
+        }
+
+        if res.DidThrustStep {
+            ThrustSeconds = res.Next.ThrustSeconds
+            stats : Stats()
+            int breakPower = stats.BreakPower()
+            if WarCrySeconds > 0.0 { breakPower = breakPower * 150 / 100 }
+            ApplyWorldBreak(world, HellfeatherBreakTable.MakeThrustLunge(WeaponCategory(), breakPower, res.BeforePosition, res.Next.Position, ThrustDirection))
+            for i : 0; i < Enemies.Len; i++ {
+                if !Enemies[i].Awake || Enemies[i].Health <= 0 || ThrustAlreadyHit(i) { continue }
+                if GroundDistance(res.Next.Position, world.GetPosition(Enemies[i].Node)) <= Enemies[i].Radius + 1.15 {
+                    ThrustHit += i
+                    DamageEnemyDirect(world, i, res.Next.Position, ThrustLineDamage, stats.FireDamage, stats.ColdDamage, stats.LightningDamage, false)
+                }
+            }
+            if res.ThrustEnded {
+                ThrustSeconds = 0.0
+                ThrustEndImpact(world, res.Next.Position)
+            }
+        } else if res.DidDashStep {
+            DashSeconds = res.Next.DashSeconds
+            ApplyWorldBreak(world, HellfeatherBreakTable.MakeDash(res.BeforePosition, res.Next.Position, DashDirection))
+        }
+    }
+
+    // Client/offline input -> QuaxelPlayerCommand conversion (Multiplayer.md section 5).
+    BuildCommand(QuaxelWorld& world, QuaxelInputState& input, uint32 tick)
+    {
+        int activeCamera = world.ActiveCamera
+        bool talking = InCloseUp()
+        vec3 moveDir = vec3(0.0, 0.0, 0.0)
+        if !talking && activeCamera != 0 {
+            moveDir = HellfeatherMovement.Direction(world.GetCamera(activeCamera), input)
+        }
+        if ShotSteering {
+            if !talking { moveDir = ShotDirection(world) }
+            ShotSteering = false
+        }
+        vec3 aimDir = ResolvePlayerAim(world, moveDir, false, 0.0)
+        uint16 buttons = HellfeatherCommandBuilder.ButtonsForAction(RequestedAction)
+        CurrentCommand = CommandBuilder.Build(tick, moveDir, aimDir, 0.0, buttons)
+    }
+
+    // Networked/replay simulation step driven purely by CurrentCommand and QuaxelTickContext
+    // (no raw keyboard/mouse or camera dependency; silent presentation when IsReplay is true).
+    NetStep(QuaxelWorld& world, QuaxelTickContext& tick)
+    {
+        StepsSimulated++
+        CurrentTick = tick.Tick
+        CurrentTickIsReplay = tick.IsReplay
+        TickEventSeq = (uint16)0
+        Terrain.SpawnDebris = tick.Role != QuaxelNetRole.Server
+
+        float deltaSeconds = tick.DeltaSeconds
+        Actions.Slots.Tick(deltaSeconds)
+        WarCrySeconds = Math.Max(0.0, WarCrySeconds - deltaSeconds)
+        Terrain.Stream(world, world.GetPosition(PlayerNode), TerrainColumnsPerStep())
+        StepGroundOwnership(world)
+        StepAfflictions(world, deltaSeconds)
+        StepSkills(world, deltaSeconds)
+        StepDebris(world, deltaSeconds)
+
+        if PlayerHealth <= 0 {
+            StepFallenPlayer(world, deltaSeconds)
+            RequestedAction = HellfeatherAction.None
+            UpdateEnemies(world, deltaSeconds)
+            return
+        }
+
+        RegenerateMana(deltaSeconds)
+        QuaxelPlayerCommand cmd = CurrentCommand
+        vec3 direction = cmd.MoveDirection()
+        vec3 aimDir = HellfeatherCommandBuilder.AimDirectionFromYaw(cmd.AimYaw)
+        if PlayerHeld() {
+            direction = vec3(0.0, 0.0, 0.0)
+            RequestedAction = HellfeatherAction.None
+            for controller : Controllers { controller.Anim.StopVelocity() }
+        }
+
+        if cmd.HasButton(QuaxelCommandButtons.Dash) && RequestedAction == HellfeatherAction.None {
+            RequestedAction = HellfeatherAction.Dash
+        } else if cmd.HasButton(QuaxelCommandButtons.Primary) && RequestedAction == HellfeatherAction.None {
+            RequestedAction = HellfeatherAction.Attack
+        } else if cmd.HasButton(QuaxelCommandButtons.Secondary) && RequestedAction == HellfeatherAction.None {
+            RequestedAction = HellfeatherAction.Cleave
+        } else if cmd.HasButton(QuaxelCommandButtons.Ability1) && RequestedAction == HellfeatherAction.None {
+            RequestedAction = HellfeatherAction.Thrust
+        } else if cmd.HasButton(QuaxelCommandButtons.Ability2) && RequestedAction == HellfeatherAction.None {
+            RequestedAction = HellfeatherAction.WarCry
+        }
+
+        UseRequested(world, direction)
+
+        for idx : 0; idx < (int)Controllers.Len; idx++ {
+            if world.Has(Controllers[idx].Node, QuaxelComponents.Transform) {
+                HellfeatherMoveState moveState = CaptureMoveState(world, idx)
+                HellfeatherMoveStepResult moveRes = Terrain.StepPlayerMove(moveState, cmd, deltaSeconds)
+                ApplyMoveStepResult(world, idx, moveRes, deltaSeconds)
+
+                int visual = Controllers[idx].VisualNode
+                int upper = Controllers[idx].UpperVisualNode
+                bool swinging = Controllers[idx].Anim.IsSwingActive()
+                QuaxelAnimator upperAnimator = world.GetAnimator(upper)
+                StepWeaponBreak(world, swinging, upperAnimator.Frame, SwingAction)
+                if swinging && !SwingLanded && upperAnimator.Frame >= AxeStrikeFrame() {
+                    SwingLanded = true
+                    StrikeEnemies(world, moveRes.Next.Position, SwingAction)
+                }
+                bool startingSwing = !swinging && HellfeatherAction.IsSwing(RequestedAction) && Controllers[idx].Anim.CanTriggerAction(RequestedAction) && Perform(RequestedAction)
+                if startingSwing {
+                    CastAimDirection = aimDir
+                    Controllers[idx].Anim.TriggerAction(world, visual, upper, RequestedAction, aimDir)
+                    SwingLanded = false
+                    SwingAction = RequestedAction
+                }
+                if !PlayerAfflictions.Frozen() {
+                    Controllers[idx].Anim.StepAnimation(world, visual, upper, direction, Controllers[idx].Speed, true, aimDir, deltaSeconds)
+                }
+            }
+        }
+
+        RequestedAction = HellfeatherAction.None
+        UpdateEnemies(world, deltaSeconds)
+    }
+
+    // Convenience helper to execute one supplied QuaxelPlayerCommand (used by .qrec v2 replay
+    // audits, bots, and headless determinism tests).
+    HellfeatherMoveState StepPlayerCommand(QuaxelWorld& world, QuaxelPlayerCommand cmd, uint32 tick, bool isReplay)
+    {
+        CurrentCommand = cmd
+        QuaxelTickContext ctx
+        ctx.Tick = tick
+        ctx.DeltaSeconds = (float)Quaxel.FixedDeltaSeconds()
+        ctx.Role = GameNetRole
+        ctx.IsReplay = isReplay
+        NetStep(world, ctx)
+        return CaptureMoveState(world, 0)
+    }
+}

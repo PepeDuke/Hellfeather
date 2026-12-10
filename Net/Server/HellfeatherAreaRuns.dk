@@ -1,0 +1,571 @@
+// Server-run areas (Multiplayer.md section 13): one copy of the game per
+// online player, stepped from that player's commands (StepPuppet). Its
+// enemies, combat and story are the server's; what it witnesses (kills,
+// quest fights won, levels entered) goes to the ledger, which decides what
+// counts. Movement stays with the server's shared move step while she is on
+// the shared level; on a level of her own (after a trip, Travel) it is
+// stepped on her area's ground (Move).
+//
+// A copy of the game and its world can't live in a growing array or on the
+// heap and still be handed to the game by reference, so the server keeps a
+// fixed number of named slots (Capacity). Each copy is a whole game, so this
+// is also about as many as one process should hold.
+//
+// Preparing a game takes seconds, far longer than a tick, so slots are
+// prepared before the server listens (Warm) and a player only claims a ready
+// one. A slot a player left is prepared again (Refill) only while nobody is
+// connected, so no one's ticks stall; until then a newcomer without a ready
+// slot plays in the shared level.
+//
+// Her character is the ledger's record of her (her cloud save): loaded into
+// her area when she claims it, or made there, level 1, when she has none.
+// The area writes it back when she leaves, every AutosaveSeconds, and when
+// the server stops. Only this server code writes a record.
+
+HellfeatherAreaRun
+{
+    bool Active
+    bool Ready
+    bool Used
+    uint32 ClientId
+    uint64 CharacterId
+    uint8 LastActionSeq
+    // Her record's version as this area last read or wrote it.
+    uint64 RecordVersion
+    float SinceSave
+    // Set when she claims it, and after each item action of hers it does: the
+    // server sends her record to her client.
+    bool RecordToSend
+    // The number of the last item action of hers it did.
+    uint16 ItemSeq
+    HellfeatherGame Game
+    QuaxelWorld World
+}
+
+HellfeatherAreaRuns
+{
+    HellfeatherAreaRun A
+    HellfeatherAreaRun B
+    HellfeatherAreaRun C
+    HellfeatherAreaRun D
+    int Opened
+    int Refused
+    int SignalsFed
+    int StepsMoved
+    int RecordsLoaded
+    int RecordsMade
+    int RecordsSaved
+    int RecordsRefused
+    int ItemActionsDone
+    int ItemActionsRefused
+    // How many slots to prepare, at most Capacity. Each prepared slot holds a
+    // whole game world (about 400 MB), so a small machine prepares fewer.
+    int Limit = 4
+}
+#{
+    #int Capacity = 4
+    // What a step of a trip came to (StepTravel).
+    #int Travelling = 0
+    #int Arrived = 1
+    #int TripFailed = 2
+    #float AutosaveSeconds = 120.0
+
+    uint64 CharacterAt(HellfeatherAreaRuns& areas, int slot)
+    {
+        if slot == 0 { return areas.A.CharacterId }
+        if slot == 1 { return areas.B.CharacterId }
+        if slot == 2 { return areas.C.CharacterId }
+        if slot == 3 { return areas.D.CharacterId }
+        return (uint64)0
+    }
+
+    // True when some area has this character in it.
+    bool IsCharacterActive(HellfeatherAreaRuns& areas, uint64 characterId)
+    {
+        for s : 0; s < HellfeatherAreaRuns.Capacity; s++ {
+            if IsActive(areas, s) && CharacterAt(areas, s) == characterId { return true }
+        }
+        return false
+    }
+
+    bool IsActive(HellfeatherAreaRuns& areas, int slot)
+    {
+        if slot == 0 { return areas.A.Active }
+        if slot == 1 { return areas.B.Active }
+        if slot == 2 { return areas.C.Active }
+        if slot == 3 { return areas.D.Active }
+        return false
+    }
+
+    uint32 ClientAt(HellfeatherAreaRuns& areas, int slot)
+    {
+        if slot == 0 { return areas.A.ClientId }
+        if slot == 1 { return areas.B.ClientId }
+        if slot == 2 { return areas.C.ClientId }
+        if slot == 3 { return areas.D.ClientId }
+        return (uint32)0
+    }
+
+    // The slot running a player's area, or -1.
+    int Find(HellfeatherAreaRuns& areas, uint32 clientId)
+    {
+        for s : 0; s < HellfeatherAreaRuns.Capacity; s++ {
+            if IsActive(areas, s) && ClientAt(areas, s) == clientId { return s }
+        }
+        return -1
+    }
+
+    bool IsReady(HellfeatherAreaRuns& areas, int slot)
+    {
+        if slot == 0 { return areas.A.Ready }
+        if slot == 1 { return areas.B.Ready }
+        if slot == 2 { return areas.C.Ready }
+        if slot == 3 { return areas.D.Ready }
+        return false
+    }
+
+    // Prepares every slot that isn't ready, with its ground streamed in around
+    // Start, where players begin. Slow: call before listening. Returns how
+    // many slots are ready.
+    int Warm(HellfeatherAreaRuns& areas, uint32 worldSeed, vec3 start)
+    {
+        int ready = 0
+        for s : 0; s < HellfeatherAreaRuns.Capacity && s < areas.Limit; s++ {
+            if !IsActive(areas, s) && !IsReady(areas, s) { PrepareSlot(areas, s, worldSeed, start) }
+            if IsReady(areas, s) { ready++ }
+        }
+        return ready
+    }
+
+    // Prepares one slot a player left, if any. Slow: call only while nobody
+    // is connected. Returns true if it prepared one.
+    bool Refill(HellfeatherAreaRuns& areas, uint32 worldSeed, vec3 start)
+    {
+        for s : 0; s < HellfeatherAreaRuns.Capacity && s < areas.Limit; s++ {
+            if !IsActive(areas, s) && !IsReady(areas, s) {
+                PrepareSlot(areas, s, worldSeed, start)
+                return true
+            }
+        }
+        return false
+    }
+
+    -PrepareSlot(HellfeatherAreaRuns& areas, int slot, uint32 worldSeed, vec3 start)
+    {
+        bool ok = false
+        if slot == 0 { ok = PrepareRun(areas.A, worldSeed, start) }
+        if slot == 1 { ok = PrepareRun(areas.B, worldSeed, start) }
+        if slot == 2 { ok = PrepareRun(areas.C, worldSeed, start) }
+        if slot == 3 { ok = PrepareRun(areas.D, worldSeed, start) }
+        if !ok { areas.Refused++ }
+    }
+
+    -bool PrepareRun(HellfeatherAreaRun& run, uint32 worldSeed, vec3 start)
+    {
+        // A slot used before gets a fresh game and world.
+        if run.Used {
+            run.Game = HellfeatherGame()
+            run.World = QuaxelWorld()
+        }
+        run.Used = true
+        run.Ready = false
+        run.Game.GameNetRole = QuaxelNetRole.Server
+        run.Game.PinWorldSeed = true
+        run.Game.WorldSeed = worldSeed
+        run.Game.RecordQuestSignals = true
+        if !run.Game.Prepare(run.World) { return false }
+        run.Game.Terrain.SpawnDebris = false
+        // Standing still at the start streams its ground in now, not on a
+        // player's first steps. Nothing it witnesses here is anyone's.
+        QuaxelPlayerCommand still
+        for i : 0; i < 30; i++ { run.Game.StepPuppet(run.World, start, still, false) }
+        run.Game.QuestSignals.Clear()
+        run.Ready = true
+        return true
+    }
+
+    // Gives a player their area, with her character from the ledger: a ready
+    // slot, claimed at once. Returns its slot, or -1 when no slot is ready,
+    // her character already plays in another, or her record can't be read.
+    int Open(HellfeatherAreaRuns& areas, uint32 clientId, uint64 characterId, QuaxelLedgerService& ledger) { return OpenAs(areas, clientId, characterId, "", ledger) }
+
+    // Opens her area as the character the roster names, with its nickname
+    // (the roster's word over her record's). -1 when every area is taken.
+    int OpenAs(HellfeatherAreaRuns& areas, uint32 clientId, uint64 characterId, string nickname, QuaxelLedgerService& ledger)
+    {
+        int found = Find(areas, clientId)
+        if found >= 0 { return found }
+        for s : 0; s < HellfeatherAreaRuns.Capacity; s++ {
+            if IsActive(areas, s) && CharacterAt(areas, s) == characterId { return -1 }
+        }
+        int slot = -1
+        for s : 0; s < HellfeatherAreaRuns.Capacity && slot < 0; s++ {
+            if !IsActive(areas, s) && IsReady(areas, s) { slot = s }
+        }
+        if slot < 0 { return -1 }
+        int result = 0
+        if slot == 0 { result = ClaimRun(areas.A, clientId, characterId, nickname, ledger) }
+        if slot == 1 { result = ClaimRun(areas.B, clientId, characterId, nickname, ledger) }
+        if slot == 2 { result = ClaimRun(areas.C, clientId, characterId, nickname, ledger) }
+        if slot == 3 { result = ClaimRun(areas.D, clientId, characterId, nickname, ledger) }
+        if result == 0 {
+            areas.RecordsRefused++
+            return -1
+        }
+        if result == 1 { areas.RecordsLoaded++ }
+        if result == 2 { areas.RecordsMade++ }
+        areas.Opened++
+        return slot
+    }
+
+    // 1: her record loaded; 2: she had none, and a new one was made from the
+    // fresh character here; 0: her record couldn't be read or written.
+    -int ClaimRun(HellfeatherAreaRun& run, uint32 clientId, uint64 characterId, string nickname, QuaxelLedgerService& ledger)
+    {
+        uint8 [] record
+        uint64 version = (uint64)0
+        int result = 0
+        if ledger.ReadRecord(characterId, record, version) {
+            if !run.Game.LoadRecord(record) { return 0 }
+            if Length(nickname) > 0 { run.Game.SetNickname(nickname) }
+            result = 1
+        } else {
+            if Length(nickname) > 0 { run.Game.SetNickname(nickname) }
+            uint8 [] fresh
+            if !run.Game.WriteRecord(fresh) || !ledger.WriteRecord(characterId, (uint64)0, fresh, version) { return 0 }
+            result = 2
+        }
+        run.Active = true
+        run.Ready = false
+        run.ClientId = clientId
+        run.CharacterId = characterId
+        run.LastActionSeq = (uint8)0
+        run.RecordVersion = version
+        run.SinceSave = 0.0
+        run.RecordToSend = true
+        run.ItemSeq = (uint16)0
+        return result
+    }
+
+    // An item action her client sent, done again in her area. However it
+    // comes out, her client then gets her items as they are here.
+    bool DoItem(HellfeatherAreaRuns& areas, int slot, HellfeatherItemAction action)
+    {
+        bool done = false
+        if slot == 0 { done = DoItemRun(areas.A, action) }
+        if slot == 1 { done = DoItemRun(areas.B, action) }
+        if slot == 2 { done = DoItemRun(areas.C, action) }
+        if slot == 3 { done = DoItemRun(areas.D, action) }
+        if done { areas.ItemActionsDone++ }
+        else { areas.ItemActionsRefused++ }
+        return done
+    }
+
+    -bool DoItemRun(HellfeatherAreaRun& run, HellfeatherItemAction action)
+    {
+        if !run.Active { return false }
+        bool done = run.Game.DoItemAction(run.World, action)
+        run.ItemSeq = action.Seq
+        run.RecordToSend = true
+        return done
+    }
+
+    // Writes her area's character back to the ledger. False if refused, as
+    // when her record moved on elsewhere.
+    -bool SaveRun(HellfeatherAreaRun& run, QuaxelLedgerService& ledger)
+    {
+        if !run.Active { return false }
+        uint8 [] record
+        if !run.Game.WriteRecord(record) { return false }
+        uint64 version = (uint64)0
+        if !ledger.WriteRecord(run.CharacterId, run.RecordVersion, record, version) { return false }
+        run.RecordVersion = version
+        run.SinceSave = 0.0
+        return true
+    }
+
+    -SaveSlot(HellfeatherAreaRuns& areas, int slot, QuaxelLedgerService& ledger)
+    {
+        bool ok = false
+        if slot == 0 { ok = SaveRun(areas.A, ledger) }
+        if slot == 1 { ok = SaveRun(areas.B, ledger) }
+        if slot == 2 { ok = SaveRun(areas.C, ledger) }
+        if slot == 3 { ok = SaveRun(areas.D, ledger) }
+        if ok { areas.RecordsSaved++ }
+        else { areas.RecordsRefused++ }
+    }
+
+    // Saves every player's character, as when the server stops.
+    SaveAll(HellfeatherAreaRuns& areas, QuaxelLedgerService& ledger)
+    {
+        for s : 0; s < HellfeatherAreaRuns.Capacity; s++ {
+            if IsActive(areas, s) { SaveSlot(areas, s, ledger) }
+        }
+    }
+
+    // Her record as her area has her, for her client, when one is due: after
+    // she claims it and after her item actions. Seq is the last of those it
+    // did. False when none is due.
+    bool TakeRecordToSend(HellfeatherAreaRuns& areas, int slot, uint8 []& outRecord, uint16& outSeq)
+    {
+        if slot == 0 { return TakeRecordRun(areas.A, outRecord, outSeq) }
+        if slot == 1 { return TakeRecordRun(areas.B, outRecord, outSeq) }
+        if slot == 2 { return TakeRecordRun(areas.C, outRecord, outSeq) }
+        if slot == 3 { return TakeRecordRun(areas.D, outRecord, outSeq) }
+        return false
+    }
+
+    -bool TakeRecordRun(HellfeatherAreaRun& run, uint8 []& outRecord, uint16& outSeq)
+    {
+        if !run.Active || !run.RecordToSend { return false }
+        run.RecordToSend = false
+        outSeq = run.ItemSeq
+        return run.Game.WriteRecord(outRecord)
+    }
+
+    // The player left: her character is saved, her area stops, and its slot
+    // waits for Refill.
+    Close(HellfeatherAreaRuns& areas, uint32 clientId, QuaxelLedgerService& ledger)
+    {
+        int slot = Find(areas, clientId)
+        if slot < 0 { return }
+        SaveSlot(areas, slot, ledger)
+        if slot == 0 { areas.A.Active = false }
+        if slot == 1 { areas.B.Active = false }
+        if slot == 2 { areas.C.Active = false }
+        if slot == 3 { areas.D.Active = false }
+    }
+
+    // One step of a player's area from their command, then everything it
+    // witnessed to the ledger. Returns how many quest steps moved.
+    int Step(HellfeatherAreaRuns& areas, int slot, vec3 position, QuaxelPlayerCommand cmd, QuaxelLedgerService& ledger)
+    {
+        int fed = 0
+        int moved = 0
+        if slot == 0 { moved = StepRun(areas.A, position, cmd, ledger, fed) }
+        if slot == 1 { moved = StepRun(areas.B, position, cmd, ledger, fed) }
+        if slot == 2 { moved = StepRun(areas.C, position, cmd, ledger, fed) }
+        if slot == 3 { moved = StepRun(areas.D, position, cmd, ledger, fed) }
+        areas.SignalsFed += fed
+        areas.StepsMoved += moved
+        if SinceSaveAt(areas, slot) >= HellfeatherAreaRuns.AutosaveSeconds { SaveSlot(areas, slot, ledger) }
+        return moved
+    }
+
+    -float SinceSaveAt(HellfeatherAreaRuns& areas, int slot)
+    {
+        if slot == 0 { return areas.A.SinceSave }
+        if slot == 1 { return areas.B.SinceSave }
+        if slot == 2 { return areas.C.SinceSave }
+        if slot == 3 { return areas.D.SinceSave }
+        return 0.0
+    }
+
+    -int StepRun(HellfeatherAreaRun& run, vec3 position, QuaxelPlayerCommand cmd, QuaxelLedgerService& ledger, int& fed)
+    {
+        // Mid-trip she has no ground yet; the trip's steps come first.
+        if !run.Active || run.Game.TripPending { return 0 }
+        bool newAction = cmd.ActionSeq != run.LastActionSeq
+        run.LastActionSeq = cmd.ActionSeq
+        run.Game.StepPuppet(run.World, position, cmd, newAction)
+        run.SinceSave += (float)Quaxel.FixedDeltaSeconds()
+        int moved = 0
+        for s : 0; s < run.Game.QuestSignals.Len; s++ {
+            HellfeatherQuestSignal signal = run.Game.QuestSignals[s]
+            moved += HellfeatherQuestBook.Feed(ledger, run.CharacterId, signal)
+            fed++
+        }
+        run.Game.QuestSignals.Clear()
+        return moved
+    }
+
+    // A trip a player asked for, started in their own area from where the
+    // server has them (HellfeatherGame.PuppetTravel). False if refused.
+    bool BeginTravel(HellfeatherAreaRuns& areas, int slot, vec3 position, HellfeatherTravelKind kind, int index)
+    {
+        if slot == 0 && areas.A.Active { return areas.A.Game.PuppetTravel(areas.A.World, position, kind, index) }
+        if slot == 1 && areas.B.Active { return areas.B.Game.PuppetTravel(areas.B.World, position, kind, index) }
+        if slot == 2 && areas.C.Active { return areas.C.Game.PuppetTravel(areas.C.World, position, kind, index) }
+        if slot == 3 && areas.D.Active { return areas.D.Game.PuppetTravel(areas.D.World, position, kind, index) }
+        return false
+    }
+
+    // One step of a started trip's ground (StepTrip). Travelling while it is
+    // still being built; then Arrived, with where it put them, or Failed.
+    int StepTravel(HellfeatherAreaRuns& areas, int slot, int& outRealm, vec3& outLanding)
+    {
+        if slot == 0 { return StepTravelRun(areas.A, outRealm, outLanding) }
+        if slot == 1 { return StepTravelRun(areas.B, outRealm, outLanding) }
+        if slot == 2 { return StepTravelRun(areas.C, outRealm, outLanding) }
+        if slot == 3 { return StepTravelRun(areas.D, outRealm, outLanding) }
+        return HellfeatherAreaRuns.TripFailed
+    }
+
+    -int StepTravelRun(HellfeatherAreaRun& run, int& outRealm, vec3& outLanding)
+    {
+        if !run.Active { return HellfeatherAreaRuns.TripFailed }
+        if !run.Game.StepTrip(run.World, HellfeatherTravelCodec.StepBudget) { return HellfeatherAreaRuns.TripFailed }
+        if run.Game.TripPending { return HellfeatherAreaRuns.Travelling }
+        outRealm = run.Game.Terrain.Realm.Value
+        outLanding = run.World.GetPosition(run.Game.PlayerNode)
+        return HellfeatherAreaRuns.Arrived
+    }
+
+    // The level a player's area is on, or -1 without an active area.
+    int RealmAt(HellfeatherAreaRuns& areas, int slot)
+    {
+        if slot == 0 && areas.A.Active { return areas.A.Game.Terrain.Realm.Value }
+        if slot == 1 && areas.B.Active { return areas.B.Game.Terrain.Realm.Value }
+        if slot == 2 && areas.C.Active { return areas.C.Game.Terrain.Realm.Value }
+        if slot == 3 && areas.D.Active { return areas.D.Game.Terrain.Realm.Value }
+        return -1
+    }
+
+    // One move step on a player's own area's ground: for a player on a level
+    // apart from the shared one, which the shared move step knows nothing of.
+    HellfeatherMoveStepResult Move(HellfeatherAreaRuns& areas, int slot, HellfeatherMoveState state, QuaxelPlayerCommand cmd, float dt)
+    {
+        if slot == 1 { return areas.B.Game.Terrain.StepPlayerMove(state, cmd, dt) }
+        if slot == 2 { return areas.C.Game.Terrain.StepPlayerMove(state, cmd, dt) }
+        if slot == 3 { return areas.D.Game.Terrain.StepPlayerMove(state, cmd, dt) }
+        return areas.A.Game.Terrain.StepPlayerMove(state, cmd, dt)
+    }
+
+    // A reply a player chose, checked in their own area (see
+    // HellfeatherQuestService.OnTalk). Returns how many quest steps moved.
+    int Talk(HellfeatherAreaRuns& areas, int slot, HellfeatherQuestService& quests, QuaxelLedgerService& ledger, vec3 position, QuaxelQuestTalk talk)
+    {
+        int moved = 0
+        if slot == 0 && areas.A.Active { moved = quests.OnTalk(areas.A.Game, ledger, areas.A.CharacterId, position, talk) }
+        if slot == 1 && areas.B.Active { moved = quests.OnTalk(areas.B.Game, ledger, areas.B.CharacterId, position, talk) }
+        if slot == 2 && areas.C.Active { moved = quests.OnTalk(areas.C.Game, ledger, areas.C.CharacterId, position, talk) }
+        if slot == 3 && areas.D.Active { moved = quests.OnTalk(areas.D.Game, ledger, areas.D.CharacterId, position, talk) }
+        // Counted by the quest service, like every talk.
+        return moved
+    }
+}
+T{
+    // A player's area runs on the server: a talk is checked in it, and a kill
+    // made there by their command reaches the ledger.
+    AKillInAServerRunAreaMovesTheLedger()
+    {
+        HellfeatherGame shared()
+        QuaxelWorld sharedWorld()
+        shared.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(shared.Prepare(sharedWorld))
+        QuaxelLedgerService ledger
+        HellfeatherQuestService quests
+        T.IsTrue(quests.Start(shared, ledger))
+
+        HellfeatherAreaRuns areas
+        // Nothing is ready before Warm.
+        T.AreEqual(HellfeatherAreaRuns.Open(areas, (uint32)3, (uint64)77, ledger), -1)
+        vec3 start = vec3(0.0, shared.Terrain.GroundY(0.0, 0.0) + shared.PlayerRadius(), 0.0)
+        T.AreEqual(HellfeatherAreaRuns.Warm(areas, (uint32)0, start), HellfeatherAreaRuns.Capacity)
+        int run = HellfeatherAreaRuns.Open(areas, (uint32)3, (uint64)77, ledger)
+        T.AreEqual(run, 0)
+        T.AreEqual(HellfeatherAreaRuns.Open(areas, (uint32)3, (uint64)77, ledger), 0)
+        T.AreEqual(HellfeatherAreaRuns.Find(areas, (uint32)3), 0)
+        vec3 at = areas.A.World.GetPosition(areas.A.Game.PlayerNode)
+        QuaxelPlayerCommand still
+        HellfeatherAreaRuns.Step(areas, run, at, still, ledger)
+
+        // Matthew's commission, talked through her own area: the first step.
+        int matthew = areas.A.Game.People.FindPerson(HellfeatherPerson.Matthew)
+        T.IsTrue(matthew >= 0)
+        QuaxelQuestTalk talk
+        talk.Subject = HellfeatherQuestIds.Person(HellfeatherPerson.Matthew)
+        talk.Choice = HellfeatherQuestIds.Reply(HellfeatherReply.TakeCommission)
+        vec3 feet = areas.A.Game.People.Spots[matthew].Feet
+        T.AreEqual(HellfeatherAreaRuns.Talk(areas, run, quests, ledger, feet, talk), 1)
+        T.IsTrue(ledger.HasDoneQuestStep((uint64)77, HellfeatherQuestBook.Quest(0), 0))
+
+        // An enemy killed by her swings reaches the ledger as a witnessed kill.
+        int enemy = areas.A.Game.SpawnTestEnemy(areas.A.World, at + vec3(0.0, 0.0, 1.2))
+        T.IsTrue(enemy >= 0)
+        QuaxelPlayerCommand swing
+        swing.Buttons = (uint16)QuaxelCommandButtons.Primary
+        swing.AimYaw = QuaxelPlayerCommand.QuantizeYaw(0.0)
+        for i : 0; i < 600 && areas.A.Game.Enemies[enemy].Health > 0; i++ {
+            if i % 30 == 0 { swing.ActionSeq = (uint8)((int)swing.ActionSeq + 1) }
+            HellfeatherAreaRuns.Step(areas, run, at, swing, ledger)
+        }
+        T.IsTrue(areas.A.Game.Enemies[enemy].Health <= 0)
+        T.IsTrue(areas.SignalsFed > 0)
+        T.AreEqual(areas.A.Game.QuestSignals.Len, (long)0)
+
+        // A second player gets the next slot; a player who left frees theirs,
+        // which is ready again only after Refill.
+        T.AreEqual(HellfeatherAreaRuns.Open(areas, (uint32)4, (uint64)78, ledger), 1)
+        HellfeatherAreaRuns.Close(areas, (uint32)3, ledger)
+        T.AreEqual(HellfeatherAreaRuns.Find(areas, (uint32)3), -1)
+        T.AreEqual(HellfeatherAreaRuns.Step(areas, run, at, still, ledger), 0)
+        T.AreEqual(HellfeatherAreaRuns.Open(areas, (uint32)5, (uint64)79, ledger), 2)
+        T.IsTrue(HellfeatherAreaRuns.Refill(areas, (uint32)0, start))
+        T.IsFalse(HellfeatherAreaRuns.Refill(areas, (uint32)0, start))
+        T.AreEqual(areas.A.Game.QuestSignals.Len, (long)0)
+        T.AreEqual(HellfeatherAreaRuns.Open(areas, (uint32)6, (uint64)80, ledger), 0)
+    }
+}
+T{
+    // Her character is the ledger's record: made at her first visit, saved
+    // when she leaves, and loaded into her area when she comes back.
+    HerCharacterComesFromTheLedgerAndGoesBackToIt()
+    {
+        HellfeatherGame shared()
+        QuaxelWorld sharedWorld()
+        shared.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(shared.Prepare(sharedWorld))
+        QuaxelLedgerService ledger
+        vec3 start = vec3(0.0, shared.Terrain.GroundY(0.0, 0.0) + shared.PlayerRadius(), 0.0)
+        HellfeatherAreaRuns areas
+        T.AreEqual(HellfeatherAreaRuns.Warm(areas, (uint32)0, start), HellfeatherAreaRuns.Capacity)
+
+        // First visit: no record, so one is made, and her client gets it.
+        T.IsFalse(ledger.HasRecord((uint64)90))
+        int run = HellfeatherAreaRuns.Open(areas, (uint32)1, (uint64)90, ledger)
+        T.AreEqual(run, 0)
+        T.AreEqual(areas.RecordsMade, 1)
+        T.IsTrue(ledger.HasRecord((uint64)90))
+        uint8 [] sent
+        uint16 seq = (uint16)9
+        T.IsTrue(HellfeatherAreaRuns.TakeRecordToSend(areas, run, sent, seq))
+        T.IsTrue(sent.Len > 0)
+        T.AreEqual(seq, (uint16)0)
+        T.IsFalse(HellfeatherAreaRuns.TakeRecordToSend(areas, run, sent, seq))
+        // An item action from her client is done in her area and her items go back.
+        HellfeatherItemAction stow
+        stow.Seq = (uint16)4
+        stow.Kind = HellfeatherItemActionKind.Stow
+        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, run, stow))
+        T.IsTrue(HellfeatherAreaRuns.TakeRecordToSend(areas, run, sent, seq))
+        T.AreEqual(seq, (uint16)4)
+        // The same character can't play in two areas at once.
+        T.AreEqual(HellfeatherAreaRuns.Open(areas, (uint32)2, (uint64)90, ledger), -1)
+
+        // What she earns in her area goes back to the ledger when she leaves.
+        areas.A.Game.Inventory.Items.Gold = 4321
+        areas.A.Game.Passives.Level.Gain(500)
+        int level = areas.A.Game.Passives.Level.Level
+        T.IsTrue(level > 1)
+        HellfeatherAreaRuns.Close(areas, (uint32)1, ledger)
+        T.AreEqual(areas.RecordsSaved, 1)
+
+        // Back again, in another slot: her character is loaded from it.
+        int back = HellfeatherAreaRuns.Open(areas, (uint32)3, (uint64)90, ledger)
+        T.AreEqual(back, 1)
+        T.AreEqual(areas.RecordsLoaded, 1)
+        T.AreEqual(areas.B.Game.Inventory.Items.Gold, 4321)
+        T.AreEqual(areas.B.Game.Passives.Level.Level, level)
+
+        // Her record moved on elsewhere: this area's stale copy can't overwrite it.
+        uint8 [] other
+        uint64 version = (uint64)0
+        T.IsTrue(ledger.ReadRecord((uint64)90, other, version))
+        uint64 newer = (uint64)0
+        T.IsTrue(ledger.WriteRecord((uint64)90, version, other, newer))
+        int refusedBefore = areas.RecordsRefused
+        HellfeatherAreaRuns.SaveAll(areas, ledger)
+        T.AreEqual(areas.RecordsRefused, refusedBefore + 1)
+    }
+}

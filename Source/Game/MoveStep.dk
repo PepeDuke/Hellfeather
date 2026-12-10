@@ -1,0 +1,261 @@
+// Pure, deterministic player movement step shared by offline single-player,
+// client-side prediction/reconciliation, and headless servers (Multiplayer.md section 6).
+//
+// Zero hidden inputs: no camera, no mouse, no RNG, no globals, no HellfeatherGame
+// reference. Everything affecting the next tick's position lives in HellfeatherMoveState,
+// QuaxelPlayerCommand, and read-only terrain collision (MoveCircle + GroundY).
+
+HellfeatherMoveMode : uint8
+#@{
+    Normal,
+    Dash,
+    Thrust,
+    ForcedKnockback,
+    Teleport
+}
+
+// Complete simulation state required to advance player position by one fixed 60 Hz tick.
+HellfeatherMoveState
+{
+    vec3 Position
+    vec3 Velocity
+    uint16 Yaw
+    uint16 TeleportCounter
+    HellfeatherMoveMode Mode = HellfeatherMoveMode.Normal
+    float DashSeconds
+    vec3 DashDirection
+    float ThrustSeconds
+    vec3 ThrustDirection
+    // Current effective speed caps (computed from stats, slow, hindered pace).
+    float MaxSpeed = 4.0
+    float DashSpeed = 14.0
+    float ThrustSpeed = 12.0
+    float PlayerRadius = 0.5
+    // True when frozen, dazed, or in a close-up conversation.
+    bool Held
+    // Mirrors active turn_180 pivot braking state and cooldown for exact acceleration parity.
+    bool PivotBraking
+    float TurnCooldown
+
+    QuaxelNetMoveState ToNetMoveState()
+    {
+        QuaxelNetMoveState net
+        net.Position = Position
+        net.Velocity = Velocity
+        net.Yaw = Yaw
+        net.TeleportCounter = TeleportCounter
+        return net
+    }
+
+    ApplyNetMoveState(QuaxelNetMoveState net)
+    {
+        Position = net.Position
+        Velocity = net.Velocity
+        Yaw = net.Yaw
+        TeleportCounter = net.TeleportCounter
+    }
+
+    uint64 Hash()
+    {
+        return QuaxelMoveStateHash.Of(ToNetMoveState())
+    }
+
+    uint64 HashExact()
+    {
+        return QuaxelMoveStateHash.OfExact(ToNetMoveState())
+    }
+}
+
+HellfeatherMoveStepResult
+{
+    HellfeatherMoveState Next
+    vec3 BeforePosition
+    bool DidDashStep
+    bool DidThrustStep
+    bool ThrustEnded
+    bool ThrustBlocked
+    bool PivotStarted
+}
+
+// Internal movement displacement plan between velocity integration and terrain collision.
+HellfeatherMovePlan
+{
+    HellfeatherMoveState State
+    vec3 Direction
+    vec3 Displacement
+    float StepDuration
+    float PlannedSpeed
+    bool DidDashStep
+    bool DidThrustStep
+    bool PivotStarted
+}
+
+HellfeatherMoveStep
+#{
+    // Phase 1 of pure MoveStep: compute next velocity and requested terrain displacement.
+    HellfeatherMovePlan Begin(HellfeatherMoveState state, QuaxelPlayerCommand cmd, float deltaSeconds)
+    {
+        HellfeatherMovePlan plan
+        HellfeatherMoveState next = state
+        next.Yaw = cmd.AimYaw
+        if next.TurnCooldown > 0.0 {
+            next.TurnCooldown = Math.Max(0.0, next.TurnCooldown - deltaSeconds)
+        }
+
+        vec3 direction = next.Held ? vec3(0.0, 0.0, 0.0) | cmd.MoveDirection()
+        if next.Held {
+            next.Velocity = vec3(0.0, 0.0, 0.0)
+        }
+        plan.Direction = direction
+
+        if next.ThrustSeconds > 0.0 {
+            plan.DidThrustStep = true
+            next.Mode = HellfeatherMoveMode.Thrust
+            float step = Math.Min(deltaSeconds, next.ThrustSeconds)
+            plan.StepDuration = step
+            plan.PlannedSpeed = next.ThrustSpeed
+            plan.Displacement = next.ThrustDirection * (next.ThrustSpeed * step)
+            plan.State = next
+            return plan
+        }
+
+        if next.DashSeconds > 0.0 {
+            plan.DidDashStep = true
+            next.Mode = HellfeatherMoveMode.Dash
+            float step = Math.Min(deltaSeconds, next.DashSeconds)
+            plan.StepDuration = step
+            plan.PlannedSpeed = next.DashSpeed
+            plan.Displacement = next.DashDirection * (next.DashSpeed * step)
+            plan.State = next
+            return plan
+        }
+
+        // Normal 2D ground locomotion with acceleration, deceleration, and 180-degree pivot braking.
+        next.Mode = HellfeatherMoveMode.Normal
+        float curSpeed = Math.Hypot(next.Velocity.X, next.Velocity.Z)
+        float inputLen = Math.Hypot(direction.X, direction.Z)
+        if inputLen > 0.01 && next.MaxSpeed > 0.01 {
+            vec3 wantDir = vec3(direction.X / inputLen, 0.0, direction.Z / inputLen)
+            if curSpeed >= next.MaxSpeed * HellfeatherLocomotionConfig.PivotMinSpeedRatio && next.TurnCooldown <= 0.0 {
+                vec3 velDir = vec3(next.Velocity.X / curSpeed, 0.0, next.Velocity.Z / curSpeed)
+                if Math.Abs(QuaxelAngle.SignedAngleXZ(velDir, wantDir)) >= HellfeatherLocomotionConfig.PivotAngleRad {
+                    next.PivotBraking = true
+                    next.TurnCooldown = 0.35
+                    plan.PivotStarted = true
+                }
+            }
+            vec3 target = wantDir * next.MaxSpeed
+            bool brakingIntoPivot = next.PivotBraking && (next.Velocity.X * wantDir.X + next.Velocity.Z * wantDir.Z) < 0.0
+            if !brakingIntoPivot && next.TurnCooldown <= 0.0 {
+                next.PivotBraking = false
+            }
+            float rate = brakingIntoPivot ? HellfeatherLocomotionConfig.PivotDeceleration | HellfeatherLocomotionConfig.Acceleration
+            vec3 delta = vec3(target.X - next.Velocity.X, 0.0, target.Z - next.Velocity.Z)
+            float dist = Math.Hypot(delta.X, delta.Z)
+            float stepVel = rate * deltaSeconds
+            if dist <= stepVel {
+                next.Velocity = target
+            } else {
+                next.Velocity = vec3(next.Velocity.X + delta.X / dist * stepVel, 0.0, next.Velocity.Z + delta.Z / dist * stepVel)
+            }
+        } else {
+            float drop = HellfeatherLocomotionConfig.Deceleration * deltaSeconds
+            if curSpeed <= drop || curSpeed <= HellfeatherLocomotionConfig.IdleSpeedThreshold {
+                next.Velocity = vec3(0.0, 0.0, 0.0)
+                next.PivotBraking = false
+            } else {
+                float nextSpeed = curSpeed - drop
+                next.Velocity = vec3(next.Velocity.X / curSpeed * nextSpeed, 0.0, next.Velocity.Z / curSpeed * nextSpeed)
+            }
+        }
+
+        float vSpeed = Math.Hypot(next.Velocity.X, next.Velocity.Z)
+        plan.StepDuration = deltaSeconds
+        plan.PlannedSpeed = vSpeed
+        if vSpeed > 0.001 {
+            vec3 vDir = vec3(next.Velocity.X / vSpeed, 0.0, next.Velocity.Z / vSpeed)
+            plan.Displacement = vDir * (vSpeed * deltaSeconds)
+        } else {
+            plan.Displacement = vec3(0.0, 0.0, 0.0)
+        }
+        plan.State = next
+        return plan
+    }
+
+    // Phase 2 of pure MoveStep: ease ground height, clamp wall-slide velocity, and finalize timers.
+    HellfeatherMoveStepResult Finish(HellfeatherMovePlan plan, vec3 movedXZ, float groundY, float deltaSeconds)
+    {
+        HellfeatherMoveStepResult result
+        result.BeforePosition = plan.State.Position
+        result.DidDashStep = plan.DidDashStep
+        result.DidThrustStep = plan.DidThrustStep
+        result.PivotStarted = plan.PivotStarted
+
+        HellfeatherMoveState next = plan.State
+        vec3 resolved = movedXZ
+        resolved.Y = Math.Lerp(next.Position.Y, groundY + next.PlayerRadius, Math.Min(1.0, plan.StepDuration * 14.0))
+        next.Position = resolved
+
+        if plan.DidThrustStep {
+            next.ThrustSeconds -= deltaSeconds
+            bool blocked = Math.Hypot(next.Position.X - result.BeforePosition.X, next.Position.Z - result.BeforePosition.Z) < next.ThrustSpeed * plan.StepDuration * 0.25
+            result.ThrustBlocked = blocked
+            if next.ThrustSeconds <= 0.0 || blocked {
+                next.ThrustSeconds = 0.0
+                result.ThrustEnded = true
+                next.Mode = HellfeatherMoveMode.Normal
+                next.Velocity = plan.Direction * next.MaxSpeed
+            } else {
+                next.Velocity = next.ThrustDirection * next.ThrustSpeed
+            }
+            result.Next = next
+            return result
+        }
+
+        if plan.DidDashStep {
+            next.DashSeconds -= deltaSeconds
+            if next.DashSeconds <= 0.0 {
+                next.DashSeconds = 0.0
+                next.Mode = HellfeatherMoveMode.Normal
+                next.Velocity = plan.Direction * next.MaxSpeed
+            } else {
+                next.Velocity = next.DashDirection * next.MaxSpeed
+            }
+            result.Next = next
+            return result
+        }
+
+        if plan.PlannedSpeed > 0.001 && deltaSeconds > 0.0001 {
+            vec3 actual = vec3(next.Position.X - result.BeforePosition.X, 0.0, next.Position.Z - result.BeforePosition.Z)
+            float actualSpeed = Math.Hypot(actual.X, actual.Z) / deltaSeconds
+            if actualSpeed < plan.PlannedSpeed * 0.85 {
+                next.Velocity = vec3(actual.X / deltaSeconds, 0.0, actual.Z / deltaSeconds)
+            }
+        }
+
+        result.Next = next
+        return result
+    }
+
+    // Pure movement function for any standalone QuaxelTerrain instance (server/tests).
+    HellfeatherMoveStepResult Step(HellfeatherMoveState state, QuaxelPlayerCommand cmd, QuaxelTerrain& terrain, float deltaSeconds)
+    {
+        HellfeatherMovePlan plan = Begin(state, cmd, deltaSeconds)
+        vec3 moved = terrain.MoveCircle(plan.State.Position, plan.Displacement, plan.State.PlayerRadius)
+        float groundY = terrain.GroundY(moved.X, moved.Z)
+        return Finish(plan, moved, groundY, deltaSeconds)
+    }
+}
+
+HellfeatherTerrain : QuaxelTerrain
+{
+    // Calls the exact same pure MoveStep directly on HellfeatherGame.Terrain without
+    // exposing a tracked container field by reference.
+    HellfeatherMoveStepResult StepPlayerMove(HellfeatherMoveState state, QuaxelPlayerCommand cmd, float deltaSeconds)
+    {
+        HellfeatherMovePlan plan = HellfeatherMoveStep.Begin(state, cmd, deltaSeconds)
+        vec3 moved = MoveCircle(plan.State.Position, plan.Displacement, plan.State.PlayerRadius)
+        float groundY = GroundY(moved.X, moved.Z)
+        return HellfeatherMoveStep.Finish(plan, moved, groundY, deltaSeconds)
+    }
+}

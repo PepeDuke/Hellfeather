@@ -7,12 +7,16 @@
 
 HellfeatherCharacterAction : int
 #@{
-    None, Select, Continue, NewCharacter, ConfirmDelete, ExitGame, Options
+    None, Select, Continue, NewCharacter, ConfirmDelete, ExitGame, Options,
+    // Back to the start screen; online, logging out.
+    Back
 }
 
 HellfeatherCharacterMenu
 {
     HellfeatherSaveSummary [] Rows
+    // Listing her characters on the server rather than saves on disk.
+    bool Online
     // The chosen row, or -1 when there are no characters.
     int Selected = -1
     // True while asking whether to delete the chosen character.
@@ -51,9 +55,28 @@ HellfeatherCharacterMenu
         return was
     }
 
+    // Her characters on the server, as it listed them, keeping the chosen one
+    // chosen (or choosing the one with Prefer's id, as after making her).
+    ShowOnline(HellfeatherSaveSummary []& rows, uint64 prefer)
+    {
+        uint64 keep = prefer != (uint64)0 ? prefer | SelectedCharacterId()
+        Online = true
+        Rows.Clear()
+        for row : rows { Rows += row }
+        Selected = Rows.Len > 0 ? 0 | -1
+        for i : 0; i < Rows.Len; i++ {
+            if Rows[i].CharacterId == keep { Selected = i }
+        }
+        Confirming = false
+    }
+
+    // The chosen character's id on the server, or 0.
+    uint64 SelectedCharacterId() { return Selected >= 0 && Selected < Rows.Len ? Rows[Selected].CharacterId | (uint64)0 }
+
     // Reads every slot and chooses Slot's row, or the newest.
     Refresh(int slot)
     {
+        Online = false
         Rows.Clear()
         for each : 1; each <= HellfeatherSaves.Slots; each++ {
             if !HellfeatherSaves.Exists(each) { continue }
@@ -88,7 +111,7 @@ HellfeatherCharacterMenu
 
     bool SelectedReadable() { return Selected >= 0 && Selected < Rows.Len && Rows[Selected].Readable }
 
-    bool Full() { return Rows.Len >= HellfeatherSaves.Slots }
+    bool Full() { return Rows.Len >= (Online ? HellfeatherRosterCodec.MaxCharacters | HellfeatherSaves.Slots) }
 
     // W, S and the arrows choose a character, Enter or Space continues it (or
     // starts a new one when there is none), Delete asks to delete it and
@@ -116,6 +139,10 @@ HellfeatherCharacterMenu
                 Clicked = true
             }
             return HellfeatherCharacterAction.None
+        }
+        if escaped {
+            Clicked = true
+            return HellfeatherCharacterAction.Back
         }
         int count = (int)Rows.Len
         if count > 0 && (upPressed || downPressed) {
@@ -164,7 +191,7 @@ HellfeatherCharacterMenu
         if Rows.Len == 0 {
             if Button(ui, middle, under, buttonWide, "New Character", true, px, py, pressed) { asked = HellfeatherCharacterAction.NewCharacter }
             if Button(ui, middle, under + step, buttonWide, "Options", false, px, py, pressed) { asked = HellfeatherCharacterAction.Options }
-            if Button(ui, middle, under + 2 * step, buttonWide, "Exit Game", false, px, py, pressed) { asked = HellfeatherCharacterAction.ExitGame }
+            if Button(ui, middle, under + 2 * step, buttonWide, "Back", false, px, py, pressed) { asked = HellfeatherCharacterAction.Back }
             if Length(Notice) > 0 { Centered(ui, gridWidth, under + 3 * step + 4, Notice, 0xFFC8A070) }
             return asked
         }
@@ -178,7 +205,7 @@ HellfeatherCharacterMenu
         int panelBottom = gridHeight - HellfeatherCharacterMenu.Margin
         ui.OverlayRect(left - 1, top - 1, wide + 2, panelBottom - top + 2, 0xFF4A3C30)
         ui.OverlayRect(left, top, wide, panelBottom - top, 0xD80C0A09)
-        ui.OverlayText(left + 6, top + 5, "Characters", 0xFFE0B860)
+        ui.OverlayText(left + 6, top + 5, Online ? "Characters online" | "Characters on this PC", 0xFFE0B860)
         for i : 0; i < Rows.Len; i++ {
             int y = top + 18 + i * rowTall
             bool over = !Confirming && Inside(px, py, left + 3, y, wide - 6, rowTall - 2)
@@ -197,12 +224,12 @@ HellfeatherCharacterMenu
         }
         int exitY = panelBottom - 4 - HellfeatherMenu.ButtonHeight
         if Button(ui, left + 3, exitY - HellfeatherMenu.ButtonHeight - 4, wide - 6, "Options", false, px, py, pressed) { asked = HellfeatherCharacterAction.Options }
-        if Button(ui, left + 3, exitY, wide - 6, "Exit Game", false, px, py, pressed) { asked = HellfeatherCharacterAction.ExitGame }
+        if Button(ui, left + 3, exitY, wide - 6, Online ? "Log out" | "Back", false, px, py, pressed) { asked = HellfeatherCharacterAction.Back }
 
         // Under the warrior in the middle: Continue and Delete for the chosen one.
         if Selected >= 0 {
             if SelectedReadable() {
-                if Button(ui, middle, under, buttonWide, "Continue", true, px, py, pressed) { asked = HellfeatherCharacterAction.Continue }
+                if Button(ui, middle, under, buttonWide, Online ? "Play" | "Continue", true, px, py, pressed) { asked = HellfeatherCharacterAction.Continue }
             }
             else { Centered(ui, gridWidth, under + 4, "This save cannot be read", 0xFFC86450) }
             if Button(ui, middle, under + step, buttonWide, "Delete Character", false, px, py, pressed) && !Confirming { Confirming = true }
@@ -230,7 +257,7 @@ HellfeatherCharacterMenu
         Centered(ui, gridWidth, y + 8, "Delete this character?", 0xFFE0B860)
         if Selected >= 0 && Selected < Rows.Len {
             HellfeatherSaveSummary row = Rows[Selected]
-            Centered(ui, gridWidth, y + 20, "Wren, level " + QuaxelUi.FormatInt(row.Level) + ", " + row.Played(), 0xFFB8A888)
+            Centered(ui, gridWidth, y + 20, HellfeatherNames.Full(row.Nickname) + ", level " + QuaxelUi.FormatInt(row.Level), 0xFFB8A888)
         }
         Centered(ui, gridWidth, y + 31, "This cannot be undone.", 0xFF8A7A6A)
         int buttonWide = 80
@@ -254,11 +281,20 @@ HellfeatherCharacterMenu
             ui.OverlayText(x + 5, y + 12, "Slot " + QuaxelUi.FormatInt(row.Slot), 0xFF7A6E60)
             return
         }
-        ui.OverlayText(x + 5, y + 4, "Wren", chosen ? (uint)0xFFF4D894 | (uint)0xFFD0C0A0)
-        string level = "Level " + QuaxelUi.FormatInt(row.Level)
-        ui.OverlayText(x + w - 5 - (int)Length(level) * 6 + 1, y + 4, level, chosen ? (uint)0xFFE0B860 | (uint)0xFFA89880)
-        ui.OverlayText(x + 5, y + 12, row.Place(), 0xFF8A7E70)
+        // Her name across the top; her level, where she is and time played under it.
+        ui.OverlayText(x + 5, y + 4, HellfeatherNames.Full(row.Nickname), chosen ? (uint)0xFFF4D894 | (uint)0xFFD0C0A0)
+        string level = "Lv " + QuaxelUi.FormatInt(row.Level)
+        ui.OverlayText(x + 5, y + 12, level, chosen ? (uint)0xFFE0B860 | (uint)0xFFA89880)
+        int placeX = x + 5 + ((int)Length(level) + 1) * 6
         string played = row.Played()
+        int room = (x + w - 5 - (int)Length(played) * 6 - 6 - placeX) / 6
+        string place = row.Place()
+        if (int)Length(place) > room && room > 1 {
+            string cut = ""
+            for i : (long)0; i < (long)(room - 1); i++ { cut = cut + (string)char((int)CodeUnitAt(place, i)) }
+            place = cut + "."
+        }
+        if room > 1 { ui.OverlayText(placeX, y + 12, place, 0xFF8A7E70) }
         ui.OverlayText(x + w - 5 - (int)Length(played) * 6 + 1, y + 12, played, 0xFF6E6458)
     }
 
@@ -293,7 +329,7 @@ HellfeatherCharacterMenu
 }
 #{
     #int Margin = 10
-    #int ListWidth = 150
+    #int ListWidth = 180
     #int RowHeight = 23
     // The least room between a button's label and its edges.
     #int LabelPadding = 6
@@ -322,7 +358,7 @@ T{
         T.AreEqual(menu.Draw(ui, 960, 540, 480, optionsY * 2, true), HellfeatherCharacterAction.Options)
         int exitY = under + 2 * (HellfeatherMenu.ButtonHeight + 5) + 7
         menu.Draw(ui, 960, 540, 480, exitY * 2, false)
-        T.AreEqual(menu.Draw(ui, 960, 540, 480, exitY * 2, true), HellfeatherCharacterAction.ExitGame)
+        T.AreEqual(menu.Draw(ui, 960, 540, 480, exitY * 2, true), HellfeatherCharacterAction.Back)
     }
 
     ButtonsSignalTheirHoverAndClick()

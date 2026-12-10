@@ -12,6 +12,9 @@ HellfeatherConsoleLine
 HellfeatherConsole
 {
     bool Open
+    // Set by the game each frame while she plays online: cheat commands are
+    // refused, offered by no completion, and the title says they are off.
+    bool Online
     string Buffer = ""
     // Recent log lines shown above the prompt.
     HellfeatherConsoleLine [] Lines
@@ -137,6 +140,9 @@ HellfeatherConsole
         return submitted
     }
 
+    // Whether cheat commands work: built in, and only offline.
+    bool CheatsOn() { return HellfeatherConsole.CheatsEnabled() && !Online }
+
     -AppendChar(int code)
     {
         if Length(Buffer) >= HellfeatherConsole.MaxInput { return }
@@ -161,8 +167,8 @@ HellfeatherConsole
         if tokens.Len == 0 { return }
         string cmd = HellfeatherConsole.NormalizeName(tokens[0])
         if tokens.Len == 1 {
-            if HellfeatherConsole.StartsWith("give", cmd) && HellfeatherConsole.CheatsEnabled() { Buffer = "give " }
-            else if HellfeatherConsole.StartsWith("testmode", cmd) && HellfeatherConsole.CheatsEnabled() { Buffer = "testmode" }
+            if HellfeatherConsole.StartsWith("give", cmd) && CheatsOn() { Buffer = "give " }
+            else if HellfeatherConsole.StartsWith("testmode", cmd) && CheatsOn() { Buffer = "testmode" }
             else if HellfeatherConsole.StartsWith("items", cmd) { Buffer = "items " }
             else if HellfeatherConsole.StartsWith("help", cmd) { Buffer = "help" }
             else if HellfeatherConsole.StartsWith("clear", cmd) { Buffer = "clear" }
@@ -203,7 +209,7 @@ HellfeatherConsole
         ui.OverlayRect(0, 0, gridWidth, totalHeight, 0xEC0C0A09)
         ui.OverlayRect(0, totalHeight, gridWidth, 1, 0xFF7A6345)
         // Header strip.
-        string title = HellfeatherConsole.CheatsEnabled() ? "COMMAND LINE" | "COMMAND LINE [CHEATS OFF]"
+        string title = CheatsOn() ? "COMMAND LINE" | (Online ? "COMMAND LINE [CHEATS OFF ONLINE]" | "COMMAND LINE [CHEATS OFF]")
         ui.OverlayText(pad, 3, title, 0xFFE0B860)
         string hint = "~ / Esc close  Tab complete"
         int hintX = Math.Max(pad + (int)Length(title) * 6 + 12, gridWidth - (int)Length(hint) * 6 - pad)
@@ -387,6 +393,9 @@ HellfeatherGame : QuaxelGameInstance
     // Returns true while the console is open and owns keyboard input.
     -bool StepConsole(QuaxelWorld& world, QuaxelInputState& input, float deltaSeconds)
     {
+        // Online, the server decides everything: no cheats, no test mode.
+        Console.Online = PlaysOnline()
+        if Console.Online && TestMode { SetTestMode(false) }
         bool tilde = input.Down[HellfeatherKeys.Tilde]
         bool togglePressed = tilde && !TildeKeyHeld
         TildeKeyHeld = tilde
@@ -401,6 +410,9 @@ HellfeatherGame : QuaxelGameInstance
         SyncConsoleKeys(input)
         return true
     }
+
+    // One step of the console, for tests: StepConsole is protected.
+    bool StepConsoleForTest(QuaxelWorld& world, QuaxelInputState& input) { return StepConsole(world, input, 0.016) }
 
     // Keeps edge-triggered gameplay keys synced while typing so releasing a
     // letter right after closing the console does not toggle HUD panels.
@@ -432,6 +444,8 @@ HellfeatherGame : QuaxelGameInstance
             Console.AddLine("Commands: help, clear, items [filter], give <item_name> [count], testmode [on|off]", HellfeatherConsole.InfoColor)
             if !HellfeatherConsole.CheatsEnabled() {
                 Console.AddLine("Note: CHEATS_ENABLED is 0 (cheat commands disabled)", HellfeatherConsole.ErrorColor)
+            } else if PlaysOnline() {
+                Console.AddLine("Note: give and testmode work only offline", HellfeatherConsole.ErrorColor)
             }
             return true
         }
@@ -459,6 +473,10 @@ HellfeatherGame : QuaxelGameInstance
             if total == 0 { Console.AddLine("No matching items", HellfeatherConsole.ErrorColor) }
             else if total > shown { Console.AddLine("... " + QuaxelUi.FormatInt(total - shown) + " more (pass a filter, e.g. items rune)", HellfeatherConsole.InfoColor) }
             return true
+        }
+        if (cmd == "give" || cmd == "testmode") && PlaysOnline() {
+            Console.AddLine("Cheats work only offline", HellfeatherConsole.ErrorColor)
+            return false
         }
         if cmd == "give" {
             return ExecuteGiveCommand(world, tokens)
@@ -672,5 +690,87 @@ T{
         game.Simulate(world, input, 1)
         T.IsFalse(game.Console.Open)
         T.AreEqual(game.Screen, HellfeatherScreen.Playing)
+    }
+
+    // Online the server decides what she has: no give, no test mode, and a
+    // test mode left on from offline play switches off.
+    CheatsWorkOnlyOffline()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.IsFalse(game.PlaysOnline())
+        T.IsTrue(game.ExecuteConsoleCommand(world, "testmode on"))
+        T.IsTrue(game.TestMode)
+        game.GameNetRole = QuaxelNetRole.Client
+        T.IsTrue(game.PlaysOnline())
+        long before = game.Ground.Entries.Len
+        T.IsFalse(game.ExecuteConsoleCommand(world, "give gold 500"))
+        T.AreEqual(game.Ground.Entries.Len, before)
+        T.IsFalse(game.ExecuteConsoleCommand(world, "testmode on"))
+        // The next step with the console takes test mode away.
+        QuaxelInputState input
+        input.Down[HellfeatherKeys.Tilde] = true
+        game.StepConsoleForTest(world, input)
+        T.IsFalse(game.TestMode)
+        T.IsTrue(game.Console.Online)
+        T.IsFalse(game.Console.CheatsOn())
+        T.IsFalse(game.Actions.Slots.Known[HellfeatherAction.Fireball])
+        // Commands that change nothing still work.
+        T.IsTrue(game.ExecuteConsoleCommand(world, "help"))
+        T.IsTrue(game.ExecuteConsoleCommand(world, "items rune"))
+    }
+
+    // The command-line shortcuts that give or move her are dropped online,
+    // and kept offline.
+    StartFlagsWorkOnlyOffline()
+    {
+        HellfeatherGame offline()
+        offline.HoardOnStart = true
+        offline.ElementsOnStart = true
+        offline.StartAt = "edda"
+        T.IsFalse(offline.DropOfflineOnlyFlags())
+        T.IsTrue(offline.HoardOnStart)
+        T.AreEqual(offline.StartAt, "edda")
+        HellfeatherGame online()
+        online.GameNetRole = QuaxelNetRole.Client
+        online.HoardOnStart = true
+        online.ElementsOnStart = true
+        online.StartAt = "edda"
+        online.Featherfall.Timer = 4.0
+        T.IsTrue(online.DropOfflineOnlyFlags())
+        T.IsFalse(online.HoardOnStart)
+        T.IsFalse(online.ElementsOnStart)
+        T.AreEqual(online.StartAt, "")
+        T.IsTrue(online.Featherfall.Timer > 4.0)
+    }
+
+    // A movie script's commands give items, levels and god mode: refused
+    // online, before they change anything.
+    MovieScriptsRunOnlyOffline()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelShotArgs give
+        give.Words += "give"
+        give.Words += "ring"
+        long before = game.Ground.Entries.Len
+        T.IsTrue(game.ShotCommand(world, give))
+        T.AreEqual(game.Ground.Entries.Len, before + (long)1)
+        game.GameNetRole = QuaxelNetRole.Client
+        QuaxelShotArgs again
+        again.Words += "give"
+        again.Words += "ring"
+        T.IsFalse(game.ShotCommand(world, again))
+        T.IsTrue(Length(again.Error) > 0)
+        T.AreEqual(game.Ground.Entries.Len, before + (long)1)
+        QuaxelShotArgs level
+        level.Words += "level"
+        level.Words += "30"
+        T.IsFalse(game.ShotSetup(level))
+        T.IsTrue(game.Passives.Level.Level < 30)
+        game.ShotGod = true
+        T.IsFalse(game.PlayerInvulnerable())
     }
 }

@@ -1,0 +1,205 @@
+// Online, a trip to another level is the server's (QuaxelPacketKind.Travel).
+// Her client asks with what she used: a lit waypoint she chose, or a spot (a
+// door, stairs, an exit, a road, a portal). The server makes the same trip in
+// its copy of her game (PuppetTravel), with the game's own checks: the fire
+// is lit and she stands at one, the spot is in reach and leads somewhere.
+// It answers with where the trip put her; her client then makes the trip
+// itself and stands where the server says. Until the answer she waits on the
+// loading screen. Offline nothing here runs.
+
+HellfeatherTravelKind : int
+#@{
+    Waypoint, Spot
+}
+
+// What the server answers: whether she went, and where she is now.
+HellfeatherTravelAnswer
+{
+    bool Accepted
+    uint16 TeleportCounter
+    int Realm
+    vec3 Landing
+}
+
+HellfeatherTravelCodec
+#{
+    #int Ask = 1
+    #int Answer = 2
+    #int AskLength = 4
+    #int AnswerLength = 18
+    // How far from a lit fire or a spot she may be when the server makes the
+    // trip, in metres: the game's reach and room for where she moved since.
+    #float Slack = 1.5
+    // How much of a trip's new ground the server builds a step
+    // (QuaxelTerrain.Stream's budget).
+    #int StepBudget = 2048
+
+    int EncodeAsk(HellfeatherTravelKind kind, int index, uint8 [256]& outBuf)
+    {
+        outBuf[0] = (uint8)HellfeatherTravelCodec.Ask
+        outBuf[1] = (uint8)kind.Value
+        outBuf[2] = (uint8)(index & 255)
+        outBuf[3] = (uint8)((index >> 8) & 255)
+        return HellfeatherTravelCodec.AskLength
+    }
+
+    bool DecodeAsk(uint8 [256]& buf, int length, HellfeatherTravelKind& outKind, int& outIndex)
+    {
+        if length != HellfeatherTravelCodec.AskLength || (int)buf[0] != HellfeatherTravelCodec.Ask { return false }
+        int kind = (int)buf[1]
+        if !IsValid((HellfeatherTravelKind)kind) { return false }
+        outKind = (HellfeatherTravelKind)kind
+        outIndex = (int)buf[2] | ((int)buf[3] << 8)
+        return true
+    }
+
+    int EncodeAnswer(HellfeatherTravelAnswer answer, uint8 [256]& outBuf)
+    {
+        outBuf[0] = (uint8)HellfeatherTravelCodec.Answer
+        outBuf[1] = answer.Accepted ? (uint8)1 | (uint8)0
+        outBuf[2] = (uint8)((uint)answer.TeleportCounter & (uint)255)
+        outBuf[3] = (uint8)(((uint)answer.TeleportCounter >> (uint)8) & (uint)255)
+        outBuf[4] = (uint8)(answer.Realm & 255)
+        outBuf[5] = (uint8)((answer.Realm >> 8) & 255)
+        WriteI32(outBuf, 6, Millimetres(answer.Landing.X))
+        WriteI32(outBuf, 10, Millimetres(answer.Landing.Y))
+        WriteI32(outBuf, 14, Millimetres(answer.Landing.Z))
+        return HellfeatherTravelCodec.AnswerLength
+    }
+
+    bool DecodeAnswer(uint8 [256]& buf, int length, HellfeatherTravelAnswer& outAnswer)
+    {
+        if length != HellfeatherTravelCodec.AnswerLength || (int)buf[0] != HellfeatherTravelCodec.Answer { return false }
+        outAnswer.Accepted = buf[1] != (uint8)0
+        outAnswer.TeleportCounter = (uint16)((uint)buf[2] | ((uint)buf[3] << (uint)8))
+        outAnswer.Realm = (int)buf[4] | ((int)buf[5] << 8)
+        if !IsValid((HellfeatherRealm)outAnswer.Realm) { return false }
+        float x = (float)ReadI32(buf, 6) * 0.001
+        float y = (float)ReadI32(buf, 10) * 0.001
+        float z = (float)ReadI32(buf, 14) * 0.001
+        outAnswer.Landing = vec3(x, y, z)
+        return true
+    }
+
+    -int Millimetres(float metres) { return (int)Math.Round(metres * 1000.0) }
+
+    -WriteI32(uint8 [256]& buf, int at, int value)
+    {
+        uint v = (uint)value
+        buf[at] = (uint8)(v & (uint)255)
+        buf[at + 1] = (uint8)((v >> (uint)8) & (uint)255)
+        buf[at + 2] = (uint8)((v >> (uint)16) & (uint)255)
+        buf[at + 3] = (uint8)((v >> (uint)24) & (uint)255)
+    }
+
+    -int ReadI32(uint8 [256]& buf, int at)
+    {
+        uint v = (uint)buf[at] | ((uint)buf[at + 1] << (uint)8) | ((uint)buf[at + 2] << (uint)16) | ((uint)buf[at + 3] << (uint)24)
+        return (int)v
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    // The server's copy starts the trip her client asked for, from where the
+    // server has her: its ground is then built by StepTrip, a step at a time.
+    // False, and she stays, when the game would not let her.
+    bool PuppetTravel(QuaxelWorld& world, vec3 position, HellfeatherTravelKind kind, int index)
+    {
+        if world.Has(PlayerNode, QuaxelComponents.Transform) {
+            QuaxelTransform placed = world.GetTransform(PlayerNode)
+            placed.Position = position
+            world.SetTransform(PlayerNode, placed)
+        }
+        if PlayerHealth <= 0 || TripPending { return false }
+        // The new level's ground is built over the server's next steps.
+        DeferTripGround = true
+        if kind == HellfeatherTravelKind.Waypoint {
+            if index < 0 || index >= Waypoints.Len || !Waypoints[index].Lit { return false }
+            if WaypointAct(index) == 1 && !Quests.ActTwo { return false }
+            // She uses a fire from beside one that burns, on this level.
+            bool atFire = false
+            for i : 0; i < Waypoints.Len; i++ {
+                if !Waypoints[i].Lit || Waypoints[i].Realm != Terrain.Realm { continue }
+                if Math.Hypot(Waypoints[i].Feet.X - position.X, Waypoints[i].Feet.Z - position.Z) <= HellfeatherSpots.Reach + HellfeatherTravelCodec.Slack { atFire = true }
+            }
+            if !atFire { return false }
+            return TravelToWaypoint(world, index)
+        }
+        if index < 0 || index >= People.Spots.Len || !SpotTravels(index) { return false }
+        vec3 feet = People.Spots[index].Feet
+        if Math.Hypot(feet.X - position.X, feet.Z - position.Z) > HellfeatherSpots.Reach + HellfeatherTravelCodec.Slack { return false }
+        HellfeatherRealm before = Terrain.Realm
+        Use(world, index)
+        return Terrain.Realm != before
+    }
+}
+T{
+    TravelMessagesRoundTrip()
+    {
+        uint8 [256] buf
+        int n = HellfeatherTravelCodec.EncodeAsk(HellfeatherTravelKind.Spot, 300, buf)
+        HellfeatherTravelKind kind = HellfeatherTravelKind.Waypoint
+        int index = -1
+        T.IsTrue(HellfeatherTravelCodec.DecodeAsk(buf, n, kind, index))
+        T.AreEqual(kind, HellfeatherTravelKind.Spot)
+        T.AreEqual(index, 300)
+        buf[1] = (uint8)9
+        T.IsFalse(HellfeatherTravelCodec.DecodeAsk(buf, n, kind, index))
+
+        HellfeatherTravelAnswer answer
+        answer.Accepted = true
+        answer.TeleportCounter = (uint16)65535
+        answer.Realm = HellfeatherRealm.OrrasCrossing.Value
+        answer.Landing = vec3(14001.875, 4.625, -1.25)
+        n = HellfeatherTravelCodec.EncodeAnswer(answer, buf)
+        HellfeatherTravelAnswer heard
+        T.IsTrue(HellfeatherTravelCodec.DecodeAnswer(buf, n, heard))
+        T.IsTrue(heard.Accepted)
+        T.AreEqual(heard.TeleportCounter, (uint16)65535)
+        T.AreEqual(heard.Realm, HellfeatherRealm.OrrasCrossing.Value)
+        T.IsTrue(heard.Landing.X (0.002)== 14001.875)
+        T.IsTrue(heard.Landing.Z (0.002)== -1.25)
+    }
+
+    // The server's copy goes to a lit fire only from beside a lit one, and
+    // lands at the Crossing as the client's own trip would.
+    ThePuppetTravelsOnlyFromALitFire()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Simulate(world, input, 5)
+        int crossing = -1
+        int home = -1
+        for i : 0; i < game.Waypoints.Len; i++ {
+            if game.Waypoints[i].Name == OrrasCrossing.WaypointName { crossing = (int)i }
+            if game.Waypoints[i].Lit && game.Waypoints[i].Realm == game.Terrain.Realm && home < 0 { home = (int)i }
+        }
+        T.IsTrue(crossing >= 0 && home >= 0)
+        game.Waypoints[crossing].Lit = true
+        // Far from any fire: refused, and she stays.
+        vec3 far = game.Waypoints[home].Feet + vec3(40.0, 0.0, 40.0)
+        T.IsFalse(game.PuppetTravel(world, far, HellfeatherTravelKind.Waypoint, crossing))
+        T.AreNotEqual(game.Terrain.Realm, HellfeatherRealm.OrrasCrossing)
+        // A spot out of range is refused too.
+        T.IsFalse(game.PuppetTravel(world, far, HellfeatherTravelKind.Spot, 60000))
+        // Beside a lit fire: she goes.
+        T.IsTrue(game.PuppetTravel(world, game.Waypoints[home].Feet, HellfeatherTravelKind.Waypoint, crossing))
+        T.AreEqual(game.Terrain.Realm, HellfeatherRealm.OrrasCrossing)
+        T.IsTrue(game.TripPending)
+        // A second trip can't start while one is being built.
+        T.IsFalse(game.PuppetTravel(world, game.Waypoints[home].Feet, HellfeatherTravelKind.Waypoint, home))
+        int steps = 0
+        while game.TripPending && steps < 100000 {
+            T.IsTrue(game.StepTrip(world, HellfeatherTravelCodec.StepBudget))
+            steps++
+        }
+        T.IsFalse(game.TripPending)
+        T.IsTrue(steps > 1)
+        vec3 at = world.GetPosition(game.PlayerNode)
+        T.IsTrue(Math.Hypot(at.X - game.Waypoints[crossing].Feet.X, at.Z - game.Waypoints[crossing].Feet.Z) < 6.0)
+    }
+}

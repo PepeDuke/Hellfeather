@@ -1,0 +1,966 @@
+// Client-only live UDP networking integration for Hellfeather.
+// Compiled ONLY into client builds (Hellfeather.Windows.dkp, Hellfeather.Web.dkp).
+// Never compiled into Hellfeather.Server.dkp or offline Hellfeather.dkp.
+//
+// Wires QuaxelNet (Winsock/WebTransport), QuaxelNetClient, local prediction and
+// reconciliation over HellfeatherMoveStep, interpolated remote player rigs driven
+// by HellfeatherCharacterAnim.StepRemoteAnimation, and QuaxelNetOverlay.
+
+HellfeatherRemoteAvatar
+{
+    bool Active
+    uint32 NetId
+    int RootNode
+    int LowerNode
+    int UpperNode
+    HellfeatherWardrobe Wardrobe
+    HellfeatherCharacterAnim Anim
+}
+
+HellfeatherOnlineClient
+{
+    QuaxelNetClient Client
+    QuaxelNetOverlay Overlay
+    QuaxelDesyncDebugger Desync
+    QuaxelPredictedBreakLog PredictedBreaks
+    HellfeatherRemoteAvatar [] Remotes
+    bool Active
+    long Freq
+    long OriginTicks
+    double LastConnectAttemptSec = -10.0
+    int ReplicatedBreaksApplied
+    int PredictedBreakEchoesDeduped
+    int BreakHashMatches
+    int ChunkResyncsApplied
+    // Her character's record from the ledger, loaded as it arrived.
+    int RecordsLoaded
+    // Her items as the server has them, taken after her own moves.
+    int ItemCorrections
+    int ItemActionsSent
+    // Other players' nicknames, by network id, as the server tells them.
+    uint32 [] NameIds
+    string [] Names
+    int RosterRequestsSent
+
+    SetName(uint32 netId, string nick)
+    {
+        for i : 0; i < NameIds.Len; i++ {
+            if NameIds[i] == netId {
+                Names[i] = nick
+                return
+            }
+        }
+        if NameIds.Len >= 256 { return }
+        NameIds += netId
+        Names += nick
+    }
+
+    // Her nickname, or empty when the server hasn't said.
+    string NameOf(uint32 netId)
+    {
+        for i : 0; i < NameIds.Len; i++ {
+            if NameIds[i] == netId { return Names[i] }
+        }
+        return ""
+    }
+
+    double NowSeconds()
+    {
+        if Freq <= (long)0 { return 0.0 }
+        return (double)(QuaxelNet.NowTicks() - OriginTicks) / (double)Freq
+    }
+
+    double TicksToSeconds(long ticks)
+    {
+        if Freq <= (long)0 { return NowSeconds() }
+        return (double)(ticks - OriginTicks) / (double)Freq
+    }
+
+    FlushOutbox(QuaxelPacketOutbox& outbox)
+    {
+        QuaxelNetEndpoint to
+        uint8 [1200] data
+        int len = 0
+        int queued = 0
+        while outbox.Pop(to, data, len) {
+            QuaxelNetAddress addr
+            addr.Family = to.Family
+            addr.Port = to.Port
+            for i : 0; i < 16; i++ { addr.Bytes[i] = to.Address[i] }
+            if QuaxelNet.QueueSend(addr, &data[0], len) { queued++ }
+        }
+        if queued > 0 { QuaxelNet.FlushSendBatch() }
+    }
+
+    int ActiveRemoteAvatarCount()
+    {
+        int n = 0
+        for i : 0; i < Remotes.Len; i++ {
+            if Remotes[i].Active { n++ }
+        }
+        return n
+    }
+
+    int FindRemoteAvatarSlot(uint32 netId)
+    {
+        for i : 0; i < Remotes.Len; i++ {
+            if Remotes[i].Active && Remotes[i].NetId == netId { return (int)i }
+        }
+        return -1
+    }
+
+    -HellfeatherRemoteAvatar MakeRemoteAvatar()
+    {
+        HellfeatherRemoteAvatar av
+        return av
+    }
+
+    int EnsureRemoteAvatar(QuaxelWorld& world, uint32 netId, vec3 spawnPos, float playerRadius)
+    {
+        int slot = FindRemoteAvatarSlot(netId)
+        if slot >= 0 { return slot }
+
+        for i : 0; i < Remotes.Len; i++ {
+            if !Remotes[i].Active {
+                slot = (int)i
+                break
+            }
+        }
+        if slot < 0 {
+            slot = (int)(Remotes += MakeRemoteAvatar())
+        }
+
+        int root = world.CreateNode()
+        world.AttachTransform(root, QuaxelTransform.Make(spawnPos, vec3(1.0, 1.0, 1.0)))
+        world.SetCatchesEffects(root, false)
+
+        int lower = world.CreateChild(root)
+        float cell = HellfeatherWarrior.VoxelSize
+        float halfHeight = (float)HellfeatherWarrior.LowerHeight * cell * 0.5
+        QuaxelTransform pose = QuaxelTransform.Make(vec3(0.0, halfHeight - playerRadius, 0.0), vec3(cell, cell, cell))
+        pose.FacingX = 0.70710678
+        pose.FacingZ = 0.70710678
+        world.AttachTransform(lower, pose)
+
+        Remotes[slot].Wardrobe.Marked = true
+        Remotes[slot].Wardrobe.Dress(world, lower, HellfeatherItems.LeatherArmor, HellfeatherItems.HandAxe, HellfeatherItems.None, HellfeatherItems.None)
+        Remotes[slot].Wardrobe.DressHandsAndFeet(world, lower, HellfeatherItems.None, HellfeatherItems.None)
+
+        Remotes[slot].Active = true
+        Remotes[slot].NetId = netId
+        Remotes[slot].RootNode = root
+        Remotes[slot].LowerNode = lower
+        Remotes[slot].UpperNode = Remotes[slot].Wardrobe.UpperNode
+        Remotes[slot].Anim.Initialize(vec3(pose.FacingX, 0.0, pose.FacingZ))
+        return slot
+    }
+
+    DespawnMissingAvatars(QuaxelWorld& world)
+    {
+        for i : 0; i < Remotes.Len; i++ {
+            if !Remotes[i].Active { continue }
+            uint32 nid = Remotes[i].NetId
+            bool stillTracked = false
+            int tracked = Client.RemoteEntities.RemoteCount()
+            for j : 0; j < tracked; j++ {
+                if Client.RemoteEntities.RemoteNetIdAt(j) == nid {
+                    stillTracked = true
+                    break
+                }
+            }
+            if !stillTracked {
+                if Remotes[i].RootNode > 0 && world.Exists(Remotes[i].RootNode) {
+                    world.DestroyNode(Remotes[i].RootNode)
+                }
+                Remotes[i].Active = false
+                Remotes[i].NetId = (uint32)0
+                Remotes[i].RootNode = 0
+                Remotes[i].LowerNode = 0
+                Remotes[i].UpperNode = 0
+            }
+        }
+    }
+
+    DestroyAllAvatars(QuaxelWorld& world)
+    {
+        for i : 0; i < Remotes.Len; i++ {
+            if Remotes[i].Active && Remotes[i].RootNode > 0 && world.Exists(Remotes[i].RootNode) {
+                world.DestroyNode(Remotes[i].RootNode)
+            }
+            Remotes[i].Active = false
+            Remotes[i].NetId = (uint32)0
+            Remotes[i].RootNode = 0
+            Remotes[i].LowerNode = 0
+            Remotes[i].UpperNode = 0
+        }
+    }
+}
+#{
+    // Name plates hang this far over a player's feet, in world units.
+    #float PlateHeight = 2.15
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    HellfeatherOnlineClient OnlineNet
+
+    bool HasOnlineClientSupport() { return true }
+
+    // A trip she asked the server for (Source/Game/OnlineTravel.dk).
+    -bool TravelAsked
+    -bool TravelHeard
+    // When she asked, on the connection's clock, in seconds.
+    -double TravelAskedAt
+    -HellfeatherTravelAnswer TravelHeardAnswer
+    // The server moved her to another level she isn't on here, as when an
+    // answer came after she stopped waiting: the next trip goes there.
+    -bool TravelOwed
+
+    // When anything last came from the server, on the connection's clock.
+    -double LastHeardSec
+    // Set once the connection is given up, so it is only given up once.
+    -bool ConnectionLost
+
+    // Whether the server has her on a level this client must still go to.
+    bool OnlineTravelOwed() { return TravelOwed }
+
+    // Whether her client shares the level the server breaks and syncs: the
+    // shared ground (Ravenford's), not a level of her own.
+    -bool OnSharedGround() { return Terrain.Realm == HellfeatherRealm.Fenmarch }
+
+    // Online a trip goes to the server first. Waiting until it answers, then
+    // Accepted (the trip runs here too, and she stands where it put her) or
+    // Refused. Offline, or before she plays, Offline: the trip runs at once.
+    int OnlineClientTravel(QuaxelWorld& world, int spot, int waypoint)
+    {
+        if GameNetRole != QuaxelNetRole.Client || !OnlineNet.Active || !HasRecord { return HellfeatherOnlineTravel.Offline }
+        // A trip the server already made: she follows it.
+        if TravelOwed { return HellfeatherOnlineTravel.Accepted }
+        if !TravelAsked {
+            if OnlineNet.Client.State != QuaxelNetConnectionState.Connected {
+                Banner.Show("Not connected to the server", 2.0)
+                return HellfeatherOnlineTravel.Refused
+            }
+            uint8 [256] askBuf
+            int askLen = waypoint >= 0 ? HellfeatherTravelCodec.EncodeAsk(HellfeatherTravelKind.Waypoint, waypoint, askBuf) | HellfeatherTravelCodec.EncodeAsk(HellfeatherTravelKind.Spot, spot, askBuf)
+            OnlineNet.Client.SendReliable(QuaxelPacketKind.Travel, askBuf, askLen)
+            QuaxelPacketOutbox askOut
+            OnlineNet.Client.FlushReliableUdp(OnlineNet.NowSeconds(), askOut)
+            OnlineNet.FlushOutbox(askOut)
+            TravelAsked = true
+            TravelHeard = false
+            TravelAskedAt = OnlineNet.NowSeconds()
+            return HellfeatherOnlineTravel.Waiting
+        }
+        if !TravelHeard {
+            // The server builds the new level's ground first; a minute with
+            // no answer, and she stays (a late answer still moves her).
+            if OnlineNet.NowSeconds() - TravelAskedAt < 60.0 { return HellfeatherOnlineTravel.Waiting }
+            TravelAsked = false
+            Banner.Show("The server did not answer", 2.5)
+            return HellfeatherOnlineTravel.Refused
+        }
+        if !TravelHeardAnswer.Accepted {
+            TravelAsked = false
+            Banner.Show("You can't go that way", 2.0)
+            return HellfeatherOnlineTravel.Refused
+        }
+        return HellfeatherOnlineTravel.Accepted
+    }
+
+    // A trip the server made that she didn't ask for here (an answer that came
+    // after she stopped waiting): she goes where it put her.
+    OnlineClientFollowTrip(QuaxelWorld& world)
+    {
+        if !TravelTo(world, (HellfeatherRealm)TravelHeardAnswer.Realm, TravelHeardAnswer.Landing, false) { Print("OnlineClientFollowTrip: the trip failed") }
+    }
+
+    // After the trip ran here: she stands where the server put her, and what
+    // was predicted before the trip no longer counts.
+    OnlineClientTravelled(QuaxelWorld& world)
+    {
+        TravelAsked = false
+        TravelHeard = false
+        TravelOwed = false
+        // Her own trip didn't reach the server's level (or there was none, for
+        // a trip owed): she goes where the server has her.
+        if Terrain.Realm.Value != TravelHeardAnswer.Realm {
+            if !TravelTo(world, (HellfeatherRealm)TravelHeardAnswer.Realm, TravelHeardAnswer.Landing, false) { Print("OnlineClientTravelled: could not follow the server's trip") }
+        }
+        TeleportCounter = TravelHeardAnswer.TeleportCounter
+        if Terrain.Realm.Value == TravelHeardAnswer.Realm && world.Has(PlayerNode, QuaxelComponents.Transform) {
+            QuaxelTransform placed = world.GetTransform(PlayerNode)
+            placed.Position = TravelHeardAnswer.Landing
+            world.SetTransform(PlayerNode, placed)
+        }
+        if Controllers.Len > 0 { Controllers[0].Anim.Velocity = vec3(0.0, 0.0, 0.0) }
+        OnlineNet.Client.Prediction.Reset()
+    }
+
+    float NetTimeDilation()
+    {
+        if GameNetRole == QuaxelNetRole.Client && OnlineNet.Active {
+            return OnlineNet.Client.TimeDilation
+        }
+        return 1.0
+    }
+
+    PumpNetwork(QuaxelWorld& world, bool needsResync)
+    {
+        if GameNetRole == QuaxelNetRole.Client && OnlineNet.Active {
+            OnlineClientPump(world)
+        }
+    }
+
+    bool OnlineClientConnect(QuaxelWorld& world)
+    {
+        if Length(ConnectHost) == 0 { return false }
+        QuaxelNetAddress serverAddr
+        if !QuaxelNet.ResolveAddress(ConnectHost, ConnectPort, serverAddr) {
+            Print("OnlineClientConnect: failed to resolve " + ConnectHost)
+            return false
+        }
+        string bindHost = ConnectHost == "127.0.0.1" ? "127.0.0.1" | "0.0.0.0"
+        if !QuaxelNet.OpenHost(bindHost, (uint16)0) {
+            Print("OnlineClientConnect: failed to open UDP socket")
+            return false
+        }
+        QuaxelNetEndpoint ep
+        ep.Family = serverAddr.Family
+        ep.Port = serverAddr.Port
+        for i : 0; i < 16; i++ { ep.Address[i] = serverAddr.Bytes[i] }
+
+        // A random id for this connection unless one was given, so no two
+        // players present the same id (the server would take one for the other).
+        if !NetClientIdGiven {
+            uint8 [4] r
+            uint32 id = (uint32)0
+            while id == (uint32)0 {
+                if !Crypto.Random((byte*)&r[0], 4) { break }
+                id = (uint32)r[0] | ((uint32)r[1] << (uint32)8) | ((uint32)r[2] << (uint32)16) | ((uint32)r[3] << (uint32)24)
+            }
+            if id != (uint32)0 { NetClientId = id }
+        }
+        OnlineNet.Freq = QuaxelNet.ClockFrequency()
+        OnlineNet.OriginTicks = QuaxelNet.NowTicks()
+        OnlineNet.Active = true
+        OnlineNet.LastConnectAttemptSec = 0.0
+        if !OnlineNet.Client.SecurityEnabled {
+            if !OnlineNet.Client.EnableSecurity() {
+                Print("OnlineClientConnect: failed to initialize X25519 session security")
+                QuaxelNet.Close()
+                OnlineNet.Active = false
+                return false
+            }
+        }
+        QuaxelPacketOutbox outbox
+        // Pinned to the server's public key: the handshake fails against any
+        // other key, so nothing she sends can be read by someone in between.
+        string keyText = Length(ConnectServerKey) > 0 ? ConnectServerKey | HellfeatherOnlineServer.ServerKey
+        uint8 [32] serverKey
+        if QuaxelHex.Decode32(keyText, serverKey) { OnlineNet.Client.SetExpectedServerPublicKey(serverKey) }
+        else { Print("OnlineClientConnect: no server key to check the server against; logging in is disabled") }
+        OnlineNet.Client.ConnectUdp(NetClientId, ep, 0.0, outbox)
+        OnlineNet.FlushOutbox(outbox)
+        return true
+    }
+
+    OnlineClientPump(QuaxelWorld& world)
+    {
+        if !OnlineNet.Active { return }
+        double nowSec = OnlineNet.NowSeconds()
+        QuaxelPacketOutbox outbox
+
+        QuaxelNetAddress fromAddr
+        uint8 [1200] buf
+        long arrival = (long)0
+        int got = QuaxelNet.Receive(fromAddr, &buf[0], 1200, arrival)
+        while got > 0 {
+            QuaxelNetEndpoint fromEp
+            fromEp.Family = fromAddr.Family
+            fromEp.Port = fromAddr.Port
+            for i : 0; i < 16; i++ { fromEp.Address[i] = fromAddr.Bytes[i] }
+            double arrSec = OnlineNet.TicksToSeconds(arrival)
+            if OnlineNet.Client.OnDatagram(fromEp, buf, got, arrSec, outbox) { LastHeardSec = nowSec }
+            got = QuaxelNet.Receive(fromAddr, &buf[0], 1200, arrival)
+        }
+
+        // The server drops a player it hasn't heard from for a while, and then
+        // ignores her packets. Silence as long means she was dropped: she is
+        // told, and goes back to the start screen, instead of playing on alone.
+        if OnlineNet.Client.State == QuaxelNetConnectionState.Connected && !ConnectionLost {
+            if LastHeardSec <= 0.0 { LastHeardSec = nowSec }
+            if nowSec - LastHeardSec > HellfeatherOnlineServer.SilenceSeconds {
+                ConnectionLost = true
+                Print("Connection lost: nothing from the server for " + QuaxelUi.FormatInt((int)(nowSec - LastHeardSec)) + " s")
+                OnlineNet.Client.DisconnectUdp(nowSec, outbox)
+                OnlineNet.FlushOutbox(outbox)
+                NextNotice = "Connection to the server was lost"
+                if Screen == HellfeatherScreen.Playing { Screen = HellfeatherScreen.Paused }
+                RestartToMenu()
+                return
+            }
+        }
+
+        // Retry handshake every 0.5 s until the server replies with ConnectAccept.
+        if OnlineNet.Client.State == QuaxelNetConnectionState.Connecting && nowSec - OnlineNet.LastConnectAttemptSec >= 0.5 {
+            OnlineNet.LastConnectAttemptSec = nowSec
+            OnlineNet.Client.ConnectUdp(NetClientId, OnlineNet.Client.ServerEndpoint, nowSec, outbox)
+        }
+
+        // Keep local simulation tick cleanly ahead of the server's tick (target lead +3 ticks)
+        // without runaway drift past the 32-tick server jitter buffer (Multiplayer.md section 7.2).
+        if OnlineNet.Client.State == QuaxelNetConnectionState.Connected {
+            uint32 anchor = OnlineNet.Client.LastServerAckedTick
+            if anchor == (uint32)0 { anchor = OnlineNet.Client.LocalTick }
+            if CurrentTick <= anchor || CurrentTick > anchor + (uint32)16 {
+                CurrentTick = anchor + (uint32)3
+            }
+        }
+
+        // Reconcile local player prediction if an authoritative snapshot arrived.
+        uint32 snapTick = (uint32)0
+        QuaxelNetMoveState authState
+        if OnlineNet.Client.ConsumeSnapshot(snapTick, authState) && Controllers.Len > 0 && world.Has(Controllers[0].Node, QuaxelComponents.Transform) {
+            // While a trip is asked for, where the server has her is about to change.
+            if !TravelAsked && OnlineNet.Client.Prediction.NeedsCorrection(snapTick, authState.Position, authState.TeleportCounter) {
+                QuaxelPredictedTick predEntry
+                if OnlineNet.Client.Prediction.TryGet(snapTick, predEntry) {
+                    float errMeters = (authState.Position - predEntry.Position).Length()
+                    OnlineNet.Client.Stats.Corrections++
+                    if errMeters > OnlineNet.Client.Stats.MaxCorrectionMeters {
+                        OnlineNet.Client.Stats.MaxCorrectionMeters = errMeters
+                    }
+                    OnlineNet.Desync.LastDivergedTick = snapTick
+                    OnlineNet.Desync.LastErrorMeters = errMeters
+                }
+
+                QuaxelTransform oldTr = world.GetTransform(Controllers[0].Node)
+                vec3 oldPos = oldTr.Position
+                HellfeatherMoveState reconciled = CaptureMoveState(world, 0)
+                bool teleported = reconciled.TeleportCounter != authState.TeleportCounter
+                reconciled.ApplyNetMoveState(authState)
+                TeleportCounter = authState.TeleportCounter
+
+                // Replay unacknowledged local commands from snapTick+1 through CurrentTick.
+                float dt = (float)Quaxel.FixedDeltaSeconds()
+                if CurrentTick > snapTick {
+                    uint32 maxReplay = CurrentTick - snapTick
+                    if maxReplay > (uint32)120 { maxReplay = (uint32)120 }
+                    for r : (uint32)1; r <= maxReplay; r++ {
+                        uint32 rt = snapTick + r
+                        QuaxelPredictedTick replayEntry
+                        if OnlineNet.Client.Prediction.TryGet(rt, replayEntry) {
+                            HellfeatherMoveStepResult rRes = Terrain.StepPlayerMove(reconciled, replayEntry.Command, dt)
+                            reconciled = rRes.Next
+                            OnlineNet.Client.Prediction.Record(rt, replayEntry.Command, reconciled.Position, reconciled.Velocity, reconciled.TeleportCounter, reconciled.Hash())
+                        }
+                    }
+                }
+
+                oldTr.Position = reconciled.Position
+                world.SetTransform(Controllers[0].Node, oldTr)
+                Controllers[0].Anim.Velocity = reconciled.Velocity
+                OnlineNet.Client.Prediction.ApplyVisualCorrection(oldPos, reconciled.Position, teleported)
+            }
+        }
+
+        OnlineNet.FlushOutbox(outbox)
+
+        // Drain reliable BreakEvents (apply remote breaks with cosmetic debris, dedupe own
+        // predicted breaks, verify chunk hashes, and request ChunkSync on any mismatch).
+        QuaxelReliableMessage rel
+        while OnlineNet.Client.PopReliable(rel) {
+            if rel.Kind == QuaxelPacketKind.Account {
+                QuaxelAccountResultCode answer = QuaxelAccountResultCode.ServerError
+                QuaxelAccountField answerName
+                if QuaxelAccountCodec.DecodeResult(rel.Data, rel.Length, answer, answerName) { HearAccount(answer, answerName.Text()) }
+            } else if rel.Kind == QuaxelPacketKind.Characters {
+                HearCharacters(world, rel)
+            } else if rel.Kind == QuaxelPacketKind.QuestUpdate {
+                QuaxelQuestNotice notice
+                if QuaxelQuestCodec.DecodeNotice(rel.Data, rel.Length, notice) { HearQuestNotice(notice) }
+            } else if rel.Kind == QuaxelPacketKind.Travel {
+                HellfeatherTravelAnswer heardTrip
+                if HellfeatherTravelCodec.DecodeAnswer(rel.Data, rel.Length, heardTrip) {
+                    if TravelAsked {
+                        TravelHeardAnswer = heardTrip
+                        TravelHeard = true
+                    } else if heardTrip.Accepted {
+                        // She stopped waiting, but the server made the trip:
+                        // the loading screen comes up and she follows it.
+                        TravelHeardAnswer = heardTrip
+                        TravelOwed = true
+                        PendingTravelFrames = 0
+                    }
+                }
+            } else if rel.Kind == QuaxelPacketKind.BreakEvent && !Building && OnSharedGround() {
+                QuaxelBreakEvent ev
+                if QuaxelBreakEventCodec.Decode(rel.Data, rel.Length, ev) {
+                    bool deduped = ev.SourceNetId == OnlineNet.Client.LocalNetId && OnlineNet.PredictedBreaks.Consume(ev.Tick, ev.ActionSeq)
+                    if deduped {
+                        OnlineNet.PredictedBreakEchoesDeduped++
+                    } else {
+                        ApplyingReplicatedBreak = true
+                        ApplyWorldBreak(world, ev.Request)
+                        ApplyingReplicatedBreak = false
+                        OnlineNet.ReplicatedBreaksApplied++
+                    }
+                    if ev.ChunkHashAfter != (uint64)0 {
+                        int cx = Terrain.ChunkCoordOf(ev.Request.Origin.X)
+                        int cz = Terrain.ChunkCoordOf(ev.Request.Origin.Z)
+                        uint64 localHash = Terrain.HashChunk(world, cx, cz)
+                        if localHash == ev.ChunkHashAfter {
+                            OnlineNet.BreakHashMatches++
+                        } else {
+                            OnlineNet.Client.Stats.TerrainReplayCorrections++
+                            uint8 [256] reqBuf
+                            uint32 ucx = (uint32)cx
+                            uint32 ucz = (uint32)cz
+                            reqBuf[0] = (uint8)(ucx & (uint32)255)
+                            reqBuf[1] = (uint8)((ucx >> (uint32)8) & (uint32)255)
+                            reqBuf[2] = (uint8)((ucx >> (uint32)16) & (uint32)255)
+                            reqBuf[3] = (uint8)((ucx >> (uint32)24) & (uint32)255)
+                            reqBuf[4] = (uint8)(ucz & (uint32)255)
+                            reqBuf[5] = (uint8)((ucz >> (uint32)8) & (uint32)255)
+                            reqBuf[6] = (uint8)((ucz >> (uint32)16) & (uint32)255)
+                            reqBuf[7] = (uint8)((ucz >> (uint32)24) & (uint32)255)
+                            OnlineNet.Client.SendReliable(QuaxelPacketKind.ChunkSync, reqBuf, 8)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Replies she chose go to the server, which checks them for the ledger.
+        while QuestTalksToSend.Len > 0 {
+            QuaxelQuestTalk talk
+            talk.Subject = QuestTalksToSend[0].Subject
+            talk.Choice = QuestTalksToSend[0].Choice
+            QuestTalksToSend -= [0]
+            uint8 [256] talkBuf
+            int talkLen = QuaxelQuestCodec.EncodeTalk(talk, talkBuf)
+            OnlineNet.Client.SendReliable(QuaxelPacketKind.QuestTalk, talkBuf, talkLen)
+        }
+
+        // Her login or registration, once there is a connection to carry it.
+        // The buffer holds her password, so it's wiped as soon as it's sent.
+        // It goes only once the session is encrypted to the pinned server key;
+        // otherwise it's wiped unsent.
+        if AccountRequestLength > 0 && OnlineNet.Client.State == QuaxelNetConnectionState.Connected && !(OnlineNet.Client.Cipher.Ready && OnlineNet.Client.HasExpectedServerKey) {
+            for i : 0; i < 256; i++ { AccountRequest[i] = (uint8)0 }
+            AccountRequestLength = 0
+            HearAccount(QuaxelAccountResultCode.UnknownServer, "")
+        }
+        if AccountRequestLength > 0 && OnlineNet.Client.State == QuaxelNetConnectionState.Connected {
+            uint8 [256] request = AccountRequest
+            OnlineNet.Client.SendReliable(QuaxelPacketKind.Account, request, AccountRequestLength)
+            for i : 0; i < 256; i++ {
+                request[i] = (uint8)0
+                AccountRequest[i] = (uint8)0
+            }
+            AccountRequestLength = 0
+        }
+
+        // A request about her characters, once she's logged in.
+        if RosterRequestLength > 0 && OnlineNet.Client.State == QuaxelNetConnectionState.Connected && Account.LoggedIn {
+            uint8 [256] rosterOut = RosterRequest
+            OnlineNet.Client.SendReliable(QuaxelPacketKind.Characters, rosterOut, RosterRequestLength)
+            RosterRequestLength = 0
+            OnlineNet.RosterRequestsSent++
+        }
+
+        // What she did to her items goes to the server, which does it again.
+        while ItemActionsToSend.Len > 0 {
+            uint8 [256] itemBuf
+            int itemLen = HellfeatherItemActionCodec.Encode(ItemActionsToSend[0], itemBuf)
+            ItemActionsToSend -= [0]
+            OnlineNet.Client.SendReliable(QuaxelPacketKind.ItemAction, itemBuf, itemLen)
+            OnlineNet.ItemActionsSent++
+        }
+
+        // Apply any completed fragmented gzipped chunk resync transfer from the server.
+        if OnlineNet.Client.HasCompletedChunk() {
+            uint32 tid = (uint32)0
+            uint8 [] gzDelta
+            if OnlineNet.Client.TakeCompletedChunk(tid, gzDelta) {
+                if HellfeatherSaves.IsRecordTransfer(tid) {
+                    // Online she is who the server says: as she joins, all of
+                    // her record; after that her items as the server has them.
+                    bool first = !HasRecord
+                    if HearRecord(gzDelta, HellfeatherSaves.RecordTransferSeq(tid)) {
+                        if first { OnlineNet.RecordsLoaded++ }
+                        else { OnlineNet.ItemCorrections++ }
+                    }
+                } else {
+                    int cx = (int)(int16)(uint16)(tid & (uint32)65535)
+                    int cz = (int)(int16)(uint16)((tid >> (uint32)16) & (uint32)65535)
+                    // While the world is still built there is no ground to change.
+                    if !Building && OnSharedGround() && Terrain.ImportChunkDelta(world, cx, cz, gzDelta) {
+                        OnlineNet.ChunkResyncsApplied++
+                    }
+                }
+            }
+        }
+    }
+
+    OnlineClientAfterTick(QuaxelWorld& world, float deltaSeconds)
+    {
+        if !OnlineNet.Active { return }
+        double nowSec = OnlineNet.NowSeconds()
+        QuaxelPacketOutbox outbox
+
+        // Record local predicted state and transmit redundant PlayerCommand bundle.
+        if Controllers.Len > 0 {
+            HellfeatherMoveState st = CaptureMoveState(world, 0)
+            OnlineNet.Client.Prediction.Record(CurrentTick, CurrentCommand, st.Position, st.Velocity, st.TeleportCounter, st.Hash())
+            OnlineNet.Client.Prediction.DecayRenderOffset(deltaSeconds)
+        }
+        if OnlineNet.Client.State == QuaxelNetConnectionState.Connected {
+            OnlineNet.Client.SendCommandUdp(CurrentCommand, nowSec, outbox)
+            OnlineNet.Client.FlushReliableUdp(nowSec, outbox)
+            if CurrentTick > OnlineNet.Client.LastServerAckedTick {
+                OnlineNet.Client.Stats.ClientLeadTicks = (int)(CurrentTick - OnlineNet.Client.LastServerAckedTick)
+            }
+        }
+        OnlineNet.FlushOutbox(outbox)
+
+        // Prune timed-out remote peers and update every active remote player rig.
+        // Other players show once the world they stand in is built.
+        if Building { return }
+        OnlineNet.Client.RemoteEntities.PruneStaleRemotes(nowSec, 3.0)
+        OnlineNet.DespawnMissingAvatars(world)
+
+        int remoteCount = OnlineNet.Client.RemoteEntities.RemoteCount()
+        for i : 0; i < remoteCount; i++ {
+            uint32 netId = OnlineNet.Client.RemoteEntities.RemoteNetIdAt(i)
+            if netId == (uint32)0 || netId == OnlineNet.Client.LocalNetId { continue }
+            QuaxelRemotePose pose = OnlineNet.Client.RemoteEntities.EvaluateRemote(netId, nowSec)
+            if !pose.Valid { continue }
+
+            vec3 grounded = vec3(pose.Position.X, Terrain.GroundY(pose.Position.X, pose.Position.Z) + PlayerRadius(), pose.Position.Z)
+            int slot = OnlineNet.EnsureRemoteAvatar(world, netId, grounded, PlayerRadius())
+            if slot < 0 { continue }
+
+            int root = OnlineNet.Remotes[slot].RootNode
+            if root > 0 && world.Exists(root) {
+                QuaxelTransform rTr = world.GetTransform(root)
+                rTr.Position = grounded
+                world.SetTransform(root, rTr)
+            }
+            vec3 aimDir = vec3(Math.Sin(pose.YawRadians), 0.0, Math.Cos(pose.YawRadians))
+            OnlineNet.Remotes[slot].Anim.StepRemoteAnimation(world, OnlineNet.Remotes[slot].LowerNode, OnlineNet.Remotes[slot].UpperNode, pose.Velocity, aimDir, PlayerSpeed(), deltaSeconds)
+        }
+    }
+
+    // What the server said about her characters, or another player's name.
+    -HearCharacters(QuaxelWorld& world, QuaxelReliableMessage& rel)
+    {
+        HellfeatherRosterOp op = HellfeatherRosterCodec.OpOf(rel.Data, rel.Length)
+        if op == HellfeatherRosterOp.Entry {
+            HellfeatherSaveSummary row
+            if HellfeatherRosterCodec.DecodeEntry(rel.Data, rel.Length, row) { HearRosterEntry(row) }
+        } else if op == HellfeatherRosterOp.Done {
+            HellfeatherRosterOp answering = HellfeatherRosterOp.None
+            HellfeatherRosterCode code = HellfeatherRosterCode.ServerError
+            int count = 0
+            if HellfeatherRosterCodec.DecodeDone(rel.Data, rel.Length, answering, code, count) { HearRosterDone(world, answering, code) }
+        } else if op == HellfeatherRosterOp.Name {
+            uint32 netId = (uint32)0
+            string nick = ""
+            if HellfeatherRosterCodec.DecodeName(rel.Data, rel.Length, netId, nick) { OnlineNet.SetName(netId, nick) }
+        }
+    }
+
+    // True when this build knows a server: from --connect or client.env.
+    bool OnlineServerSet() { return Length(ConnectHost) > 0 || Length(HellfeatherOnlineServer.Host) > 0 }
+
+    // Each other player's name over her head: Wren "nickname".
+    OnlineClientDrawNamePlates(QuaxelUi& ui, QuaxelWorld& world, int windowWidth, int windowHeight)
+    {
+        if !OnlineNet.Active { return }
+        int scale = ui.ScaleFor(windowWidth, windowHeight)
+        if scale <= 0 { return }
+        for i : 0; i < OnlineNet.Remotes.Len; i++ {
+            if !OnlineNet.Remotes[i].Active { continue }
+            int root = OnlineNet.Remotes[i].RootNode
+            if root <= 0 || !world.Exists(root) { continue }
+            string nick = OnlineNet.NameOf(OnlineNet.Remotes[i].NetId)
+            if Length(nick) == 0 { continue }
+            // Her root stands a player's radius over her feet.
+            vec3 head = world.GetPosition(root) + vec3(0.0, HellfeatherOnlineClient.PlateHeight - PlayerRadius(), 0.0)
+            int sx = 0
+            int sy = 0
+            if !ShotWorldToScreen(world, head, windowWidth, windowHeight, sx, sy) { continue }
+            string label = HellfeatherNames.Full(nick)
+            int textWide = (int)Length(label) * 6 - 1
+            int gx = sx / scale - textWide / 2
+            int gy = sy / scale - 11
+            ui.OverlayRect(gx - 3, gy - 2, textWide + 6, 11, 0xB0100C0B)
+            ui.OverlayRect(gx - 3, gy + 8, textWide + 6, 1, 0xFF6A5236)
+            ui.OverlayText(gx, gy, label, 0xFFE8D8B0)
+        }
+    }
+
+    OnlineClientDrawOverlay(QuaxelUi& ui, int windowWidth, int windowHeight)
+    {
+        OnlineNet.Overlay.Visible = ShowNetOverlay
+        OnlineNet.Overlay.Draw(ui, OnlineNet.Client.Stats, OnlineNet.Client.State, 8, 8)
+    }
+
+    OnlineClientShutdown(QuaxelWorld& world)
+    {
+        if !OnlineNet.Active { return }
+        double nowSec = OnlineNet.NowSeconds()
+        QuaxelPacketOutbox outbox
+        OnlineNet.Client.DisconnectUdp(nowSec, outbox)
+        OnlineNet.FlushOutbox(outbox)
+        OnlineNet.DestroyAllAvatars(world)
+        QuaxelNet.Close()
+        OnlineNet.Active = false
+    }
+
+    OnlineClientClose()
+    {
+        if !OnlineNet.Active { return }
+        double nowSec = OnlineNet.NowSeconds()
+        QuaxelPacketOutbox outbox
+        OnlineNet.Client.DisconnectUdp(nowSec, outbox)
+        OnlineNet.FlushOutbox(outbox)
+        QuaxelNet.Close()
+        OnlineNet.Active = false
+    }
+
+    OnlineClientNotePredictedBreak(uint32 tick, uint8 actionSeq)
+    {
+        if !OnlineNet.Active { return }
+        OnlineNet.PredictedBreaks.Record(tick, actionSeq)
+    }
+
+    // Headless live-UDP smoke driver for automated multi-process tests:
+    // connects to HellfeatherServer, walks for `ticks` at 60 Hz, verifies remote
+    // avatar spawning, movement, StepRemoteAnimation clip, and QuaxelNetOverlay.
+    bool OnlineClientSmokeVerify(QuaxelWorld& world, int ticks)
+    {
+        if !Prepare(world) {
+            Print("NET_SMOKE_PREPARE_FAILED")
+            return false
+        }
+        QuaxelInputState input
+        QuaxelKey moveKey = (NetClientId % (uint32)2) == (uint32)1 ? QuaxelKey.S | QuaxelKey.W
+        bool sawRemoteRun = false
+        float maxRemoteDist = 0.0
+        vec3 firstRemotePos = vec3(0.0, 0.0, 0.0)
+        bool hasFirstRemote = false
+        bool sentTalk = false
+        bool askedAccount = false
+        bool askedRoster = false
+        bool triedBadName = false
+        bool askedCreate = false
+        bool askedPlay = false
+        bool triedLogin = false
+        bool movedItem = false
+        int movedToX = -1
+        int movedToY = -1
+        HellfeatherItems movedItemKind = HellfeatherItems.None
+
+        QuaxelFixedStepper stepper
+        stepper.Configure(QuaxelNet.ClockFrequency(), Quaxel.FixedDeltaSeconds())
+        stepper.NetMode = true
+        stepper.Reset(QuaxelNet.NowTicks())
+
+        int stepped = 0
+        long startTicks = QuaxelNet.NowTicks()
+        long freq = QuaxelNet.ClockFrequency()
+        while stepped < ticks {
+            long nowTicks = QuaxelNet.NowTicks()
+            if freq > (long)0 && (double)(nowTicks - startTicks) / (double)freq > 15.0 { break }
+            int due = stepper.Advance(nowTicks, 4)
+            if due == 0 {
+                OnlineClientPump(world)
+                Sleep(0.002)
+                continue
+            }
+            for s : 0; s < due && stepped < ticks; s++ {
+                // Nothing plays before the server lets her in. Client 1 first
+                // sends a registration the screen would never let through (a
+                // user name with quotes and SQL in it), straight to the
+                // server, which must refuse it; then each registers properly,
+                // or logs in when the account is already there.
+                if !Account.LoggedIn {
+                    if OnlineNet.Client.State == QuaxelNetConnectionState.Connected && !askedAccount && AccountRequestLength == 0 {
+                        askedAccount = true
+                        string who = NetClientId == (uint32)1 ? "SmokeOne" | "SmokeTwo"
+                        if NetClientId == (uint32)1 {
+                            QuaxelAccountField badMail
+                            QuaxelAccountField badName
+                            QuaxelAccountField badPass
+                            badMail.Set("smoke1@example.com")
+                            badName.Set("x';DROP--")
+                            badPass.Set("feathers and ash")
+                            uint8 [256] bad
+                            int badLen = QuaxelAccountCodec.EncodeRegister(badMail, badName, badPass, badPass, true, bad)
+                            OnlineNet.Client.SendReliable(QuaxelPacketKind.Account, bad, badLen)
+                        }
+                        Account.ShowRegister()
+                        Account.Email = NetClientId == (uint32)1 ? "smoke1@example.com" | "smoke2@example.com"
+                        Account.UserName = who
+                        Account.Password = "feathers and ash"
+                        Account.Confirm = "feathers and ash"
+                        Account.AcceptedTerms = true
+                        if Account.ReadyToSend() { HandleAccount(HellfeatherAccountAction.Register) }
+                    }
+                    // The answer to her own registration is the last one; a
+                    // refusal of it means she registered on an earlier run.
+                    int expected = NetClientId == (uint32)1 ? 2 | 1
+                    if askedAccount && !triedLogin && Account.Answers >= expected && !Account.LoggedIn {
+                        triedLogin = true
+                        // Registered on an earlier run: log in instead.
+                        Account.ShowLogin()
+                        Account.LoginName = NetClientId == (uint32)1 ? "SmokeOne" | "SmokeTwo"
+                        Account.LoginPassword = "feathers and ash"
+                        if Account.ReadyToSend() { HandleAccount(HellfeatherAccountAction.Login) }
+                    }
+                    // Still steps, idle on the account screen: her messages
+                    // go out with each step's packet.
+                    input.Clear()
+                    Simulate(world, input, 1)
+                    continue
+                }
+                // Then her characters: the list; client 1 first asks for a
+                // nickname the rules refuse, sent raw past the client's own
+                // check, which the server must refuse; then a new character
+                // named after her, and playing it. Until her record is in she idles.
+                if !HasRecord {
+                    if !askedRoster && RosterRequestLength == 0 {
+                        askedRoster = true
+                        uint8 [256] listBuf
+                        AskRoster(listBuf, HellfeatherRosterCodec.EncodeList(listBuf))
+                    } else if RosterAnswers >= 1 && Characters.Rows.Len == 0 && RosterRequestLength == 0 && NetClientId == (uint32)1 && !triedBadName {
+                        triedBadName = true
+                        uint8 [256] badNick
+                        string junk = "x';DROP--"
+                        badNick[0] = (uint8)(int)HellfeatherRosterOp.Create
+                        badNick[1] = (uint8)Length(junk)
+                        for k : 0; k < (int)Length(junk); k++ { badNick[2 + k] = (uint8)(int)CodeUnitAt(junk, (long)k) }
+                        AskRoster(badNick, 2 + (int)Length(junk))
+                    } else if RosterAnswers >= (NetClientId == (uint32)1 ? 2 | 1) && Characters.Rows.Len == 0 && RosterRequestLength == 0 && !askedCreate {
+                        askedCreate = true
+                        uint8 [256] makeBuf
+                        RosterAsked = NetClientId == (uint32)1 ? "SmokeOne" | "SmokeTwo"
+                        AskRoster(makeBuf, HellfeatherRosterCodec.EncodeCreate(RosterAsked, makeBuf))
+                    } else if Characters.Rows.Len > 0 && RosterRequestLength == 0 && !askedPlay {
+                        askedPlay = true
+                        uint8 [256] playBuf
+                        AskRoster(playBuf, HellfeatherRosterCodec.EncodePlay(Characters.Rows[0].CharacterId, playBuf))
+                    }
+                    input.Clear()
+                    Simulate(world, input, 1)
+                    continue
+                }
+                input.Clear()
+                if OnlineNet.Client.State == QuaxelNetConnectionState.Connected && stepped < ticks - 10 {
+                    input.SetDown(moveKey, true)
+                    // Client 1 triggers Fireball impact mid-run to exercise live encrypted BreakEvent
+                    // replication, local cosmetic debris, and cross-client chunk hash verification.
+                    if NetClientId == (uint32)1 && (stepped == 55 || (stepped == 75 && OnlineNet.ReplicatedBreaksApplied + OnlineNet.PredictedBreakEchoesDeduped == 0)) {
+                        RequestedAction = HellfeatherAction.Fireball
+                    }
+                    // Client 1 also chooses a reply in a talk, to exercise the
+                    // QuestTalk path: the server checks it against where it has
+                    // her (a talk out of reach is refused) and the ledger.
+                    // Client 1 also moves an item in her bag once her record is
+                    // in, to exercise the ItemAction path: the server does it
+                    // again and sends her items back.
+                    if NetClientId == (uint32)1 && HasRecord && !movedItem && Inventory.Items.Bag.Len > 0 {
+                        movedItem = true
+                        int fromX = Inventory.Items.Bag[0].X
+                        int fromY = Inventory.Items.Bag[0].Y
+                        movedItemKind = Inventory.Items.Bag[0].Item
+                        if Inventory.Items.PickUp(fromX, fromY) {
+                            LogItemAction(HellfeatherItemActionKind.PickUp, fromX, fromY)
+                            for cy : 0; cy < 10 && movedToX < 0; cy++ {
+                                for cx : 0; cx < 12 && movedToX < 0; cx++ {
+                                    if (cx != fromX || cy != fromY) && Inventory.Items.IsFree(movedItemKind, cx, cy) {
+                                        movedToX = cx
+                                        movedToY = cy
+                                    }
+                                }
+                            }
+                            if movedToX >= 0 && Inventory.Items.Drop(movedToX, movedToY) { LogItemAction(HellfeatherItemActionKind.Drop, movedToX, movedToY) }
+                        }
+                    }
+                    if NetClientId == (uint32)1 && stepped >= 30 && !sentTalk {
+                        sentTalk = true
+                        HellfeatherQuestSignal talk
+                        talk.Kind = HellfeatherQuestSignalKind.Talk
+                        talk.Subject = HellfeatherQuestIds.Person(HellfeatherPerson.Matthew)
+                        talk.Choice = HellfeatherQuestIds.Reply(HellfeatherReply.TakeCommission)
+                        QuestTalksToSend += talk
+                    }
+                }
+                // Client 2 asks for a trip to Orra's Crossing from where she
+                // stands, away from any fire: the server must refuse it (it
+                // makes trips in her own area, with the game's own checks).
+                if NetClientId == (uint32)2 && stepped == 15 {
+                    for w : 0; w < Waypoints.Len; w++ {
+                        if Waypoints[w].Name == OrrasCrossing.WaypointName { PendingWaypoint = (int)w }
+                    }
+                }
+                if NetClientId == (uint32)2 && TravelPending() { RunPendingTravel(world) }
+                Simulate(world, input, 1)
+                stepped++
+                for i : 0; i < OnlineNet.Remotes.Len; i++ {
+                    if !OnlineNet.Remotes[i].Active { continue }
+                    vec3 rPos = world.GetPosition(OnlineNet.Remotes[i].RootNode)
+                    if !hasFirstRemote {
+                        firstRemotePos = rPos
+                        hasFirstRemote = true
+                    } else {
+                        float d = (rPos - firstRemotePos).Length()
+                        if d > maxRemoteDist { maxRemoteDist = d }
+                    }
+                    string clip = world.CurrentClipName(OnlineNet.Remotes[i].LowerNode)
+                    if clip == "run" || clip == "walk" { sawRemoteRun = true }
+                }
+            }
+        }
+
+        QuaxelUi ui()
+        ui.Content = BuildUi()
+        ConfigureUi(ui)
+        ui.ClearOverlay()
+        OnlineClientDrawOverlay(ui, 960, 540)
+        ui.Layout(960, 540, 0, 0, false)
+        int overlayCmds = ui.CommandCount
+        int remoteCount = OnlineNet.ActiveRemoteAvatarCount()
+        uint32 localNetId = OnlineNet.Client.LocalNetId
+        bool connected = OnlineNet.Client.State == QuaxelNetConnectionState.Connected
+        bool encrypted = OnlineNet.Client.Cipher.Ready
+        int breaksApplied = OnlineNet.ReplicatedBreaksApplied
+        int breaksDeduped = OnlineNet.PredictedBreakEchoesDeduped
+        int hashMatches = OnlineNet.BreakHashMatches
+        int chunkResyncs = OnlineNet.ChunkResyncsApplied
+        int records = OnlineNet.RecordsLoaded
+        int corrections = OnlineNet.ItemCorrections
+        int itemsSent = OnlineNet.ItemActionsSent
+        // Her items after the server's word: the moved item is where she put it.
+        int movedEntry = movedToX >= 0 ? Inventory.Items.EntryAt(movedToX, movedToY) | -1
+        bool itemKept = NetClientId != (uint32)1 || (movedEntry >= 0 && Inventory.Items.Bag[movedEntry].Item == movedItemKind && corrections >= 1 && itemsSent == 2)
+        int level = Passives.Level.Level
+        bool accountOk = Account.LoggedIn && (NetClientId != (uint32)1 || Account.HeardBadUserName)
+        // She plays the character the server made under her nickname, and knows
+        // the other player's name for the plate over her head.
+        string expectedNick = NetClientId == (uint32)1 ? "SmokeOne" | "SmokeTwo"
+        int namesKnown = (int)OnlineNet.NameIds.Len
+        bool namedOk = Nickname == expectedNick && namesKnown >= 1
+
+        OnlineClientShutdown(world)
+
+        bool breakSynced = NetClientId == (uint32)1 ? (breaksApplied + breaksDeduped >= 1) | (breaksApplied >= 1 && hashMatches >= 1)
+        bool ok = connected && encrypted && localNetId > (uint32)0 && remoteCount >= 1 && maxRemoteDist > 0.5 && sawRemoteRun && overlayCmds > 5 && breakSynced && records == 1 && itemKept && accountOk && namedOk
+        string summary = (ok ? "NET_SMOKE_OK" | "NET_SMOKE_FAILED") + " netId=" + QuaxelUi.FormatInt((int)localNetId) + " encrypted=" + (encrypted ? "1" | "0") + " remotes=" + QuaxelUi.FormatInt(remoteCount) + " remoteMovedCm=" + QuaxelUi.FormatInt((int)(maxRemoteDist * 100.0)) + " sawRemoteRun=" + (sawRemoteRun ? "1" | "0") + " breaksApplied=" + QuaxelUi.FormatInt(breaksApplied) + " hashMatches=" + QuaxelUi.FormatInt(hashMatches) + " chunkResyncs=" + QuaxelUi.FormatInt(chunkResyncs) + " overlayCmds=" + QuaxelUi.FormatInt(overlayCmds) + " record=" + QuaxelUi.FormatInt(records) + " itemsSent=" + QuaxelUi.FormatInt(itemsSent) + " itemCorrections=" + QuaxelUi.FormatInt(corrections) + " level=" + QuaxelUi.FormatInt(level) + " account=" + (accountOk ? Account.PlayingAs | "none") + " hero=" + HeroName() + " names=" + QuaxelUi.FormatInt(namesKnown) + " rosterSent=" + QuaxelUi.FormatInt(OnlineNet.RosterRequestsSent)
+        Print(summary)
+        return ok
+    }
+}

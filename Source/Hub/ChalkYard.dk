@@ -1,0 +1,391 @@
+// The Chalk Yard live interactive Group Circles (Orra's Crossing).
+// Tracks all 6 Act I–VI circles on the terrace: whenever a player steps into a circle
+// (or a multiplayer lobby occupies it), the circle activates and glows radiantly with:
+//   - CrossingCircleGlow.qvox luminous runic ring flush over the stone inlay
+//   - Dynamic azure-cyan DDGI point light illuminating the player, floor, and Act banner
+//   - Rising luminous chalk-rune particle ring around the circle perimeter
+//   - Crisp overhead Group Circle status badge (Act I..VI · count/4 · title)
+
+HellfeatherChalkCircle
+{
+    int ActIndex
+    vec3 Center
+    bool Active
+    bool LocalInside
+    bool ForceActive
+    int OccupiedCount
+    int GlowNode
+    int GlowEffect = -1
+    bool LightOn
+}
+
+HellfeatherChalkYard
+{
+    HellfeatherChalkCircle [] Circles
+    bool Initialized
+    // Live Arcade ambient nodes: [0]=Loom bay lantern, [1]=Rune counter glow, [2]=Center lantern, [3]=Smithy forge hearth.
+    int [] ArcadeLightNodes
+    int ForgeFlame = -1
+    int RuneSpark = -1
+    bool ArcadeLit
+
+    EnsureCircles()
+    {
+        while Circles.Len < 6 {
+            HellfeatherChalkCircle c
+            c.ActIndex = (int)Circles.Len
+            Circles += c
+        }
+    }
+
+    // Luminous rising pale-cyan & silver chalk-rune ring for active Group Circles.
+    QuaxelEffectStyle ActiveRingStyle()
+    {
+        QuaxelEffectStyle fx = QuaxelEffectStyle.Fire()
+        fx.VoxelSize = 0.042
+        fx.MaxParticles = 140
+        fx.Rate = 72.0
+        fx.SpawnRadius = 1.48
+        fx.SpawnFlat = true
+        fx.SpeedMin = 0.25
+        fx.SpeedMax = 0.70
+        fx.Spread = 12.0
+        fx.Gravity = 1.8
+        fx.Drag = 1.5
+        fx.Wander = 1.2
+        fx.LifeMin = 0.45
+        fx.LifeMax = 1.05
+        fx.SizeStart = 2.0
+        fx.SizeEnd = 0.35
+        fx.DensityStart = 0.92
+        fx.DensityEnd = 0.30
+        fx.ColorStart = 0xf4feff
+        fx.ColorMiddle = 0x3eb8ff
+        fx.ColorEnd = 0x1044b8
+        fx.MiddleAt = 0.45
+        fx.Flicker = false
+        return fx
+    }
+
+    Reset(QuaxelWorld& world)
+    {
+        for i : 0; i < Circles.Len; i++ {
+            if Circles[i].GlowEffect > 0 { world.StopEffect(Circles[i].GlowEffect) }
+            Circles[i].GlowEffect = -1
+            if Circles[i].GlowNode > 0 && world.Exists(Circles[i].GlowNode) {
+                world.RemovePointLight(Circles[i].GlowNode)
+                world.DestroyNode(Circles[i].GlowNode)
+            }
+            Circles[i].GlowNode = 0
+            Circles[i].LightOn = false
+            Circles[i].Active = false
+            Circles[i].LocalInside = false
+            Circles[i].OccupiedCount = 0
+        }
+        if ForgeFlame > 0 { world.StopEffect(ForgeFlame) }
+        ForgeFlame = -1
+        if RuneSpark > 0 { world.StopEffect(RuneSpark) }
+        RuneSpark = -1
+        for i : 0; i < ArcadeLightNodes.Len; i++ {
+            if ArcadeLightNodes[i] > 0 && world.Exists(ArcadeLightNodes[i]) {
+                world.RemovePointLight(ArcadeLightNodes[i])
+                world.DestroyNode(ArcadeLightNodes[i])
+            }
+        }
+        ArcadeLightNodes.Clear()
+        ArcadeLit = false
+        Initialized = false
+    }
+
+    int ActiveCount()
+    {
+        int n = 0
+        for i : 0; i < Circles.Len; i++ {
+            if Circles[i].Active { n++ }
+        }
+        return n
+    }
+
+    bool IsCircleActive(int actIndex)
+    {
+        if actIndex < 0 || actIndex >= (int)Circles.Len { return false }
+        return Circles[actIndex].Active
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    HellfeatherChalkYard ChalkYard
+
+    ResetChalkYard(QuaxelWorld& world)
+    {
+        ChalkYard.Reset(world)
+    }
+
+    StepChalkYard(QuaxelWorld& world, vec3 player)
+    {
+        if Terrain.Realm != HellfeatherRealm.OrrasCrossing {
+            if ChalkYard.Initialized { ChalkYard.Reset(world) }
+            return
+        }
+
+        int glowVol = Terrain.Crossing.Pieces.Volume[HellfeatherCrossingPiece.CrossingCircleGlow]
+        if !ChalkYard.Initialized {
+            ChalkYard.EnsureCircles()
+            for i : 0; i < 6; i++ {
+                vec3 p = OrrasCrossing.CircleWorldPos(i)
+                float gy = Terrain.GroundY(p.X, p.Z)
+                ChalkYard.Circles[i].ActIndex = i
+                ChalkYard.Circles[i].Center = vec3(p.X, gy, p.Z)
+                ChalkYard.Circles[i].GlowNode = 0
+                ChalkYard.Circles[i].GlowEffect = -1
+                ChalkYard.Circles[i].LightOn = false
+                if glowVol >= 0 {
+                    int node = world.CreateNode()
+                    if world.AttachVoxels(node, glowVol) {
+                        vec3 ringPos = vec3(p.X, gy + 0.04, p.Z)
+                        world.AttachTransform(node, QuaxelTransform.Make(ringPos, vec3(HellfeatherArt.FineVoxel, HellfeatherArt.FineVoxel, HellfeatherArt.FineVoxel)))
+                        world.SetHidden(node, true)
+                        ChalkYard.Circles[i].GlowNode = node
+                    }
+                }
+            }
+            ChalkYard.Initialized = true
+        }
+
+        vec3 up = vec3(0.0, 1.0, 0.0)
+        for i : 0; i < 6; i++ {
+            vec3 c = ChalkYard.Circles[i].Center
+            float gy = Terrain.GroundY(c.X, c.Z)
+            if Math.Abs(gy - c.Y) > 0.05 {
+                c.Y = gy
+                ChalkYard.Circles[i].Center = c
+                if ChalkYard.Circles[i].GlowNode > 0 && world.Exists(ChalkYard.Circles[i].GlowNode) {
+                    QuaxelTransform tr = world.GetTransform(ChalkYard.Circles[i].GlowNode)
+                    tr.Position = vec3(c.X, gy + 0.04, c.Z)
+                    world.SetTransform(ChalkYard.Circles[i].GlowNode, tr)
+                }
+            }
+
+            float dist = Math.Hypot(player.X - c.X, player.Z - c.Z)
+            bool localIn = dist <= OrrasCrossing.ChalkCircleRadius + 0.18
+            ChalkYard.Circles[i].LocalInside = localIn
+            int count = localIn ? 1 | 0
+            if ChalkYard.Circles[i].ForceActive && count == 0 { count = 1 }
+            ChalkYard.Circles[i].OccupiedCount = count
+            bool nowActive = count > 0 || ChalkYard.Circles[i].ForceActive
+            ChalkYard.Circles[i].Active = nowActive
+
+            int node = ChalkYard.Circles[i].GlowNode
+            if nowActive {
+                if node > 0 && world.Exists(node) {
+                    world.SetHidden(node, false)
+                    if !ChalkYard.Circles[i].LightOn && Fires.EmitPointLights {
+                        QuaxelPointLight light
+                        light.Offset = vec3(0.0, 16.0, 0.0)
+                        light.CastShadows = false
+                        light.Radius = 5.4
+                        light.Intensity = 34.0
+                        light.Color = vec3(0.28, 0.80, 1.0)
+                        world.SetPointLight(node, light)
+                        ChalkYard.Circles[i].LightOn = true
+                    }
+                }
+                if !world.IsEffectPlaying(ChalkYard.Circles[i].GlowEffect) {
+                    ChalkYard.Circles[i].GlowEffect = world.StartEffect(ChalkYard.ActiveRingStyle(), vec3(c.X, c.Y + 0.10, c.Z), up)
+                }
+            } else {
+                if node > 0 && world.Exists(node) {
+                    world.SetHidden(node, true)
+                    if ChalkYard.Circles[i].LightOn {
+                        world.RemovePointLight(node)
+                        ChalkYard.Circles[i].LightOn = false
+                    }
+                }
+                if ChalkYard.Circles[i].GlowEffect > 0 {
+                    world.StopEffect(ChalkYard.Circles[i].GlowEffect)
+                    ChalkYard.Circles[i].GlowEffect = -1
+                }
+            }
+        }
+
+        // Light up The Weavers' Arcade bays (warm hanging lanterns, glowing center Rune Counter,
+        // and blazing Right-Bay Smithy Forge fire + DDGI bounce lights).
+        StepWeaversArcadeLights(world, player)
+    }
+
+    -StepWeaversArcadeLights(QuaxelWorld& world, vec3 player)
+    {
+        vec3 center = HellfeatherRealm.CrossingCenter()
+        float ax = center.X + OrrasCrossing.ArcadeCenterX
+        float az = center.Z + OrrasCrossing.ArcadeCenterZ
+        bool nearArcade = Math.Hypot(player.X - ax, player.Z - az) <= 28.0
+        if !nearArcade { return }
+
+        float porchY = Terrain.GroundY(ax, az + 1.5)
+        vec3 up = vec3(0.0, 1.0, 0.0)
+        if !ChalkYard.ArcadeLit {
+            // 0: Left Loom Bay warm lantern; 1: Center Rune Counter violet-cyan glow;
+            // 2: Center front lantern; 3: Right Smithy Forge blazing warm firelight.
+            vec3 [4] pos = {
+                vec3(ax - 7.1, porchY + 2.35, az + 1.4),
+                vec3(ax, porchY + 1.55, az + 0.3),
+                vec3(ax - 3.3, porchY + 2.45, az + 2.4),
+                vec3(ax + 6.4, porchY + 1.25, az - 0.1)
+            }
+            vec3 [4] col = {
+                vec3(1.0, 0.60, 0.22),
+                vec3(0.42, 0.72, 1.0),
+                vec3(1.0, 0.56, 0.20),
+                vec3(1.0, 0.42, 0.12)
+            }
+            float [4] rad = {6.8, 5.8, 6.2, 7.6}
+            float [4] inten = {26.0, 26.0, 22.0, 38.0}
+            for k : 0; k < 4; k++ {
+                int ln = world.CreateNode()
+                world.AttachTransform(ln, QuaxelTransform.Make(pos[k], vec3(1.0, 1.0, 1.0)))
+                if Fires.EmitPointLights {
+                    QuaxelPointLight light
+                    light.Offset = vec3(0.0, 0.0, 0.0)
+                    light.CastShadows = false
+                    light.Radius = rad[k]
+                    light.Intensity = inten[k]
+                    light.Color = col[k]
+                    world.SetPointLight(ln, light)
+                }
+                ChalkYard.ArcadeLightNodes += ln
+            }
+            ChalkYard.ArcadeLit = true
+        }
+
+        // Keep live orange smithy forge fire & subtle center rune counter sparks playing.
+        if !world.IsEffectPlaying(ChalkYard.ForgeFlame) {
+            QuaxelEffectStyle forgeFx = QuaxelEffectStyle.Fire()
+            forgeFx.SpawnRadius = 0.28
+            forgeFx.Rate = 52.0
+            forgeFx.SizeStart = 2.0
+            forgeFx.LifeMax = 0.72
+            ChalkYard.ForgeFlame = world.StartEffect(forgeFx, vec3(ax + 6.4, porchY + 1.15, az - 0.15), up)
+        }
+        if !world.IsEffectPlaying(ChalkYard.RuneSpark) {
+            QuaxelEffectStyle runeFx = QuaxelEffectStyle.Fire()
+            runeFx.VoxelSize = 0.036
+            runeFx.SpawnRadius = 0.22
+            runeFx.Rate = 24.0
+            runeFx.SpeedMin = 0.15
+            runeFx.SpeedMax = 0.45
+            runeFx.Gravity = 1.2
+            runeFx.SizeStart = 1.3
+            runeFx.LifeMax = 0.85
+            runeFx.ColorStart = 0xf2fdff
+            runeFx.ColorMiddle = 0x58a8ff
+            runeFx.ColorEnd = 0x2a38a8
+            runeFx.Flicker = false
+            ChalkYard.RuneSpark = world.StartEffect(runeFx, vec3(ax, porchY + 1.48, az + 0.15), up)
+        }
+    }
+
+    // Draws overhead Group Circle status badges above active & nearby Chalk Yard circles.
+    DrawChalkYardUi(QuaxelUi& ui, QuaxelWorld& world, int width, int height)
+    {
+        if Terrain.Realm != HellfeatherRealm.OrrasCrossing || !ChalkYard.Initialized { return }
+        if CameraNode == 0 || !world.Has(CameraNode, QuaxelComponents.Camera) { return }
+
+        QuaxelCamera camera = world.GetCamera(CameraNode)
+        camera.UpdateBounds(width, height)
+        mat4 screen = camera.ViewProjection(world.WorldPosition(CameraNode))
+        int scale = ui.ScaleFor(width, height)
+        if scale <= 0 { scale = 1 }
+        vec3 player = PlayerNode > 0 && world.Exists(PlayerNode) ? world.GetPosition(PlayerNode) | vec3(0.0, 0.0, 0.0)
+
+        for i : 0; i < (int)ChalkYard.Circles.Len; i++ {
+            vec3 c = ChalkYard.Circles[i].Center
+            bool active = ChalkYard.Circles[i].Active
+            if !active { continue }
+
+            vec4 proj = screen * vec4(c + vec3(0.0, 2.55, 0.0), 1.0)
+            if Math.Abs(proj.X) > 1.05 || Math.Abs(proj.Y) > 1.05 { continue }
+            int sx = (int)((proj.X + 1.0) * 0.5 * (float)width) / scale
+            int sy = (int)((proj.Y + 1.0) * 0.5 * (float)height) / scale
+
+            string label = OrrasCrossing.ActLabel(i) + " (" + QuaxelUi.FormatInt(ChalkYard.Circles[i].OccupiedCount) + "/4) - " + OrrasCrossing.ActSubtitle(i)
+            int boxW = (int)Length(label) * 6 + 8
+            int boxX = sx - boxW / 2
+            int boxY = sy - 12
+            uint bg = (uint)0xD00B1C2E
+            uint fg = (uint)0xFF7CE2FF
+            ui.OverlayRect(boxX, boxY, boxW, 11, bg)
+            ui.OverlayText(boxX + 4, boxY + 2, label, fg)
+        }
+    }
+}
+T{
+    ChalkYardHasSixActCirclesAndActiveCirclesGlowWithLightAndParticles()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.StartAt = "chalk"
+        T.IsTrue(game.Prepare(world))
+        T.AreEqual(game.Terrain.Realm, HellfeatherRealm.OrrasCrossing)
+        QuaxelInputState input
+        game.Simulate(world, input, 30)
+
+        // All 6 Act circles are walkable and inlaid with chalk/gold/medallion surfaces.
+        for i : 0; i < 6; i++ {
+            vec3 c = OrrasCrossing.CircleWorldPos(i)
+            T.IsFalse(game.Terrain.IsBlocked(c.X, c.Z))
+            int surf = game.Terrain.SurfaceAt(c.X, c.Z)
+            T.IsTrue(surf == HellfeatherSurface.CrossingChalk || surf == HellfeatherSurface.CrossingGold || surf == HellfeatherSurface.CrossingMedallion)
+        }
+
+        // Player spawned inside Act III circle (index 2): it must be active & glowing!
+        T.IsTrue(game.ChalkYard.IsCircleActive(2))
+        T.AreEqual(game.ChalkYard.ActiveCount(), 1)
+        T.IsTrue(game.ChalkYard.Circles[2].GlowNode > 0)
+        T.IsFalse(world.IsHidden(game.ChalkYard.Circles[2].GlowNode))
+        T.IsTrue(game.ChalkYard.Circles[2].LightOn)
+        T.IsTrue(world.IsEffectPlaying(game.ChalkYard.Circles[2].GlowEffect))
+        // Neighboring unoccupied circles stay dark & hidden until stepped into.
+        T.IsFalse(game.ChalkYard.IsCircleActive(0))
+        T.IsTrue(world.IsHidden(game.ChalkYard.Circles[0].GlowNode))
+        T.IsFalse(game.ChalkYard.Circles[0].LightOn)
+
+        // Moving the player into Act I circle (index 0) lights Act I and dims Act III!
+        vec3 act1 = OrrasCrossing.CircleWorldPos(0)
+        QuaxelTransform tr = world.GetTransform(game.PlayerNode)
+        tr.Position = vec3(act1.X, game.Terrain.GroundY(act1.X, act1.Z) + game.PlayerRadius(), act1.Z)
+        world.SetTransform(game.PlayerNode, tr)
+        game.Simulate(world, input, 5)
+        T.IsTrue(game.ChalkYard.IsCircleActive(0))
+        T.IsTrue(game.ChalkYard.Circles[0].LightOn)
+        T.IsTrue(world.IsEffectPlaying(game.ChalkYard.Circles[0].GlowEffect))
+        T.IsFalse(game.ChalkYard.IsCircleActive(2))
+        T.IsTrue(world.IsHidden(game.ChalkYard.Circles[2].GlowNode))
+    }
+
+    WeaversArcadePlacesThreeBaysReusedActTwoLoomAndForgeGlow()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.StartAt = "arcade"
+        T.IsTrue(game.Prepare(world))
+        T.AreEqual(game.Terrain.Realm, HellfeatherRealm.OrrasCrossing)
+        QuaxelInputState input
+        game.Simulate(world, input, 30)
+
+        // Verify reused Act II props (InscriptionLoom, CorvinsBench, Lectern, Bookshelf, WaterBarrels) are placed!
+        T.IsTrue(game.PlacementOf(game.ActTwoPieces.Volume[HellfeatherActTwoPiece.InscriptionLoom]) >= 0)
+        T.IsTrue(game.PlacementOf(game.ActTwoPieces.Volume[HellfeatherActTwoPiece.CorvinsBench]) >= 0)
+        T.IsTrue(game.PlacementOf(game.ActTwoPieces.Volume[HellfeatherActTwoPiece.Lectern]) >= 0)
+        T.IsTrue(game.PlacementOf(game.ActTwoPieces.Volume[HellfeatherActTwoPiece.Bookshelf]) >= 0)
+        T.IsTrue(game.PlacementOf(game.ActTwoPieces.Volume[HellfeatherActTwoPiece.WaterBarrels]) >= 0)
+        T.IsTrue(game.PlacementOf(game.Terrain.Crossing.Pieces.Volume[HellfeatherCrossingPiece.CrossingArcadeCenter]) >= 0)
+        T.IsTrue(game.PlacementOf(game.Terrain.Crossing.Pieces.Volume[HellfeatherCrossingPiece.CrossingForge]) >= 0)
+
+        // Verify warm Arcade DDGI lights, blazing Forge flame, and Rune Counter sparks are live!
+        T.IsTrue(game.ChalkYard.ArcadeLit)
+        T.AreEqual(game.ChalkYard.ArcadeLightNodes.Len, (long)4)
+        T.IsTrue(world.IsEffectPlaying(game.ChalkYard.ForgeFlame))
+        T.IsTrue(world.IsEffectPlaying(game.ChalkYard.RuneSpark))
+    }
+}

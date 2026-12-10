@@ -1,0 +1,287 @@
+// Phase 1 multiplayer refactor verification tests (Multiplayer.md sections 3, 5, 6, 7.4, 8, 13, 19).
+
+HellfeatherNetPhase1Tests
+{
+}
+T{
+    MoveStepQrecV2ReplayReproducesExactBitHash()
+    {
+        QuaxelWorld world()
+        QuaxelTerrain terrain()
+        QuaxelTerrainConfig config
+        config.Seed = (uint)17
+        T.IsTrue(terrain.Configure(config))
+        T.IsTrue(terrain.Start(world, vec3(0.0, 0.0, 0.0)))
+
+        string qrecPath = ".duck/hellfeather-movestep-v2.qrec"
+        QuaxelCommandRecorder recorder
+        T.IsTrue(recorder.Open(qrecPath, (uint32)1, (uint64)17, true, (uint64)0))
+
+        HellfeatherCommandBuilder builder
+        HellfeatherMoveState state
+        state.Position = vec3(0.0, terrain.GroundY(0.0, 0.0) + 0.5, 0.0)
+        state.MaxSpeed = 4.0
+        state.DashSpeed = 14.0
+        state.ThrustSpeed = 12.0
+        state.PlayerRadius = 0.5
+
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        uint64 liveExactChain = (uint64)0
+        for tick : 1; tick <= 180; tick++ {
+            vec3 dir = vec3(1.0, 0.0, 0.0)
+            if tick > 45 && tick <= 90 { dir = vec3(-1.0, 0.0, 0.0) }
+            else if tick > 90 && tick <= 135 { dir = vec3(0.0, 0.0, 1.0) }
+            else if tick > 135 { dir = vec3(0.0, 0.0, 0.0) }
+
+            uint16 buttons = (uint16)0
+            if tick == 30 {
+                buttons = (uint16)QuaxelCommandButtons.Dash
+                state.DashDirection = vec3(1.0, 0.0, 0.0)
+                state.DashSeconds = 0.18
+            } else if tick == 100 {
+                buttons = (uint16)QuaxelCommandButtons.Ability1
+                state.ThrustDirection = vec3(0.0, 0.0, 1.0)
+                state.ThrustSeconds = 0.22
+            }
+
+            vec3 aim = dir.Length() > 0.01 ? dir | vec3(0.0, 0.0, 1.0)
+            QuaxelPlayerCommand cmd = builder.Build((uint32)tick, dir, aim, 0.0, buttons)
+            HellfeatherMoveStepResult res = HellfeatherMoveStep.Step(state, cmd, terrain, dt)
+            state = res.Next
+            uint64 tickExact = state.HashExact()
+            liveExactChain = QuaxelMoveStateHash.ChainExact(liveExactChain, (uint32)tick, state.ToNetMoveState())
+            T.IsTrue(recorder.WriteCommandWithHash(cmd, tickExact))
+        }
+        recorder.Close()
+
+        // Replay the exact recorded .qrec v2 stream from disk on a clean initial MoveState.
+        QuaxelCommandReplayer replayer
+        T.IsTrue(replayer.Open(qrecPath))
+        T.IsTrue(replayer.Header.HasStateHashes())
+
+        HellfeatherMoveState replayState
+        replayState.Position = vec3(0.0, terrain.GroundY(0.0, 0.0) + 0.5, 0.0)
+        replayState.MaxSpeed = 4.0
+        replayState.DashSpeed = 14.0
+        replayState.ThrustSpeed = 12.0
+        replayState.PlayerRadius = 0.5
+
+        uint64 replayExactChain = (uint64)0
+        QuaxelPlayerCommand loadedCmd
+        uint64 expectedTickHash = (uint64)0
+        int count = 0
+        while replayer.ReadCommandWithHash(loadedCmd, expectedTickHash) {
+            if loadedCmd.Tick == (uint32)30 {
+                replayState.DashDirection = vec3(1.0, 0.0, 0.0)
+                replayState.DashSeconds = 0.18
+            } else if loadedCmd.Tick == (uint32)100 {
+                replayState.ThrustDirection = vec3(0.0, 0.0, 1.0)
+                replayState.ThrustSeconds = 0.22
+            }
+            HellfeatherMoveStepResult res = HellfeatherMoveStep.Step(replayState, loadedCmd, terrain, dt)
+            replayState = res.Next
+            T.AreEqual(replayState.HashExact(), expectedTickHash)
+            replayExactChain = QuaxelMoveStateHash.ChainExact(replayExactChain, loadedCmd.Tick, replayState.ToNetMoveState())
+            count++
+        }
+        replayer.Close()
+        T.AreEqual(count, 180)
+        T.AreEqual(replayExactChain, liveExactChain)
+        T.IsTrue(QuaxelFiles.Remove(qrecPath))
+    }
+
+    CommandBuilderEncodesWorldSpaceDirectionAimYawAndEdges()
+    {
+        HellfeatherCommandBuilder builder
+        QuaxelPlayerCommand c1 = builder.Build((uint32)1, vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), 3.25, (uint16)QuaxelCommandButtons.Primary)
+        T.AreEqual(c1.Tick, (uint32)1)
+        T.AreEqual((int)c1.MoveX, 32767)
+        T.AreEqual((int)c1.MoveZ, 0)
+        T.AreEqual((int)c1.AimDistance, 325)
+        T.AreEqual((int)c1.ActionSeq, 1)
+
+        // Holding the same button must not increment ActionSeq.
+        QuaxelPlayerCommand c2 = builder.Build((uint32)2, vec3(1.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0), 0.0, (uint16)QuaxelCommandButtons.Primary)
+        T.AreEqual((int)c2.ActionSeq, 1)
+        vec3 decodedAim = HellfeatherCommandBuilder.AimDirectionFromYaw(c2.AimYaw)
+        T.IsTrue(decodedAim.X > 0.99 && Math.Abs(decodedAim.Z) < 0.01)
+
+        // Pressing a new button (Dash) advances ActionSeq to 2.
+        QuaxelPlayerCommand c3 = builder.Build((uint32)3, vec3(0.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0), 0.0, (uint16)(QuaxelCommandButtons.Primary | QuaxelCommandButtons.Dash))
+        T.AreEqual((int)c3.ActionSeq, 2)
+    }
+
+    PresentationSinkDeduplicatesReplaysAndSilencesServerRole()
+    {
+        HellfeatherPresentationSink sink
+        sink.RecordEvents = true
+
+        // First live tick presents the footstep.
+        T.IsTrue(sink.ShouldPresent((uint32)10, (uint32)1, (uint16)1, HellfeatherSimEventKind.Footstep, vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), 0, false, QuaxelNetRole.Client))
+        T.AreEqual(sink.PresentedCount, 1)
+
+        // Replaying tick 10 seq 1 during reconciliation must stay silent.
+        T.IsFalse(sink.ShouldPresent((uint32)10, (uint32)1, (uint16)1, HellfeatherSimEventKind.Footstep, vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), 0, true, QuaxelNetRole.Client))
+        T.AreEqual(sink.SuppressedReplayCount, 1)
+
+        // Server role never plays presentation effects/audio.
+        T.IsFalse(sink.ShouldPresent((uint32)11, (uint32)1, (uint16)1, HellfeatherSimEventKind.SwingStart, vec3(1.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0), 0, false, QuaxelNetRole.Server))
+        T.AreEqual(sink.SuppressedServerCount, 1)
+        T.AreEqual((int)sink.Recorded.Len, 3)
+    }
+
+    LocalAuthorityIssuesDeterministicAreaTicketsAndTracksProgression()
+    {
+        HellfeatherLocalAuthority auth
+        auth.Reset((uint32)7)
+        T.IsFalse(auth.IsOnline())
+
+        QuaxelAreaTicket t1 = auth.EnterArea((uint32)1, (uint64)10)
+        QuaxelAreaTicket t2 = auth.EnterArea((uint32)1, (uint64)10)
+        T.IsTrue(t1.Accepted)
+        T.AreEqual(t1.AreaSeed, t2.AreaSeed)
+        T.IsTrue(auth.ReportKill(t1.InstanceId, (uint32)55, (uint32)120, auth.AllocateRequestId()))
+        T.AreEqual(auth.KillsReported, 1)
+        T.IsTrue(auth.DirtySave)
+        T.IsTrue(auth.QuestStepCompleted((uint32)1, (uint32)3, 2, auth.AllocateRequestId()))
+        T.AreEqual(auth.QuestStepsReported, 1)
+        auth.MarkSaveCommitted()
+        T.IsFalse(auth.DirtySave)
+        T.AreEqual(auth.SavesRequested, 1)
+    }
+
+    RemoteRigDrivesBlendSpaceFromInterpolatedVelocityAndRespectsSkipAnimation()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+
+        int lower = game.Controllers[0].VisualNode
+        int upper = game.Controllers[0].UpperVisualNode
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        vec3 forward = game.Controllers[0].Anim.LowerFacing
+
+        // Feed interpolated full run speed into StepRemoteAnimation -> BlendSpace picks "run".
+        for step : 0; step < 20; step++ {
+            game.Controllers[0].Anim.StepRemoteAnimation(world, lower, upper, forward * 4.0, forward, 4.0, dt)
+        }
+        T.AreEqual(world.CurrentClipName(lower), "run")
+
+        // Feed zero velocity -> settles back to "idle".
+        for step : 0; step < 25; step++ {
+            game.Controllers[0].Anim.StepRemoteAnimation(world, lower, upper, vec3(0.0, 0.0, 0.0), forward, 4.0, dt)
+        }
+        T.AreEqual(world.CurrentClipName(lower), "idle")
+
+        // With SkipAnimation enabled (server mode), lower clip stays untouched while facing still updates.
+        game.Controllers[0].Anim.SkipAnimation = true
+        vec3 side = vec3(-forward.Z, 0.0, forward.X)
+        for step : 0; step < 10; step++ {
+            game.Controllers[0].Anim.StepRemoteAnimation(world, lower, upper, side * 4.0, side, 4.0, dt)
+        }
+        T.AreEqual(world.CurrentClipName(lower), "idle")
+        T.IsTrue(game.Controllers[0].Anim.LowerFacing.Dot(side) > 0.5)
+    }
+
+    FullGameNetStepReproducesIdenticalQrecV2HashOnTwoFreshRuns()
+    {
+        string qrecPath = ".duck/hellfeather-session-v2.qrec"
+        QuaxelCommandRecorder rec
+        T.IsTrue(rec.Open(qrecPath, (uint32)1, (uint64)7, true, (uint64)0))
+
+        // Run 1: live pinned session driven via StepPlayerCommand, recording .qrec v2.
+        HellfeatherGame run1()
+        QuaxelWorld world1()
+        run1.PinWorldSeed = true
+        run1.WorldSeed = (uint)7
+        run1.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(run1.Prepare(world1))
+        T.IsFalse(run1.Terrain.SpawnDebris)
+
+        HellfeatherCommandBuilder builder
+        uint64 hash1 = (uint64)0
+        for tick : 1; tick <= 60; tick++ {
+            vec3 dir = tick <= 30 ? vec3(1.0, 0.0, 0.0) | vec3(0.0, 0.0, 1.0)
+            uint16 btns = tick == 20 ? (uint16)QuaxelCommandButtons.Dash | (uint16)0
+            QuaxelPlayerCommand cmd = builder.Build((uint32)tick, dir, dir, 0.0, btns)
+            HellfeatherMoveState st = run1.StepPlayerCommand(world1, cmd, (uint32)tick, false)
+            hash1 = QuaxelMoveStateHash.ChainExact(hash1, (uint32)tick, st.ToNetMoveState())
+            T.IsTrue(rec.WriteCommandWithHash(cmd, st.HashExact()))
+        }
+        rec.Close()
+
+        // Run 2: completely fresh game + world replaying the recorded .qrec v2 file.
+        HellfeatherGame run2()
+        QuaxelWorld world2()
+        run2.PinWorldSeed = true
+        run2.WorldSeed = (uint)7
+        run2.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(run2.Prepare(world2))
+
+        QuaxelCommandReplayer rep
+        T.IsTrue(rep.Open(qrecPath))
+        uint64 hash2 = (uint64)0
+        QuaxelPlayerCommand rCmd
+        uint64 expectedTickHash = (uint64)0
+        int replayed = 0
+        while rep.ReadCommandWithHash(rCmd, expectedTickHash) {
+            HellfeatherMoveState st2 = run2.StepPlayerCommand(world2, rCmd, rCmd.Tick, false)
+            T.AreEqual(st2.HashExact(), expectedTickHash)
+            hash2 = QuaxelMoveStateHash.ChainExact(hash2, rCmd.Tick, st2.ToNetMoveState())
+            replayed++
+        }
+        rep.Close()
+
+        T.AreEqual(replayed, 60)
+        T.AreEqual(hash2, hash1)
+        T.IsTrue(QuaxelFiles.Remove(qrecPath))
+    }
+
+    // Movement against a hash recorded on Windows (Multiplayer.md section 17,
+    // beside Quaxel's Tests/Determinism.dk). The server, Linux clients and the
+    // web must reproduce it bit for bit, or prediction corrects every tick.
+    // Diagonals and turns over uneven ground, a dash, a thrust and a stop;
+    // the exact state is chained every tick. A deliberate change to MoveStep,
+    // MoveCircle or GroundY changes it: record the new value and say so.
+    MoveStepMatchesRecordedHash()
+    {
+        QuaxelWorld world()
+        QuaxelTerrain terrain()
+        QuaxelTerrainConfig config
+        config.Seed = (uint)29
+        T.IsTrue(terrain.Configure(config))
+        T.IsTrue(terrain.Start(world, vec3(0.0, 0.0, 0.0)))
+
+        HellfeatherCommandBuilder builder
+        HellfeatherMoveState state
+        state.Position = vec3(0.0, terrain.GroundY(0.0, 0.0) + 0.5, 0.0)
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        uint64 chain = (uint64)0
+        for tick : 1; tick <= 300; tick++ {
+            // A slow circle, then a hard reversal, then a stop.
+            float turn = (float)tick * 0.037
+            vec3 dir = vec3(Math.Cos(turn), 0.0, Math.Sin(turn) * 0.8)
+            if tick > 200 && tick <= 260 { dir = vec3(-0.6, 0.0, -0.8) }
+            else if tick > 260 { dir = vec3(0.0, 0.0, 0.0) }
+            uint16 buttons = (uint16)0
+            if tick == 40 || tick == 210 {
+                buttons = (uint16)QuaxelCommandButtons.Dash
+                vec3 along = dir
+                state.DashDirection = along.Normalize()
+                state.DashSeconds = 0.18
+            } else if tick == 120 {
+                buttons = (uint16)QuaxelCommandButtons.Ability1
+                state.ThrustDirection = vec3(0.6, 0.0, 0.8)
+                state.ThrustSeconds = 0.22
+            }
+            vec3 aim = dir.Length() > 0.01 ? dir | vec3(0.0, 0.0, 1.0)
+            QuaxelPlayerCommand cmd = builder.Build((uint32)tick, dir, aim, 0.0, buttons)
+            HellfeatherMoveStepResult res = HellfeatherMoveStep.Step(state, cmd, terrain, dt)
+            state = res.Next
+            chain = QuaxelMoveStateHash.ChainExact(chain, (uint32)tick, state.ToNetMoveState())
+        }
+        // She went somewhere.
+        T.IsTrue(Math.Hypot(state.Position.X, state.Position.Z) > 1.0)
+        T.AreEqual(chain, (uint64)10228304871710811390)
+    }
+}

@@ -5,6 +5,9 @@ HellfeatherLoadingScreen
 #{
     // Frames drawn before the work starts, so the window has shown it.
     #int LeadFrames = 2
+    // How much of an online trip's new ground is built a step
+    // (QuaxelTerrain.Stream's budget): a few milliseconds in a release build.
+    #int TripBudget = 6144
 
     #int TipCount = 6
 
@@ -62,7 +65,8 @@ HellfeatherGame : QuaxelGameInstance
         return kind == HellfeatherSpotKind.Exit || kind == HellfeatherSpotKind.StairsUp || kind == HellfeatherSpotKind.StairsDown || kind == HellfeatherSpotKind.Portal || kind == HellfeatherSpotKind.MillPortal
     }
 
-    bool TravelPending() { return PendingTravelSpot >= 0 || PendingWaypoint >= 0 }
+    // A trip she chose, or online one the server made that she must follow.
+    bool TravelPending() { return PendingTravelSpot >= 0 || PendingWaypoint >= 0 || OnlineTravelOwed() || (TripPending && GameNetRole == QuaxelNetRole.Client) }
 
     -BeginPendingTravel()
     {
@@ -77,19 +81,75 @@ HellfeatherGame : QuaxelGameInstance
         if !TravelPending() { return false }
         HellfeatherLoadingScreen.Draw(ui, width, height, "Travelling...", LoadingTip)
         PendingTravelFrames++
+        // An online trip's ground is still being built (StepClientTrip).
+        if TripPending { return true }
         if PendingTravelFrames <= HellfeatherLoadingScreen.LeadFrames { return true }
         RunPendingTravel(world)
         return true
     }
 
     // Runs the travel waiting for the loading screen, now.
+    // Online the server makes the trip first (Source/Game/OnlineTravel.dk):
+    // the screen stays up until it answers.
     RunPendingTravel(QuaxelWorld& world)
     {
         int spot = PendingTravelSpot
         int waypoint = PendingWaypoint
+        int online = OnlineClientTravel(world, spot, waypoint)
+        if online == HellfeatherOnlineTravel.Waiting { return }
         PendingTravelSpot = -1
         PendingWaypoint = -1
+        if online == HellfeatherOnlineTravel.Refused { return }
+        if online == HellfeatherOnlineTravel.Accepted {
+            // Its ground is built over the next steps (StepClientTrip): the
+            // game keeps talking to the server meanwhile.
+            DeferTripGround = true
+            if waypoint >= 0 { TravelToWaypoint(world, waypoint) }
+            else if spot >= 0 && spot < People.Spots.Len { Use(world, spot) }
+            else { OnlineClientFollowTrip(world) }
+            DeferTripGround = false
+            FinishOnlineTrip = true
+            if !TripPending { FinishClientTrip(world) }
+            return
+        }
         if waypoint >= 0 { TravelToWaypoint(world, waypoint) }
         else if spot >= 0 && spot < People.Spots.Len { Use(world, spot) }
     }
+
+    // Set while an online trip's ground is built, to finish it once built.
+    -bool FinishOnlineTrip
+
+    // One step of an online trip's ground.
+    -StepClientTrip(QuaxelWorld& world)
+    {
+        // She stands still meanwhile: the server hears an idle command each step.
+        CurrentTick++
+        CurrentCommand = CommandBuilder.Build(CurrentTick, vec3(0.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), 0.0, (uint16)0)
+        if !StepTrip(world, HellfeatherLoadingScreen.TripBudget) {
+            Print("The trip's ground could not be built")
+            FinishOnlineTrip = false
+            return
+        }
+        if !TripPending { FinishClientTrip(world) }
+    }
+
+    // The trip is built: what stood on the old ground stands on the new, and
+    // she is where the server put her.
+    -FinishClientTrip(QuaxelWorld& world)
+    {
+        SettlePortalsAfterTrip(world)
+        if FinishOnlineTrip {
+            FinishOnlineTrip = false
+            OnlineClientTravelled(world)
+        }
+    }
+}
+// What the server said about a trip she asked for online.
+HellfeatherOnlineTravel
+#{
+    // Offline, or not playing online yet: she goes at once.
+    #int Offline = 0
+    #int Waiting = 1
+    #int Refused = 2
+    #int Accepted = 3
 }

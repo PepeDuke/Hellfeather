@@ -1,0 +1,303 @@
+// An online player's characters (Multiplayer.md section 24). After logging
+// in she asks for her list; she can make a new character with a nickname,
+// delete one, or play one. The server keeps the roster and checks every
+// request: the nickname's rules, that it is free, that the character is
+// hers. While she plays, the server tells every other player her nickname,
+// for the name plate over her head.
+//
+// Each message is one QuaxelPacketKind.Characters payload, opening with its
+// operation. Every length is checked against its limit and what is left.
+
+HellfeatherRosterOp : uint8
+#@{
+    None,
+    // Client to server.
+    List: 1, Create: 2, Play: 3, Delete: 4,
+    // Server to client: one character of the list, the list's end with the
+    // answer to what was asked, and a player's nickname for a name plate.
+    Entry: 10, Done: 11, Name: 12
+}
+
+HellfeatherRosterCode : uint8
+#@{
+    Ok, Malformed, NotLoggedIn, BadName, NameTaken, Full, NotFound, AlreadyPlaying, ServerFull, ServerError
+}
+
+HellfeatherRosterCodec
+#{
+    // Characters a player may have online, as many as offline save slots.
+    #int MaxCharacters = 8
+
+    int EncodeList(uint8 [256]& outBuf)
+    {
+        outBuf[0] = (uint8)(int)HellfeatherRosterOp.List
+        return 1
+    }
+
+    int EncodeCreate(string nick, uint8 [256]& outBuf)
+    {
+        if !HellfeatherNames.ValidNickname(nick) { return 0 }
+        outBuf[0] = (uint8)(int)HellfeatherRosterOp.Create
+        return PutText(outBuf, 1, nick)
+    }
+
+    int EncodePlay(uint64 characterId, uint8 [256]& outBuf) { return EncodeIdOp(HellfeatherRosterOp.Play, characterId, outBuf) }
+
+    int EncodeDelete(uint64 characterId, uint8 [256]& outBuf) { return EncodeIdOp(HellfeatherRosterOp.Delete, characterId, outBuf) }
+
+    -int EncodeIdOp(HellfeatherRosterOp op, uint64 characterId, uint8 [256]& outBuf)
+    {
+        outBuf[0] = (uint8)(int)op
+        PutU64(outBuf, 1, characterId)
+        return 9
+    }
+
+    // The operation a message opens with, or None.
+    HellfeatherRosterOp OpOf(uint8 [256]& buf, int length)
+    {
+        if length < 1 || length > 256 { return HellfeatherRosterOp.None }
+        int op = (int)buf[0]
+        if op == 0 || !IsValid((HellfeatherRosterOp)op) { return HellfeatherRosterOp.None }
+        return (HellfeatherRosterOp)op
+    }
+
+    bool DecodeCreate(uint8 [256]& buf, int length, string& outNick)
+    {
+        if OpOf(buf, length) != HellfeatherRosterOp.Create { return false }
+        int at = 1
+        if !GetText(buf, length, at, outNick) || at != length { return false }
+        return HellfeatherNames.ValidNickname(outNick)
+    }
+
+    // A Play or Delete: the character it names.
+    bool DecodeId(uint8 [256]& buf, int length, uint64& outId)
+    {
+        HellfeatherRosterOp op = OpOf(buf, length)
+        if (op != HellfeatherRosterOp.Play && op != HellfeatherRosterOp.Delete) || length != 9 { return false }
+        outId = GetU64(buf, 1)
+        return outId != (uint64)0
+    }
+
+    int EncodeEntry(HellfeatherSaveSummary summary, uint8 [256]& outBuf)
+    {
+        outBuf[0] = (uint8)(int)HellfeatherRosterOp.Entry
+        PutU64(outBuf, 1, summary.CharacterId)
+        int at = PutText(outBuf, 9, summary.Nickname)
+        outBuf[at] = (uint8)Math.Clamp(summary.Level, 1, 255)
+        outBuf[at + 1] = (uint8)Math.Clamp(summary.Realm, 0, 255)
+        outBuf[at + 2] = (uint8)Math.Clamp(summary.Zone + 1, 0, 255)
+        PutU32(outBuf, at + 3, (uint)Math.Max(summary.PlayedSeconds, 0))
+        for i : 0; i < 4; i++ {
+            int item = (int)summary.Gear[i]
+            outBuf[at + 7 + i * 2] = (uint8)(item & 255)
+            outBuf[at + 8 + i * 2] = (uint8)((item >> 8) & 255)
+        }
+        outBuf[at + 15] = summary.Marked ? (uint8)1 | (uint8)0
+        outBuf[at + 16] = summary.Readable ? (uint8)1 | (uint8)0
+        return at + 17
+    }
+
+    bool DecodeEntry(uint8 [256]& buf, int length, HellfeatherSaveSummary& outSummary)
+    {
+        if OpOf(buf, length) != HellfeatherRosterOp.Entry || length < 9 { return false }
+        HellfeatherSaveSummary summary
+        summary.CharacterId = GetU64(buf, 1)
+        int at = 9
+        string nick = ""
+        if !GetText(buf, length, at, nick) || length != at + 17 { return false }
+        if Length(nick) > 0 && !HellfeatherNames.ValidNickname(nick) { return false }
+        summary.Nickname = nick
+        summary.Level = Math.Max(1, (int)buf[at])
+        summary.Realm = (int)buf[at + 1]
+        summary.Zone = (int)buf[at + 2] - 1
+        summary.PlayedSeconds = (int)GetU32(buf, at + 3)
+        for i : 0; i < 4; i++ {
+            int item = (int)buf[at + 7 + i * 2] | ((int)buf[at + 8 + i * 2] << 8)
+            summary.Gear[i] = IsValid((HellfeatherItems)item) ? (HellfeatherItems)item | HellfeatherItems.None
+        }
+        if buf[at + 15] > (uint8)1 || buf[at + 16] > (uint8)1 { return false }
+        summary.Marked = buf[at + 15] == (uint8)1
+        summary.Readable = buf[at + 16] == (uint8)1
+        if summary.CharacterId == (uint64)0 { return false }
+        outSummary = summary
+        return true
+    }
+
+    // The end of a list, and the answer to the request that sent it.
+    int EncodeDone(HellfeatherRosterOp answering, HellfeatherRosterCode code, int count, uint8 [256]& outBuf)
+    {
+        outBuf[0] = (uint8)(int)HellfeatherRosterOp.Done
+        outBuf[1] = (uint8)(int)answering
+        outBuf[2] = (uint8)(int)code
+        outBuf[3] = (uint8)Math.Clamp(count, 0, 255)
+        return 4
+    }
+
+    bool DecodeDone(uint8 [256]& buf, int length, HellfeatherRosterOp& outAnswering, HellfeatherRosterCode& outCode, int& outCount)
+    {
+        if OpOf(buf, length) != HellfeatherRosterOp.Done || length != 4 { return false }
+        int answering = (int)buf[1]
+        int code = (int)buf[2]
+        if answering == 0 || !IsValid((HellfeatherRosterOp)answering) || !IsValid((HellfeatherRosterCode)code) { return false }
+        outAnswering = (HellfeatherRosterOp)answering
+        outCode = (HellfeatherRosterCode)code
+        outCount = (int)buf[3]
+        return true
+    }
+
+    // Another player's nickname, by the id the network knows her by.
+    int EncodeName(uint32 netId, string nick, uint8 [256]& outBuf)
+    {
+        outBuf[0] = (uint8)(int)HellfeatherRosterOp.Name
+        PutU32(outBuf, 1, (uint)netId)
+        return PutText(outBuf, 5, nick)
+    }
+
+    bool DecodeName(uint8 [256]& buf, int length, uint32& outNetId, string& outNick)
+    {
+        if OpOf(buf, length) != HellfeatherRosterOp.Name || length < 6 { return false }
+        outNetId = (uint32)GetU32(buf, 1)
+        int at = 5
+        string nick = ""
+        if !GetText(buf, length, at, nick) || at != length { return false }
+        if Length(nick) > 0 && !HellfeatherNames.ValidNickname(nick) { return false }
+        outNick = nick
+        return outNetId != (uint32)0
+    }
+
+    // What a refusal means, for the menu.
+    string Message(HellfeatherRosterCode code)
+    {
+        if code == HellfeatherRosterCode.Ok { return "" }
+        if code == HellfeatherRosterCode.BadName { return "Names are 3-20 letters, digits or _, starting with a letter" }
+        if code == HellfeatherRosterCode.NameTaken { return "That name is taken" }
+        if code == HellfeatherRosterCode.Full { return "You have the most characters you can: delete one first" }
+        if code == HellfeatherRosterCode.NotFound { return "That character is gone" }
+        if code == HellfeatherRosterCode.AlreadyPlaying { return "That character is already playing" }
+        if code == HellfeatherRosterCode.ServerFull { return "The server is full: try again soon" }
+        if code == HellfeatherRosterCode.NotLoggedIn { return "Log in first" }
+        return "The server could not do that"
+    }
+
+    // A length byte, then ASCII. Only nicknames go this way, at most 20.
+    -int PutText(uint8 [256]& buf, int at, string text)
+    {
+        int n = Math.Min((int)Length(text), HellfeatherNames.MaxNickname)
+        buf[at] = (uint8)n
+        for i : 0; i < n; i++ {
+            int c = (int)CodeUnitAt(text, (long)i)
+            buf[at + 1 + i] = (uint8)(c >= 32 && c <= 126 ? c | 63)
+        }
+        return at + 1 + n
+    }
+
+    -bool GetText(uint8 [256]& buf, int length, int& at, string& outText)
+    {
+        if at >= length { return false }
+        int n = (int)buf[at]
+        if n > HellfeatherNames.MaxNickname || at + 1 + n > length { return false }
+        string text = ""
+        for i : 0; i < n; i++ {
+            int c = (int)buf[at + 1 + i]
+            if c < 32 || c > 126 { return false }
+            text = text + (string)char(c)
+        }
+        outText = text
+        at = at + 1 + n
+        return true
+    }
+
+    -PutU32(uint8 [256]& buf, int at, uint v)
+    {
+        for i : 0; i < 4; i++ { buf[at + i] = (uint8)((v >> (uint)(i * 8)) & (uint)255) }
+    }
+
+    -uint GetU32(uint8 [256]& buf, int at)
+    {
+        uint v = (uint)0
+        for i : 0; i < 4; i++ { v = v | ((uint)buf[at + i] << (uint)(i * 8)) }
+        return v
+    }
+
+    -PutU64(uint8 [256]& buf, int at, uint64 v)
+    {
+        for i : 0; i < 8; i++ { buf[at + i] = (uint8)((v >> (uint64)(i * 8)) & (uint64)255) }
+    }
+
+    -uint64 GetU64(uint8 [256]& buf, int at)
+    {
+        uint64 v = (uint64)0
+        for i : 0; i < 8; i++ { v = v | ((uint64)buf[at + i] << (uint64)(i * 8)) }
+        return v
+    }
+}
+T{
+    RosterMessagesGoBothWays()
+    {
+        uint8 [256] buf
+        int n = HellfeatherRosterCodec.EncodeCreate("killerXxX9000", buf)
+        string nick = ""
+        T.IsTrue(HellfeatherRosterCodec.DecodeCreate(buf, n, nick))
+        T.AreEqual(nick, "killerXxX9000")
+        T.AreEqual(HellfeatherRosterCodec.EncodeCreate("bad name", buf), 0)
+
+        n = HellfeatherRosterCodec.EncodePlay((uint64)4294967301, buf)
+        uint64 id = (uint64)0
+        T.IsTrue(HellfeatherRosterCodec.DecodeId(buf, n, id))
+        T.IsTrue(id == (uint64)4294967301)
+
+        HellfeatherSaveSummary row
+        row.CharacterId = (uint64)77
+        row.Nickname = "Raven_2"
+        row.Level = 12
+        row.Realm = 1
+        row.Zone = -1
+        row.PlayedSeconds = 3725
+        row.Gear[0] = HellfeatherItems.LeatherArmor
+        row.Gear[1] = HellfeatherItems.HandAxe
+        row.Marked = true
+        row.Readable = true
+        n = HellfeatherRosterCodec.EncodeEntry(row, buf)
+        HellfeatherSaveSummary back
+        T.IsTrue(HellfeatherRosterCodec.DecodeEntry(buf, n, back))
+        T.IsTrue(back.CharacterId == (uint64)77)
+        T.AreEqual(back.Nickname, "Raven_2")
+        T.AreEqual(back.Level, 12)
+        T.AreEqual(back.Zone, -1)
+        T.AreEqual(back.PlayedSeconds, 3725)
+        T.IsTrue(back.Gear[1] == HellfeatherItems.HandAxe)
+        T.IsTrue(back.Marked && back.Readable)
+
+        n = HellfeatherRosterCodec.EncodeName((uint32)5, "Raven_2", buf)
+        uint32 netId = (uint32)0
+        T.IsTrue(HellfeatherRosterCodec.DecodeName(buf, n, netId, nick))
+        T.IsTrue(netId == (uint32)5)
+        T.AreEqual(nick, "Raven_2")
+    }
+
+    RosterMessagesRefuseLiesAndJunk()
+    {
+        uint8 [256] buf
+        int n = HellfeatherRosterCodec.EncodeCreate("Raven", buf)
+        string nick = ""
+        // Every length byte that does not match what follows is refused.
+        for lie : 0; lie < 256; lie++ {
+            if lie == 5 { continue }
+            buf[1] = (uint8)lie
+            T.IsFalse(HellfeatherRosterCodec.DecodeCreate(buf, n, nick))
+        }
+        // A nickname the rules refuse, even with honest lengths.
+        buf[1] = (uint8)5
+        buf[2] = (uint8)39
+        T.IsFalse(HellfeatherRosterCodec.DecodeCreate(buf, n, nick))
+        // A Play with no character, or too short or long.
+        n = HellfeatherRosterCodec.EncodePlay((uint64)0, buf)
+        uint64 id = (uint64)1
+        T.IsFalse(HellfeatherRosterCodec.DecodeId(buf, n, id))
+        T.IsFalse(HellfeatherRosterCodec.DecodeId(buf, 8, id))
+        T.IsFalse(HellfeatherRosterCodec.DecodeId(buf, 10, id))
+        // An unknown operation.
+        buf[0] = (uint8)99
+        T.IsTrue(HellfeatherRosterCodec.OpOf(buf, 1) == HellfeatherRosterOp.None)
+    }
+}

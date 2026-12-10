@@ -1,0 +1,252 @@
+// Offline LocalAuthority implementation over HellfeatherSaves (Multiplayer.md
+// sections 3, 13 and 19). Offline single-player and online sessions share the
+// same QuaxelAuthority call surface (EnterArea, ReportKill, QuestStepCompleted).
+
+HellfeatherLocalAuthority : QuaxelAuthority
+{
+    uint32 WorldSeed = (uint32)7
+    uint64 NextRequestId = (uint64)1
+    uint64 ActiveInstanceId
+    uint32 ActiveAreaId
+    int KillsReported
+    int QuestStepsReported
+    int SavesRequested
+    bool DirtySave
+    int GrantsIssued
+    // Trades, pickups, homes, thefts and carvings, which online become
+    // ledger transactions.
+    int TradesReported
+    // The vault: an unidentified find's mods, kept under a ticket until it is
+    // identified. Online the server keeps them, so a client cannot read them.
+    uint NextSeal = (uint)1
+    uint [] SealTickets
+    HellfeatherItems [] SealItems
+    HellfeatherItemMods [] SealedMods
+
+    // An unidentified find's mods as the game gets them: its rarity and a
+    // ticket, the mods themselves kept here. Anything else comes back as it is.
+    HellfeatherItemMods Seal(HellfeatherItems item, HellfeatherItemMods mods)
+    {
+        if !mods.Unidentified || mods.Sealed != (uint)0 { return mods }
+        uint ticket = NextSeal
+        NextSeal++
+        HellfeatherItemMods kept = mods
+        kept.Sealed = ticket
+        SealTickets += ticket
+        SealItems += item
+        SealedMods += kept
+        HellfeatherItemMods shown = mods
+        shown.Count = 0
+        for i : 0; i < 5; i++ {
+            shown.Kinds[i] = HellfeatherModKind.None
+            shown.Values[i] = 0
+        }
+        shown.Sealed = ticket
+        return shown
+    }
+
+    // Hands a ticket's mods over, identified, and forgets them. False for a
+    // ticket the vault does not hold.
+    bool Unseal(uint ticket, HellfeatherItemMods& mods)
+    {
+        for i : 0; i < SealTickets.Len; i++ {
+            if SealTickets[i] != ticket { continue }
+            mods = SealedMods[i]
+            mods.Sealed = (uint)0
+            mods.Unidentified = false
+            SealTickets -= [i]
+            SealItems -= [i]
+            SealedMods -= [i]
+            DirtySave = true
+            return true
+        }
+        return false
+    }
+
+    // A vault entry read back from an offline save.
+    Keep(HellfeatherItems item, HellfeatherItemMods mods)
+    {
+        if mods.Sealed == (uint)0 { return }
+        SealTickets += mods.Sealed
+        SealItems += item
+        SealedMods += mods
+        if mods.Sealed >= NextSeal { NextSeal = mods.Sealed + (uint)1 }
+    }
+    // The rolls the authority makes for the game: what thieves take, carved
+    // runes, hoard finds and the seeds shops stock from. Online the server
+    // rolls them; the game never does.
+    -QuaxelRandom Rolls
+    -bool RollsSeeded
+
+    SeedRolls(uint seed)
+    {
+        Rolls.Begin(seed)
+        RollsSeeded = true
+    }
+
+    // A seed for every merchant's shelves.
+    uint IssueStockSeed()
+    {
+        QuaxelRandom rolls = StartedRolls()
+        uint seed = HellfeatherGrantRules.StockSeed(rolls)
+        Rolls = rolls
+        return seed
+    }
+
+    // The stream lent out for a roll that needs shared data the authority
+    // does not hold (an enemy's loot, from the enemy table). Hand it back
+    // with KeepRolls before anything else rolls.
+    QuaxelRandom LendRolls() { return StartedRolls() }
+
+    KeepRolls(QuaxelRandom rolls) { Rolls = rolls }
+
+    // The stream, started from the world seed if nothing seeded it yet.
+    -QuaxelRandom StartedRolls()
+    {
+        if !RollsSeeded { SeedRolls((WorldSeed * (uint)0x9E3779B1) ^ (uint)0x5EED) }
+        return Rolls
+    }
+
+    Reset(uint32 worldSeed)
+    {
+        WorldSeed = worldSeed
+        NextRequestId = (uint64)1
+        ActiveInstanceId = (uint64)0
+        ActiveAreaId = (uint32)0
+        KillsReported = 0
+        QuestStepsReported = 0
+        GrantsIssued = 0
+        TradesReported = 0
+        SavesRequested = 0
+        DirtySave = false
+        NextSeal = (uint)1
+        SealTickets.Clear()
+        SealItems.Clear()
+        SealedMods.Clear()
+    }
+
+    bool IsOnline() { return false }
+
+    uint64 AllocateRequestId()
+    {
+        uint64 id = NextRequestId
+        NextRequestId++
+        return id
+    }
+
+    QuaxelAreaTicket EnterArea(uint32 areaId, uint64 requestId)
+    {
+        QuaxelAreaTicket ticket
+        ticket.Accepted = true
+        ticket.AreaId = areaId
+        ticket.InstanceId = requestId > (uint64)0 ? requestId | AllocateRequestId()
+        uint64 seedMix = ((uint64)WorldSeed << (uint64)16) ^ ((uint64)areaId * (uint64)2654435761)
+        ticket.AreaSeed = seedMix == (uint64)0 ? (uint64)1 | seedMix
+        ActiveAreaId = areaId
+        ActiveInstanceId = ticket.InstanceId
+        return ticket
+    }
+
+    bool ReportKill(uint64 instanceId, uint32 monsterId, uint32 tick, uint64 requestId)
+    {
+        if instanceId == (uint64)0 || monsterId == (uint32)0 { return false }
+        KillsReported++
+        DirtySave = true
+        return true
+    }
+
+    bool QuestStepCompleted(uint32 characterId, uint32 questId, int step, uint64 requestId)
+    {
+        if characterId == (uint32)0 || questId == (uint32)0 || step < 0 { return false }
+        QuestStepsReported++
+        DirtySave = true
+        return true
+    }
+
+    // A fact reported by the game: the grant HellfeatherGrantRules gives
+    // for it, recorded as a kill or a completed step. A RemoteAuthority sends
+    // the fact to the ledger instead, which runs the same rules.
+    HellfeatherGrant Submit(HellfeatherGrantFact fact, uint32 characterId, uint32 tick)
+    {
+        if fact.Kind == HellfeatherGrantKind.Kill {
+            ReportKill(ActiveInstanceId, (uint32)(fact.Enemy + 1), tick, AllocateRequestId())
+        } else if fact.Kind == HellfeatherGrantKind.Reply || fact.Kind == HellfeatherGrantKind.QuestEvent || fact.Kind == HellfeatherGrantKind.Freed {
+            QuestStepCompleted(characterId, fact.Code(), 0, AllocateRequestId())
+        } else if fact.Kind != HellfeatherGrantKind.None {
+            AllocateRequestId()
+            TradesReported++
+            DirtySave = true
+        }
+        GrantsIssued++
+        QuaxelRandom rolls = StartedRolls()
+        HellfeatherGrant grant = HellfeatherGrantRules.DecideWith(fact, rolls)
+        Rolls = rolls
+        // Identifying opens the vault, which the rules do not hold.
+        if fact.Kind == HellfeatherGrantKind.Identify {
+            HellfeatherItemMods mods
+            mods.Clear()
+            grant.Revealed = Unseal(fact.Seal, mods)
+            grant.RevealedMods = mods
+        }
+        return grant
+    }
+
+    MarkSaveCommitted()
+    {
+        SavesRequested++
+        DirtySave = false
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    HellfeatherLocalAuthority Authority
+
+    // Whether she plays online: connected (or connecting) to a server, or
+    // with an online authority. Cheats and test mode work only offline.
+    bool PlaysOnline() { return GameNetRole == QuaxelNetRole.Client || Authority.IsOnline() }
+
+    // Online, the command-line shortcuts that give her things or move her
+    // are dropped: --hoard (13 feathers), --elements (a rolled weapon),
+    // --featherfall (feathers sooner) and --start (somewhere else). The server
+    // decides where she is and what she has. True if any was set.
+    bool DropOfflineOnlyFlags()
+    {
+        if !PlaysOnline() { return false }
+        HellfeatherFeatherfall untouched
+        bool dropped = HoardOnStart || ElementsOnStart || Length(StartAt) > 0 || Featherfall.Timer != untouched.Timer
+        HoardOnStart = false
+        ElementsOnStart = false
+        StartAt = ""
+        Featherfall.Timer = untouched.Timer
+        if dropped { Print("Online: --hoard, --elements, --featherfall and --start work only offline") }
+        return dropped
+    }
+
+    QuaxelAreaTicket AuthorityEnterRealm(HellfeatherRealm realm)
+    {
+        Authority.WorldSeed = WorldSeed
+        return Authority.EnterArea((uint32)(realm.Value + 1), Authority.AllocateRequestId())
+    }
+
+    bool AuthorityReportKill(uint32 monsterId)
+    {
+        if Authority.ActiveInstanceId == (uint64)0 {
+            AuthorityEnterRealm(Terrain.Realm)
+        }
+        return Authority.ReportKill(Authority.ActiveInstanceId, monsterId, CurrentTick, Authority.AllocateRequestId())
+    }
+
+    bool AuthorityCompleteQuestStep(uint32 questId, int step)
+    {
+        return Authority.QuestStepCompleted((uint32)Math.Max(1, ActiveSlot), questId, step, Authority.AllocateRequestId())
+    }
+
+    bool AuthorityFlushSave()
+    {
+        if !Authority.DirtySave { return false }
+        bool ok = SaveCharacter()
+        if ok { Authority.MarkSaveCommitted() }
+        return ok
+    }
+}

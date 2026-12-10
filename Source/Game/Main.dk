@@ -275,6 +275,54 @@ bool ConfigureFromArgs(HellfeatherGame& game, string []& args, QuaxelShotSetting
             if args[i + 1] != "title-campfire" { skipMenu = true }
             i++
         }
+        if args[i] == "--connect" && i + 1 < args.Len {
+            game.ConnectHost = args[i + 1]
+            game.GameNetRole = QuaxelNetRole.Client
+            game.PinWorldSeed = true
+            skipMenu = true
+            i++
+        }
+        if args[i] == "--server-key" && i + 1 < args.Len {
+            game.ConnectServerKey = args[i + 1]
+            i++
+        }
+        if args[i] == "--port" && i + 1 < args.Len {
+            int portVal = 7777
+            if !ParsePositiveInt(args[i + 1], portVal) || portVal > 65535 {
+                Print("Expected --port 1..65535")
+                QuaxelProcess.Exit(2)
+                return false
+            }
+            game.ConnectPort = (uint16)portVal
+            i++
+        }
+        if args[i] == "--client-id" && i + 1 < args.Len {
+            int cidVal = 1
+            if !ParsePositiveInt(args[i + 1], cidVal) {
+                Print("Expected --client-id POSITIVE_INT")
+                QuaxelProcess.Exit(2)
+                return false
+            }
+            game.NetClientId = (uint32)cidVal
+            game.NetClientIdGiven = true
+            i++
+        }
+        if args[i] == "--net-overlay" {
+            game.ShowNetOverlay = true
+            game.ForceShowNetOverlay = true
+        }
+        if args[i] == "--net-smoke" && i + 1 < args.Len {
+            int smokeTicks = 90
+            if !ParsePositiveInt(args[i + 1], smokeTicks) {
+                Print("Expected --net-smoke POSITIVE_INT")
+                QuaxelProcess.Exit(2)
+                return false
+            }
+            game.NetSmokeTicks = smokeTicks
+            game.PinWorldSeed = true
+            skipMenu = true
+            i++
+        }
     }
     // "audio on" follows the video's final name, which --capture may have changed.
     if settings.Audio == "on" && game.Capture.AudioPath == settings.AudioPath() && Length(game.Capture.VideoPath) > 0 {
@@ -304,6 +352,9 @@ bool ConfigureFromArgs(HellfeatherGame& game, string []& args, QuaxelShotSetting
         game.ActiveSlot = HellfeatherSaves.MostRecent()
         game.LoadSlot = game.ActiveSlot
     }
+    // Online from the command line, the window still opens on the menu: she
+    // logs in there and picks a character. The smoke test runs without one.
+    if game.GameNetRole == QuaxelNetRole.Client && QuaxelPlatform.SupportsWindowing() && game.NetSmokeTicks == 0 { game.Screen = HellfeatherScreen.MainMenu }
     // Each run lays out a new world, except the benchmark or pinned-seed captures, which need the same one.
     game.NewWorldEachRun = !game.Benchmark.Enabled && !game.PinWorldSeed
     return true
@@ -551,12 +602,20 @@ Main(string [] args)
         return
     }
     bool newWorld = game.NewWorldEachRun
+    if game.NetSmokeTicks > 0 {
+        QuaxelWorld smokeWorld()
+        bool ok = game.OnlineClientSmokeVerify(smokeWorld, game.NetSmokeTicks)
+        if !ok { QuaxelProcess.Exit(1) }
+        return
+    }
     // Exit codes: 0 success, 1 the run or its shot failed, 2 bad arguments or script.
     if !QuaxelEngine.Run(game) {
+        game.OnlineClientClose()
         if Length(shotPath) > 0 { Print("Shot FAILED: " + shotPath) }
         QuaxelProcess.Exit(1)
         return
     }
+    game.OnlineClientClose()
     if Length(shotPath) > 0 { Print("Shot OK: " + shotPath) }
     if game.Benchmark.Enabled { game.Benchmark.Report() }
     if !QuaxelPlatform.SupportsWindowing() {
@@ -570,6 +629,18 @@ Main(string [] args)
     bool again = game.Restart
     int slot = game.NextSlot
     bool fresh = game.NextIsNew
+    bool online = game.NextOnline
+    bool toMenu = game.NextToMenu
+    string nickname = game.NextNickname
+    string notice = game.NextNotice
+    // Where Online Play connects: as the command line said, or the release server.
+    bool given = Length(game.ConnectHost) > 0
+    string onlineHost = given ? game.ConnectHost | HellfeatherOnlineServer.Host
+    uint16 onlinePort = given ? game.ConnectPort | (uint16)HellfeatherOnlineServer.Port
+    string onlineKey = game.ConnectServerKey
+    uint onlineSeed = given ? game.WorldSeed | (uint)HellfeatherOnlineServer.Seed
+    uint32 clientId = game.NetClientId
+    bool clientIdGiven = game.NetClientIdGiven
     bool ddgi = game.UseDdgi
     bool uniform = game.UniformProbeUpdates
     int resWidth = game.RequestedWidth
@@ -581,16 +652,48 @@ Main(string [] args)
         next.RequestedWidth = resWidth
         next.RequestedHeight = resHeight
         next.NewWorldEachRun = newWorld
-        next.ActiveSlot = slot
-        next.LoadSlot = fresh ? 0 | slot
-        // A new character wakes in her house in Ravenford.
-        if fresh { next.StartAt = "in-home" }
+        if online {
+            // Online: the server's world, no character from this PC, and the
+            // menu asks her to log in.
+            next.GameNetRole = QuaxelNetRole.Client
+            next.ConnectHost = onlineHost
+            next.ConnectPort = onlinePort
+            next.ConnectServerKey = onlineKey
+            next.NetClientId = clientId
+            next.NetClientIdGiven = clientIdGiven
+            next.WorldSeed = onlineSeed
+            next.PinWorldSeed = true
+            next.NewWorldEachRun = false
+            next.Screen = HellfeatherScreen.MainMenu
+            next.ActiveSlot = 0
+            next.LoadSlot = 0
+        } else if toMenu {
+            // Logged out: offline, on the start screen, her newest save loaded.
+            next.Screen = HellfeatherScreen.MainMenu
+            next.ActiveSlot = HellfeatherSaves.MostRecent()
+            next.LoadSlot = next.ActiveSlot
+            next.StartMenu.Notice = notice
+        } else {
+            next.ActiveSlot = slot
+            next.LoadSlot = fresh ? 0 | slot
+            // A new character wakes in her house in Ravenford, with her name.
+            if fresh {
+                next.StartAt = "in-home"
+                next.SetNickname(nickname)
+            }
+        }
         if !QuaxelEngine.Run(next) {
+            next.OnlineClientClose()
             QuaxelProcess.Exit(1)
             return
         }
+        next.OnlineClientClose()
         again = next.Restart
         slot = next.NextSlot
         fresh = next.NextIsNew
+        online = next.NextOnline
+        toMenu = next.NextToMenu
+        nickname = next.NextNickname
+        notice = next.NextNotice
     }
 }
