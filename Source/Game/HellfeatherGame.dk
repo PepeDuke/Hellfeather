@@ -52,15 +52,26 @@ HellfeatherGame : QuaxelGameInstance
     int RequestedWidth = 0
     int RequestedHeight = 0
 
+    // The window opens at --res, else the benchmark's size, else the
+    // resolution saved in Options, else 960 x 540. Prepare loads the options
+    // before the window opens, so the saved size is known by then.
     int WindowWidth()
     {
         if RequestedWidth > 0 { return RequestedWidth }
-        return Benchmark.Enabled ? 1920 | 960
+        if Benchmark.Enabled { return 1920 }
+        int width = 960
+        int height = 540
+        if !Capture.Enabled { Options.Settings.SavedSize(width, height) }
+        return width
     }
     int WindowHeight()
     {
         if RequestedHeight > 0 { return RequestedHeight }
-        return Benchmark.Enabled ? 1080 | 540
+        if Benchmark.Enabled { return 1080 }
+        int width = 960
+        int height = 540
+        if !Capture.Enabled { Options.Settings.SavedSize(width, height) }
+        return height
     }
 
     string WindowTitle() { return "Hellfeather" }
@@ -130,6 +141,33 @@ HellfeatherGame : QuaxelGameInstance
 
     // Generation budget per fixed step, in columns. A chunk needs about 60,000.
     int TerrainColumnsPerStep() { return 3000 }
+
+    // Set when a trip ends with only the ground right around her built
+    // (StepTrip): until the rest she can see is there, it streams by time.
+    bool GroundCatchUp
+    -int CatchUpSteps
+    -double CatchUpStartedAt
+
+    // One step of the ground around her: TerrainColumnsPerStep columns, the
+    // same every run, so play stays the same from run to run. Right after a
+    // trip it is CatchUpSeconds of clock time instead, until all she can see
+    // is built. A replayed tick builds no catch-up.
+    bool StreamGround(QuaxelWorld& world)
+    {
+        vec3 at = world.GetPosition(PlayerNode)
+        if GroundCatchUp && !CurrentTickIsReplay {
+            if !Terrain.IsReady(at) {
+                if CatchUpSteps == 0 { CatchUpStartedAt = QuaxelClock.Seconds() }
+                CatchUpSteps++
+                return Terrain.StreamFor(world, at, HellfeatherLoadingScreen.CatchUpSeconds)
+            }
+            // How long after a trip the rest of the ground she sees took.
+            if CatchUpSteps > 0 { Print("CATCHUP_TIMING steps=" + QuaxelUi.FormatInt(CatchUpSteps) + " ms=" + QuaxelUi.FormatInt((int)((QuaxelClock.Seconds() - CatchUpStartedAt) * 1000.0))) }
+            CatchUpSteps = 0
+            GroundCatchUp = false
+        }
+        return Terrain.Stream(world, at, TerrainColumnsPerStep())
+    }
 
     float PlayerRadius() { return 0.5 }
 
@@ -260,10 +298,11 @@ HellfeatherGame : QuaxelGameInstance
         if PinWorldSeed { FallingFeathers.SeedWith(RunSeed(4)) }
         if NewWorldEachRun { WorldSeed = PickWorldSeed((uint)(((clock >> 8) ^ (clock >> 29)) & (long)0x7FFFFFFF)) }
         Sfx.Load(world)
-        // Saved loudness and resolution, from the menu's Options.
+        // Saved loudness and resolution, from the menu's Options. The window
+        // opens at the saved resolution (WindowWidth); a restart (Online Play,
+        // picking a character, logging out) keeps the window as it is.
         Options.Settings.Load()
         Options.Settings.Apply(world)
-        Options.Settings.ApplyResolution()
         if !Benchmark.Enabled { Options.Settings.ApplyFrameRate() }
         Fires.Crackle = world.LoadSound(HellfeatherSounds.FireLoop)
         WaypointHum = world.LoadSound(HellfeatherSounds.WaypointLoop)
@@ -277,6 +316,9 @@ HellfeatherGame : QuaxelGameInstance
         if GameNetRole == QuaxelNetRole.Server {
             Terrain.ShowRadius = 1
             Terrain.ForceRadius = 0
+            // Nobody sees the server's ground: it keeps heights, kinds and
+            // placements, and writes no voxels.
+            Terrain.DrawVoxels = false
         }
         // Online, she logs in while the world is built behind the form.
         if GameNetRole == QuaxelNetRole.Client && Screen == HellfeatherScreen.MainMenu && Length(ConnectHost) > 0 && HasOnlineClientSupport() {
@@ -767,7 +809,7 @@ HellfeatherGame : QuaxelGameInstance
         Inventory.Tick(deltaSeconds)
         WarCrySeconds = Math.Max(0.0, WarCrySeconds - deltaSeconds)
         HellfeatherCpuSections.Mark(HellfeatherCpuSections.TerrainStreaming)
-        if !Terrain.Stream(world, world.GetPosition(PlayerNode), TerrainColumnsPerStep()) { Print("Terrain streaming failed") }
+        if !StreamGround(world) { Print("Terrain streaming failed") }
         StepGroundOwnership(world)
         HellfeatherCpuSections.Mark(HellfeatherCpuSections.MusicSpawnsAndGameplayEffects)
         StepMusic(world, deltaSeconds)

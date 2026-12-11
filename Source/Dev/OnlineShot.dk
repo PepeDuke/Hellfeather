@@ -1,0 +1,414 @@
+// Movie scripts played online, as end-to-end tests (Tests/Online/*.qshot,
+// run by Tests/online_e2e.py). Online the server decides items, levels and
+// enemies, so the lines that hand those out (spawn, give, god, heal, level,
+// clear, reseed, talk, use portal, and the setup lines that pick the world)
+// are refused; she plays the way a player does, through the mouse and keys.
+//
+// Commands:
+//   login [register]        logs in as the test user (--test-user FILE, or
+//                           testuser.env); with register, on a server on this
+//                           machine only, registers it first when it is unknown
+//   enter [<name>]          plays her character of that name (her first when
+//                           no name is given), making one when she has none
+//   tag nearest [<Kind>] as <tag>   names the nearest living enemy for later lines
+//   net report [<label>]    one NET_REPORT line with the connection's numbers
+// Targets:
+//   fire <waypoint name>    a waypoint's fire in the world
+//   ui waypoint <name>      its button in the open waypoint window
+//   ui shop <item name>     an item on the open shop's shelves
+//   ui shop counter         the shop's panel, where a held item is sold
+// Conditions:
+//   loggedin | playing | travelling | open waypoints | realm <Realm>
+//   gold above|below <n>
+//   net <stat> above|below <n>     stats: see HellfeatherShotNet.Stats
+// The test user's password is read only when login runs and is never printed.
+
+HellfeatherShotNet
+#{
+    // The numbers net conditions and net report know, as the client keeps them.
+    string [] Stats()
+    {
+        string [] names = {"connected", "rtt", "loss", "corrections", "maxcorrectioncm", "terraincorrections", "predictedbreaks", "hashmatches", "breaks", "chunkresyncs", "itemcorrections", "itemsent", "records", "lead", "buffer", "dilation"}
+        return names
+    }
+
+    bool Known(string stat)
+    {
+        string wanted = QuaxelShot.Lower(stat)
+        names : HellfeatherShotNet.Stats()
+        for known : names {
+            if known == wanted { return true }
+        }
+        return false
+    }
+
+    // Text with spaces, tabs and one pair of surrounding quotes taken off.
+    string Trim(string text)
+    {
+        long from = (long)0
+        long to = Length(text)
+        while from < to && ((int)CodeUnitAt(text, from) == 32 || (int)CodeUnitAt(text, from) == 9) { from++ }
+        while to > from && ((int)CodeUnitAt(text, to - (long)1) == 32 || (int)CodeUnitAt(text, to - (long)1) == 9) { to-- }
+        if to - from >= (long)2 {
+            int first = (int)CodeUnitAt(text, from)
+            int last = (int)CodeUnitAt(text, to - (long)1)
+            if (first == 34 || first == 39) && first == last {
+                from++
+                to--
+            }
+        }
+        return HellfeatherTextEdit.Slice(text, from, to)
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    // The file holding the test account (TEST_USER, TEST_PASSWORD, and
+    // TEST_EMAIL to register it). Set by --test-user.
+    string TestUserPath = "testuser.env"
+    // The phase of a login or enter line still waiting on the server, and its steps.
+    -int ShotOnlinePhase
+    -int ShotOnlineSteps
+    -int ShotAnswersBefore
+    -int ShotRosterBefore
+
+    // Lines that would hand her what only the server may give.
+    -bool ShotOfflineOnly(QuaxelShotArgs& args)
+    {
+        if args.Is(0, "spawn") || args.Is(0, "give") || args.Is(0, "god") || args.Is(0, "heal") || args.Is(0, "level") { return true }
+        return args.Is(0, "clear") || args.Is(0, "reseed") || args.Is(0, "talk") || args.Is(0, "use")
+    }
+
+    // How long login and enter wait for the server, in steps.
+    -int ShotOnlineLimit() { return (int)(90.0 / Quaxel.FixedDeltaSeconds()) }
+
+    // Whether the server is on this machine, where a test user may be registered.
+    -bool ShotOnLocalServer() { return ConnectHost == "127.0.0.1" || ConnectHost == "localhost" || ConnectHost == "::1" }
+
+    // Reads the test user from TestUserPath: KEY=VALUE lines, # comments.
+    -bool ShotReadTestUser(string& email, string& user, string& password)
+    {
+        email = ""
+        user = ""
+        password = ""
+        file source
+        if !source.Open(TestUserPath) { return false }
+        string text = source.ReadText()
+        source.Close()
+        string key = ""
+        string value = ""
+        bool inValue = false
+        bool comment = false
+        bool atStart = true
+        long count = Length(text)
+        for i : (long)0; i <= count; i++ {
+            int c = i < count ? (int)CodeUnitAt(text, i) | 10
+            if c == 10 || c == 13 {
+                string k = HellfeatherShotNet.Trim(key)
+                string v = HellfeatherShotNet.Trim(value)
+                if k == "TEST_EMAIL" { email = v }
+                if k == "TEST_USER" { user = v }
+                if k == "TEST_PASSWORD" { password = v }
+                key = ""
+                value = ""
+                inValue = false
+                comment = false
+                atStart = true
+                continue
+            }
+            if atStart && (c == 32 || c == 9) { continue }
+            if atStart && c == 35 { comment = true }
+            atStart = false
+            if comment { continue }
+            if !inValue && c == 61 {
+                inValue = true
+                continue
+            }
+            if inValue { value = value + (string)char(c) }
+            else { key = key + (string)char(c) }
+        }
+        return Length(user) > 0 && Length(password) > 0
+    }
+
+    -bool ShotLogin(QuaxelShotArgs& args)
+    {
+        if GameNetRole != QuaxelNetRole.Client { return args.Fail("login works only online, with --connect") }
+        if Account.LoggedIn {
+            ShotOnlinePhase = 0
+            return true
+        }
+        string email = ""
+        string user = ""
+        string password = ""
+        if ShotOnlinePhase == 0 {
+            if !ShotReadTestUser(email, user, password) { return args.Fail("cannot read TEST_USER and TEST_PASSWORD from " + TestUserPath) }
+            Account.ShowLogin()
+            Account.LoginName = user
+            Account.LoginPassword = password
+            password = ""
+            ShotAnswersBefore = Account.Answers
+            HandleAccount(HellfeatherAccountAction.Login)
+            ShotOnlinePhase = 1
+            ShotOnlineSteps = 0
+            return false
+        }
+        ShotOnlineSteps++
+        if ShotOnlineSteps > ShotOnlineLimit() {
+            ShotOnlinePhase = 0
+            return args.Fail("the server did not answer within 90 s")
+        }
+        if Account.Answers == ShotAnswersBefore { return false }
+        if ShotOnlinePhase == 1 && args.Is(1, "register") && ShotOnLocalServer() {
+            if !ShotReadTestUser(email, user, password) || Length(email) == 0 { return args.Fail("TEST_EMAIL is needed to register the test user") }
+            Print("Shot: the test user is unknown to this server; registering it")
+            Account.ShowRegister()
+            Account.Email = email
+            Account.UserName = user
+            Account.Password = password
+            Account.Confirm = password
+            Account.AcceptedTerms = true
+            password = ""
+            ShotAnswersBefore = Account.Answers
+            HandleAccount(HellfeatherAccountAction.Register)
+            ShotOnlinePhase = 2
+            ShotOnlineSteps = 0
+            return false
+        }
+        ShotOnlinePhase = 0
+        return args.Fail("the server refused the test user: " + Account.Status)
+    }
+
+    -bool ShotEnter(QuaxelWorld& world, QuaxelShotArgs& args)
+    {
+        if GameNetRole != QuaxelNetRole.Client { return args.Fail("enter works only online, with --connect") }
+        if !Account.LoggedIn { return args.Fail("enter needs login first") }
+        if Screen == HellfeatherScreen.Playing && HasRecord && !Building {
+            ShotOnlinePhase = 0
+            return true
+        }
+        ShotOnlineSteps++
+        if ShotOnlineSteps > ShotOnlineLimit() {
+            ShotOnlinePhase = 0
+            return args.Fail("she was not in the world within 90 s: " + Characters.Notice)
+        }
+        // Her list comes after the login; a request on its way is waited for.
+        if RosterAnswers == 0 || RosterRequestLength > 0 || EnteringOnline { return false }
+        string wanted = args.Count() > 1 ? QuaxelShot.Lower(args.Join(1, args.Count())) | ""
+        int row = -1
+        for i : 0; i < Characters.Rows.Len; i++ {
+            if row < 0 && (Length(wanted) == 0 || QuaxelShot.Lower(Characters.Rows[i].Nickname) == wanted) { row = (int)i }
+        }
+        if ShotOnlinePhase == 0 { ShotOnlineSteps = 0 }
+        if row < 0 {
+            if ShotOnlinePhase == 1 {
+                if RosterAnswers == ShotRosterBefore { return false }
+                ShotOnlinePhase = 0
+                return args.Fail("the server did not make her character: " + Characters.Notice)
+            }
+            string nick = args.Count() > 1 ? args.Join(1, args.Count()) | "Tester"
+            uint8 [256] makeBuf
+            RosterAsked = nick
+            ShotRosterBefore = RosterAnswers
+            AskRoster(makeBuf, HellfeatherRosterCodec.EncodeCreate(nick, makeBuf))
+            ShotOnlinePhase = 1
+            return false
+        }
+        if ShotOnlinePhase < 2 {
+            uint8 [256] playBuf
+            ShotRosterBefore = RosterAnswers
+            AskRoster(playBuf, HellfeatherRosterCodec.EncodePlay(Characters.Rows[row].CharacterId, playBuf))
+            ShotOnlinePhase = 2
+            return false
+        }
+        if RosterAnswers > ShotRosterBefore && !EnteringOnline && !HasRecord {
+            ShotOnlinePhase = 0
+            return args.Fail("the server would not let her play: " + Characters.Notice)
+        }
+        return false
+    }
+
+    // tag nearest [<Kind>] as <tag>: names the nearest living enemy shown.
+    -bool ShotTagNearest(QuaxelWorld& world, QuaxelShotArgs& args)
+    {
+        int asAt = args.Find("as", 2)
+        int kind = asAt > 2 ? ShotKind(args.Word(2)) | -1
+        string tag = QuaxelShot.Lower(args.Word(asAt + 1))
+        vec3 player = world.GetPosition(PlayerNode)
+        int best = -1
+        float bestDistance = 1000000.0
+        for i : 0; i < Enemies.Len; i++ {
+            if Enemies[i].Health <= 0 || !ShotEnemyShown(world, (int)i) { continue }
+            if kind >= 0 && Enemies[i].Kind != kind { continue }
+            vec3 at = world.GetPosition(Enemies[i].Node)
+            float distance = Math.Hypot(at.X - player.X, at.Z - player.Z)
+            if distance < bestDistance {
+                bestDistance = distance
+                best = (int)i
+            }
+        }
+        // None yet: the line waits, like a target that hasn't come.
+        if best < 0 { return false }
+        for i : 0; i < Enemies.Len; i++ {
+            if Enemies[i].ShotTag == tag { Enemies[i].ShotTag = "" }
+        }
+        Enemies[best].ShotTag = tag
+        return true
+    }
+
+    -bool ShotNetReport(QuaxelWorld& world, QuaxelShotArgs& args)
+    {
+        if GameNetRole != QuaxelNetRole.Client { return args.Fail("net report works only online, with --connect") }
+        string label = args.Count() > 2 ? args.Join(2, args.Count()) | "-"
+        string line = "NET_REPORT " + label
+        names : HellfeatherShotNet.Stats()
+        for stat : names {
+            bool known = false
+            float value = OnlineShotStat(stat, known)
+            line = line + " " + stat + "=" + QuaxelUi.FormatInt((int)(value + (value < 0.0 ? -0.5 | 0.5)))
+        }
+        vec3 at = world.GetPosition(PlayerNode)
+        line = line + " realm=" + (string)Terrain.Realm.Name + " x=" + QuaxelUi.FormatInt((int)at.X) + " z=" + QuaxelUi.FormatInt((int)at.Z) + " gold=" + QuaxelUi.FormatInt(Inventory.Items.Gold) + " bag=" + QuaxelUi.FormatInt((int)Inventory.Items.Bag.Len) + " intown=" + (InTown(at) ? "1" | "0")
+        Print(line)
+        return true
+    }
+
+    // A waypoint by its name, the words from..to-1, or -1.
+    -int ShotFindWaypoint(QuaxelShotArgs& args, int from, int to)
+    {
+        string wanted = QuaxelShot.Lower(args.Join(from, to))
+        for i : 0; i < Waypoints.Len; i++ {
+            if QuaxelShot.Lower(Waypoints[i].Name) == wanted { return (int)i }
+        }
+        return -1
+    }
+
+    // Whether a fire of that name is here, for the window's button and the fire.
+    -bool ShotLocateFire(QuaxelShotArgs& args, QuaxelShotTarget& target)
+    {
+        int waypoint = ShotFindWaypoint(args, 1, args.Count())
+        if waypoint < 0 { return false }
+        int spot = SpotOfWaypoint(waypoint)
+        if spot < 0 || !People.Spots[spot].Shown { return false }
+        target.SetWorld(People.Spots[spot].Feet + vec3(0.0, 1.0, 0.0))
+        return true
+    }
+
+    // ui waypoint <name>, ui shop <item>, ui shop counter.
+    -bool ShotLocateUiOnline(QuaxelShotArgs& args, int width, int height, QuaxelShotTarget& target)
+    {
+        if args.Is(1, "waypoint") {
+            int waypoint = ShotFindWaypoint(args, 2, args.Count())
+            int x = 0
+            int y = 0
+            if !WaypointWindow.ButtonCenter(waypoint, x, y) { return false }
+            target.SetScreen(x, y)
+            return true
+        }
+        if !Shop.Open { return false }
+        int scale = ShotUiScale(width, height)
+        int panelX = HellfeatherInventoryScreen.Margin
+        int panelY = Math.Max(0, (height / scale - HellfeatherInventoryArt.PanelHeight) / 2)
+        if args.Is(2, "counter") {
+            target.SetScreen((panelX + HellfeatherShopArt.InfoX + HellfeatherShopArt.InfoWidth / 2) * scale, (panelY + HellfeatherShopArt.InfoY + HellfeatherShopArt.InfoHeight / 2) * scale)
+            return true
+        }
+        HellfeatherItems item = HellfeatherItems.None
+        HellfeatherRarity rarity = HellfeatherRarity.Common
+        if !ShotItem(args, 2, args.Count(), item, rarity) { return false }
+        for entry : Shop.Shop.Stock {
+            if entry.Item != item { continue }
+            HellfeatherItemKind kind = HellfeatherItems.Get(item)
+            int cell = HellfeatherInventoryArt.Cell
+            int x = panelX + HellfeatherShopArt.GridX + entry.X * cell + kind.Width * cell / 2
+            int y = panelY + HellfeatherShopArt.GridY + entry.Y * cell + kind.Height * cell / 2
+            target.SetScreen(x * scale, y * scale)
+            return true
+        }
+        return false
+    }
+
+    // The conditions above; known is false for any other.
+    -bool ShotCheckOnline(QuaxelWorld& world, QuaxelShotArgs& args, bool& known)
+    {
+        known = true
+        if args.Is(0, "loggedin") { return Account.LoggedIn }
+        if args.Is(0, "playing") { return Screen == HellfeatherScreen.Playing && !Building && (GameNetRole != QuaxelNetRole.Client || HasRecord) }
+        if args.Is(0, "travelling") { return TravelPending() }
+        if args.Is(0, "open") && args.Is(1, "waypoints") { return WaypointWindow.Open }
+        if args.Is(0, "realm") { return QuaxelShot.Lower((string)Terrain.Realm.Name) == QuaxelShot.Lower(args.Word(1)) }
+        if args.Is(0, "gold") || args.Is(0, "net") {
+            int at = args.Is(0, "gold") ? 1 | 2
+            float limit = 0.0
+            if !args.Number(at + 1, limit) { return args.Fail("expected a number after " + args.Word(at)) }
+            float value = (float)Inventory.Items.Gold
+            if args.Is(0, "net") {
+                if GameNetRole != QuaxelNetRole.Client { return args.Fail("net conditions work only online, with --connect") }
+                bool statKnown = false
+                value = OnlineShotStat(QuaxelShot.Lower(args.Word(1)), statKnown)
+                if !statKnown { return args.Fail("unknown net number '" + args.Word(1) + "'") }
+            }
+            return args.Is(at, "above") ? value > limit | value < limit
+        }
+        known = false
+        return false
+    }
+
+    -bool ShotValidateOnlineCondition(QuaxelShotArgs& args, bool& known)
+    {
+        known = true
+        if args.Is(0, "loggedin") || args.Is(0, "playing") || args.Is(0, "travelling") { return args.Count() == 1 || args.Fail(args.Word(0) + " takes nothing after it") }
+        if args.Is(0, "open") && args.Is(1, "waypoints") { return true }
+        if args.Is(0, "realm") {
+            string wanted = QuaxelShot.Lower(args.Word(1))
+            for realm : HellfeatherRealm {
+                if QuaxelShot.Lower((string)realm.Name) == wanted { return true }
+            }
+            return args.Fail("unknown realm '" + args.Word(1) + "'")
+        }
+        if args.Is(0, "gold") || args.Is(0, "net") {
+            int at = args.Is(0, "gold") ? 1 | 2
+            float limit = 0.0
+            if args.Is(0, "net") && !HellfeatherShotNet.Known(args.Word(1)) { return args.Fail("unknown net number '" + args.Word(1) + "'") }
+            if args.Count() != at + 2 || !(args.Is(at, "above") || args.Is(at, "below")) || !args.Number(at + 1, limit) { return args.Fail("expected " + (args.Is(0, "gold") ? "gold" | "net <number>") + " above|below <n>") }
+            return true
+        }
+        known = false
+        return false
+    }
+
+    -bool ShotValidateOnlineCommand(QuaxelShotArgs& args, bool& known)
+    {
+        known = true
+        if args.Is(0, "login") { return args.Count() == 1 || (args.Count() == 2 && args.Is(1, "register")) || args.Fail("expected login or login register") }
+        if args.Is(0, "enter") { return true }
+        if args.Is(0, "net") { return args.Is(1, "report") || args.Fail("expected net report [<label>]") }
+        if args.Is(0, "tag") {
+            int asAt = args.Find("as", 2)
+            if !args.Is(1, "nearest") || asAt < 0 || asAt > 3 || args.Count() != asAt + 2 { return args.Fail("expected tag nearest [<Kind>] as <tag>") }
+            if asAt == 3 && !ShotKnownKind(args, 2) { return false }
+            string tag = QuaxelShot.Lower(args.Word(asAt + 1))
+            for seen : ShotCheckedTags {
+                if seen == tag { return true }
+            }
+            ShotCheckedTags += tag
+            return true
+        }
+        known = false
+        return false
+    }
+
+    -bool ShotValidateOnlineTarget(QuaxelShotArgs& args, bool& known)
+    {
+        known = true
+        if args.Is(0, "fire") { return args.Count() > 1 || args.Fail("expected fire <waypoint name>") }
+        if args.Is(0, "ui") && args.Is(1, "waypoint") { return args.Count() > 2 || args.Fail("expected ui waypoint <name>") }
+        if args.Is(0, "ui") && args.Is(1, "shop") {
+            if args.Is(2, "counter") { return args.Count() == 3 || args.Fail("ui shop counter takes nothing after it") }
+            HellfeatherItems item = HellfeatherItems.None
+            HellfeatherRarity rarity = HellfeatherRarity.Common
+            return ShotItem(args, 2, args.Count(), item, rarity)
+        }
+        known = false
+        return false
+    }
+}

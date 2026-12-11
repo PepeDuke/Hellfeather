@@ -31,6 +31,8 @@ HellfeatherOnlineClient
     int ReplicatedBreaksApplied
     int PredictedBreakEchoesDeduped
     int BreakHashMatches
+    // Breaks her own client made on the shared ground, for online test scripts.
+    int PredictedBreaksMade
     int ChunkResyncsApplied
     // Her character's record from the ledger, loaded as it arrived.
     int RecordsLoaded
@@ -212,6 +214,9 @@ HellfeatherGame : QuaxelGameInstance
     // When she asked, on the connection's clock, in seconds.
     -double TravelAskedAt
     -HellfeatherTravelAnswer TravelHeardAnswer
+    // When the server's answer came, on the connection's clock, for the
+    // TRIP_TIMING line printed once she stands on the new level.
+    -double TravelHeardAt
     // The server moved her to another level she isn't on here, as when an
     // answer came after she stopped waiting: the next trip goes there.
     -bool TravelOwed
@@ -279,6 +284,13 @@ HellfeatherGame : QuaxelGameInstance
     // was predicted before the trip no longer counts.
     OnlineClientTravelled(QuaxelWorld& world)
     {
+        // How the trip's time was spent: the server's part (her ask, its
+        // build, the answer's way back) and her client's (building the same
+        // ground here). An owed trip had no ask of hers to time from.
+        double readyAt = OnlineNet.NowSeconds()
+        string serverPart = TravelAsked ? QuaxelUi.FormatInt((int)((TravelHeardAt - TravelAskedAt) * 1000.0)) | "-"
+        string totalPart = TravelAsked ? QuaxelUi.FormatInt((int)((readyAt - TravelAskedAt) * 1000.0)) | "-"
+        Print("TRIP_TIMING to=" + (string)((HellfeatherRealm)TravelHeardAnswer.Realm).Name + " askToAnswerMs=" + serverPart + " buildHereMs=" + QuaxelUi.FormatInt((int)((readyAt - TravelHeardAt) * 1000.0)) + " buildHereSteps=" + QuaxelUi.FormatInt(TripBuildSteps) + " totalMs=" + totalPart + " rttMs=" + QuaxelUi.FormatInt((int)OnlineNet.Client.Stats.RoundTripMs) + " " + HellfeatherLevels.StageTimes(Terrain.Stats))
         TravelAsked = false
         TravelHeard = false
         TravelOwed = false
@@ -303,6 +315,17 @@ HellfeatherGame : QuaxelGameInstance
             return OnlineNet.Client.TimeDilation
         }
         return 1.0
+    }
+
+    // Set when the pump jumped CurrentTick to the server's clock, until the
+    // engine takes it (TakeNetClockResync).
+    -bool NetClockResynced
+
+    bool TakeNetClockResync()
+    {
+        bool resynced = NetClockResynced
+        NetClockResynced = false
+        return resynced
     }
 
     PumpNetwork(QuaxelWorld& world, bool needsResync)
@@ -408,13 +431,16 @@ HellfeatherGame : QuaxelGameInstance
             OnlineNet.Client.ConnectUdp(NetClientId, OnlineNet.Client.ServerEndpoint, nowSec, outbox)
         }
 
-        // Keep local simulation tick cleanly ahead of the server's tick (target lead +3 ticks)
-        // without runaway drift past the 32-tick server jitter buffer (Multiplayer.md section 7.2).
+        // Keep the local tick a round trip and a little ahead of the server's,
+        // so commands reach it in time. After a hitch (a trip's loading, a
+        // teleport) it jumps back there at once, instead of sending late
+        // commands for seconds while time dilation catches up (Multiplayer.md
+        // section 7.2). The engine then drops the steps it still owed.
         if OnlineNet.Client.State == QuaxelNetConnectionState.Connected {
-            uint32 anchor = OnlineNet.Client.LastServerAckedTick
-            if anchor == (uint32)0 { anchor = OnlineNet.Client.LocalTick }
-            if CurrentTick <= anchor || CurrentTick > anchor + (uint32)16 {
-                CurrentTick = anchor + (uint32)3
+            uint32 resyncTick = (uint32)0
+            if OnlineNet.Client.ResyncTick(CurrentTick, resyncTick) {
+                CurrentTick = resyncTick
+                NetClockResynced = true
             }
         }
 
@@ -486,10 +512,12 @@ HellfeatherGame : QuaxelGameInstance
                     if TravelAsked {
                         TravelHeardAnswer = heardTrip
                         TravelHeard = true
+                        TravelHeardAt = OnlineNet.NowSeconds()
                     } else if heardTrip.Accepted {
                         // She stopped waiting, but the server made the trip:
                         // the loading screen comes up and she follows it.
                         TravelHeardAnswer = heardTrip
+                        TravelHeardAt = OnlineNet.NowSeconds()
                         TravelOwed = true
                         PendingTravelFrames = 0
                     }
@@ -735,6 +763,7 @@ HellfeatherGame : QuaxelGameInstance
     {
         if !OnlineNet.Active { return }
         OnlineNet.PredictedBreaks.Record(tick, actionSeq)
+        OnlineNet.PredictedBreaksMade++
     }
 
     // Headless live-UDP smoke driver for automated multi-process tests:

@@ -334,6 +334,14 @@ HellfeatherConsole
         return false
     }
 
+    // A number with one decimal, as -12.5.
+    string FormatTenths(float value)
+    {
+        int tenths = (int)(Math.Abs(value) * 10.0 + 0.5)
+        string sign = value < 0.0 && tenths > 0 ? "-" | ""
+        return sign + QuaxelUi.FormatInt(tenths / 10) + "." + QuaxelUi.FormatInt(tenths % 10)
+    }
+
     // Parses a positive integer token (1..999999). Returns false if invalid.
     bool ParsePositiveInt(string text, int& value)
     {
@@ -441,13 +449,16 @@ HellfeatherGame : QuaxelGameInstance
             return true
         }
         if cmd == "help" {
-            Console.AddLine("Commands: help, clear, items [filter], give <item_name> [count], testmode [on|off]", HellfeatherConsole.InfoColor)
+            Console.AddLine("Commands: help, clear, point, items [filter], give <item_name> [count], testmode [on|off]", HellfeatherConsole.InfoColor)
             if !HellfeatherConsole.CheatsEnabled() {
                 Console.AddLine("Note: CHEATS_ENABLED is 0 (cheat commands disabled)", HellfeatherConsole.ErrorColor)
             } else if PlaysOnline() {
                 Console.AddLine("Note: give and testmode work only offline", HellfeatherConsole.ErrorColor)
             }
             return true
+        }
+        if cmd == "point" {
+            return ExecutePointCommand(world)
         }
         if cmd == "items" {
             string filter = tokens.Len >= (long)2 ? HellfeatherConsole.NormalizeName(tokens[1]) | ""
@@ -486,6 +497,63 @@ HellfeatherGame : QuaxelGameInstance
         }
         Console.AddLine("Unknown command: " + tokens[0] + " (type help)", HellfeatherConsole.ErrorColor)
         return false
+    }
+
+    // point: where she stands and the ground under the mouse, written as
+    // movie-script targets (point <x> <z>), for scripts such as
+    // Tests/Online/e2e.qshot. Also printed to the game's output.
+    -bool ExecutePointCommand(QuaxelWorld& world)
+    {
+        vec3 feet = world.GetPosition(PlayerNode)
+        string realm = (string)Terrain.Realm.Name
+        string here = "point " + HellfeatherConsole.FormatTenths(feet.X) + " " + HellfeatherConsole.FormatTenths(feet.Z)
+        Console.AddLine("Her feet:  " + here + "   (" + realm + ")", HellfeatherConsole.InfoColor)
+        Print("POINT player " + here + " realm=" + realm)
+        int width = 0
+        int height = 0
+        int mouseX = 0
+        int mouseY = 0
+        vec3 ground = vec3(0.0, 0.0, 0.0)
+        if QuaxelPlatform.GetWindowSize(width, height) {
+            QuaxelPlatform.GetMousePosition(mouseX, mouseY)
+            if MouseGroundPoint(world, mouseX, mouseY, width, height, ground) {
+                string under = "point " + HellfeatherConsole.FormatTenths(ground.X) + " " + HellfeatherConsole.FormatTenths(ground.Z)
+                Console.AddLine("The mouse: " + under, HellfeatherConsole.InfoColor)
+                Print("POINT mouse " + under + " realm=" + realm)
+                return true
+            }
+        }
+        Console.AddLine("The mouse is not over the ground", HellfeatherConsole.ErrorColor)
+        return true
+    }
+
+    // The ground under a window pixel: the camera's ray through it, meeting the
+    // terrain (found from the plane at her height, then the ground there).
+    bool MouseGroundPoint(QuaxelWorld& world, int mouseX, int mouseY, int width, int height, vec3& outPoint)
+    {
+        if width <= 0 || height <= 0 || CameraNode == 0 || !world.Has(CameraNode, QuaxelComponents.Camera) { return false }
+        QuaxelCamera camera = world.GetCamera(CameraNode)
+        camera.UpdateBounds(width, height)
+        mat4 screen = camera.ViewProjection(world.WorldPosition(CameraNode))
+        if screen.Determinant() (0.0)== 0.0 { return false }
+        mat4 inv = screen.Inverse()
+        float ndcX = (float)mouseX / (float)width * 2.0 - 1.0
+        float ndcY = (float)mouseY / (float)height * 2.0 - 1.0
+        vec4 nearW = inv * vec4(ndcX, ndcY, 0.0, 1.0)
+        vec4 farW = inv * vec4(ndcX, ndcY, 1.0, 1.0)
+        vec3 ray = vec3(farW.X - nearW.X, farW.Y - nearW.Y, farW.Z - nearW.Z)
+        if Math.Abs(ray.Y) < 0.0001 { return false }
+        // Twice: the plane at her feet, then at the ground found there.
+        vec3 feet = world.GetPosition(PlayerNode)
+        float planeY = feet.Y
+        vec3 hit = vec3(0.0, 0.0, 0.0)
+        for pass : 0; pass < 2; pass++ {
+            float t = (planeY - nearW.Y) / ray.Y
+            hit = vec3(nearW.X + ray.X * t, planeY, nearW.Z + ray.Z * t)
+            planeY = Terrain.GroundY(hit.X, hit.Z)
+        }
+        outPoint = vec3(hit.X, planeY, hit.Z)
+        return true
     }
 
     #if CHEATS_ENABLED != 0
