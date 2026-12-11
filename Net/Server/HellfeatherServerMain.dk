@@ -177,7 +177,10 @@ Main(string [] args)
     uint16 bindPort = (uint16)7777
     uint worldSeed = (uint)7
     uint32 maxTicks = (uint32)0
-    int snapshotInterval = 2
+    // Snapshots every tick: they carry the acks her round trip is measured
+    // by, so every second tick held each ack about 8 ms longer on average,
+    // and other players moved in 30 Hz steps.
+    int snapshotInterval = 1
     // A player silent this long is dropped. Long enough that a hitch on her
     // side (a level loading) never drops her; her client gives up sooner
     // (HellfeatherOnlineServer.SilenceSeconds) only when the server is silent.
@@ -446,6 +449,11 @@ Main(string [] args)
     QuaxelNetAddress fromAddr
     uint8 [1200] inBuf
     long arrival = (long)0
+    // Area steps of this tick, run after its snapshot is sent.
+    int [] stepAreas
+    uint32 [] stepClients
+    vec3 [] stepPositions
+    QuaxelPlayerCommand [] stepCommands
 
     while !host.ShouldStop() {
         long frameTicks = QuaxelNet.NowTicks()
@@ -463,8 +471,22 @@ Main(string [] args)
 
         // 2. Step all due 60 Hz authoritative simulation ticks.
         int due = host.BeginFrame(frameTicks)
+        int outCount = 0
         for s : 0; s < due; s++ {
             long tickStart = QuaxelNet.NowTicks()
+            // A catch-up frame runs several ticks: what came in meanwhile is
+            // read before each, and trips and streaming get one budget a
+            // frame, not one a tick, so the frame can't snowball.
+            if s > 0 {
+                got = QuaxelNet.Receive(fromAddr, &inBuf[0], 1200, arrival)
+                while got > 0 {
+                    double lateSec = freq > (long)0 ? (double)(arrival - originTicks) / (double)freq | nowSec
+                    server.OnDatagram(HellfeatherServerHelpers.ToEndpoint(fromAddr), inBuf, got, lateSec, outbox)
+                    inCount++
+                    got = QuaxelNet.Receive(fromAddr, &inBuf[0], 1200, arrival)
+                }
+            }
+            HellfeatherTravelCodec.ServerCatchUpTick = s > 0
             server.BeginTick()
 
             int slotCount = server.PeerSlotCount()
@@ -700,6 +722,11 @@ Main(string [] args)
                     int landedRealm = -1
                     vec3 landed = peerStates[p].Position
                     long stepAt = QuaxelNet.NowTicks()
+                    // Built on a frame's first tick only (one budget a frame).
+                    if s > 0 && tripSlot >= 0 {
+                        peerTripTicks[p] = peerTripTicks[p] + 1
+                        continue
+                    }
                     int tripStep = tripSlot >= 0 ? HellfeatherAreaRuns.StepTravel(areas, tripSlot, landedRealm, landed) | HellfeatherAreaRuns.TripFailed
                     peerTripWorkSec[p] = peerTripWorkSec[p] + HellfeatherServerHelpers.SecondsSince(stepAt, freq)
                     peerTripTicks[p] = peerTripTicks[p] + 1
@@ -751,20 +778,15 @@ Main(string [] args)
                     peerStates[p] = res.Next
                     server.SetPeerMoveStateAt(p, peerStates[p].ToNetMoveState())
 
-                    // Her area steps where the move step put her.
+                    // Her area steps where the move step put her, after this
+                    // tick's snapshot has gone (below), so the snapshot and the
+                    // acks in it don't wait for the area's simulation.
                     int area = HellfeatherAreaRuns.Find(areas, peerClientId)
                     if area >= 0 {
-                        HellfeatherAreaRuns.Step(areas, area, peerStates[p].Position, cmd, ledger)
-                        // Her character, as her area has her, to her client: as
-                        // she joins and after her item actions, when the last
-                        // transfer to her is through.
-                        if !server.ChunkTransferBusy(peerClientId) {
-                            uint8 [] record
-                            uint16 recordSeq = (uint16)0
-                            if HellfeatherAreaRuns.TakeRecordToSend(areas, area, record, recordSeq) {
-                                if server.StartChunkTransfer(peerClientId, HellfeatherSaves.RecordTransfer(recordSeq), record) { recordsSent++ }
-                            }
-                        }
+                        stepAreas += area
+                        stepClients += peerClientId
+                        stepPositions += peerStates[p].Position
+                        stepCommands += cmd
                     }
 
                     // Breaks change the shared level only: a level of her own
@@ -843,11 +865,37 @@ Main(string [] args)
                 for a : 0; a < HellfeatherAreaRuns.Capacity; a++ {
                     if HellfeatherAreaRuns.IsActive(areas, a) { areasInUse++ }
                 }
-                HellfeatherServerHelpers.Log("status: players online " + QuaxelUi.FormatInt(server.ConnectedCount()) + ", logged in " + QuaxelUi.FormatInt(loggedInNow) + ", playing " + QuaxelUi.FormatInt(playingNow) + ", areas in use " + QuaxelUi.FormatInt(areasInUse) + "/" + QuaxelUi.FormatInt(areas.Limit) + "; since start: registered " + QuaxelUi.FormatInt(accounts.Registered) + ", logins " + QuaxelUi.FormatInt(accounts.LoggedIn) + ", account refusals " + QuaxelUi.FormatInt(accounts.Refused) + ", ticks " + QuaxelUi.FormatInt((int)host.Stats.TicksSimulated))
+                HellfeatherServerHelpers.Log("status: players online " + QuaxelUi.FormatInt(server.ConnectedCount()) + ", logged in " + QuaxelUi.FormatInt(loggedInNow) + ", playing " + QuaxelUi.FormatInt(playingNow) + ", areas in use " + QuaxelUi.FormatInt(areasInUse) + "/" + QuaxelUi.FormatInt(areas.Limit) + "; since start: registered " + QuaxelUi.FormatInt(accounts.Registered) + ", logins " + QuaxelUi.FormatInt(accounts.LoggedIn) + ", account refusals " + QuaxelUi.FormatInt(accounts.Refused) + ", ticks " + QuaxelUi.FormatInt((int)host.Stats.TicksSimulated) + ", overruns " + QuaxelUi.FormatInt(host.Stats.OverrunTicks) + ", dropped wakeups " + QuaxelUi.FormatInt(host.Stats.DroppedWakeups) + ", worst tick " + QuaxelUi.FormatInt((int)host.Stats.MaxTickMs()) + " ms, packets dropped " + QuaxelUi.FormatInt((int)QuaxelNet.DroppedPackets()))
             }
 
             server.SweepTimedOutPeers(nowSec, peerTimeoutSeconds)
-            server.EndTickUdp(nowSec, outbox)
+            // Stamped when it goes, not at the frame's start, and sent at once:
+            // a catch-up frame's later ticks don't hold this one's snapshot.
+            double sendSec = freq > (long)0 ? (double)(QuaxelNet.NowTicks() - originTicks) / (double)freq | nowSec
+            server.EndTickUdp(sendSec, outbox)
+            outCount += HellfeatherServerHelpers.FlushOutboxBatched(outbox)
+
+            // The areas step now, where the move steps put each player.
+            for a : 0; a < stepAreas.Len; a++ {
+                int stepArea = stepAreas[a]
+                uint32 stepClient = stepClients[a]
+                QuaxelPlayerCommand stepCmd = stepCommands[a]
+                HellfeatherAreaRuns.Step(areas, stepArea, stepPositions[a], stepCmd, ledger)
+                // Her character, as her area has her, to her client: as she
+                // joins and after her item actions, when the last transfer
+                // to her is through.
+                if !server.ChunkTransferBusy(stepClient) {
+                    uint8 [] record
+                    uint16 recordSeq = (uint16)0
+                    if HellfeatherAreaRuns.TakeRecordToSend(areas, stepArea, record, recordSeq) {
+                        if server.StartChunkTransfer(stepClient, HellfeatherSaves.RecordTransfer(recordSeq), record) { recordsSent++ }
+                    }
+                }
+            }
+            stepAreas.Clear()
+            stepClients.Clear()
+            stepPositions.Clear()
+            stepCommands.Clear()
 
             long tickEnd = QuaxelNet.NowTicks()
             double tickSec = freq > (long)0 ? (double)(tickEnd - tickStart) / (double)freq | 0.0
@@ -858,12 +906,12 @@ Main(string [] args)
             if host.ShouldStop() { break }
         }
 
-        // 3. Flush outbound datagrams in one batch (sendmmsg on Linux).
-        int outCount = HellfeatherServerHelpers.FlushOutboxBatched(outbox)
+        // 3. Flush what is left (sendmmsg on Linux).
+        outCount += HellfeatherServerHelpers.FlushOutboxBatched(outbox)
         host.RecordNetworkTraffic(inCount, outCount)
 
-        int sleepMs = host.RecommendedSleepMs()
-        if sleepMs > 0 { Sleep((double)sleepMs * 0.001) }
+        double sleepSec = host.RecommendedSleepSeconds()
+        if sleepSec > 0.0 { Sleep(sleepSec) }
     }
 
     // Everyone still on is saved to the ledger before the server goes.

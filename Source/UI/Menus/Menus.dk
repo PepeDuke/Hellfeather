@@ -818,6 +818,8 @@ HellfeatherGame : QuaxelGameInstance
     string NextNickname = ""
     // Said on the start screen after the restart, as when the connection was lost.
     string NextNotice = ""
+    // Set when the preview figure should be dressed again, on the next step.
+    -bool RedressPreview
     // Frames the loading screen has been shown. The run ends after
     // HellfeatherMenu.LoadingFrames, so the click that asked is heard first.
     -int LoadingFrames
@@ -1029,6 +1031,63 @@ HellfeatherGame : QuaxelGameInstance
         LoadingFrames = 0
     }
 
+    // Online Play from the start screen: connects and asks her to log in on
+    // the menu's world as it is, whatever its seed. Only entering play builds
+    // the server's world (RestartIntoPlay).
+    -GoOnlineHere(QuaxelWorld& world)
+    {
+        if Started { SaveCharacter() }
+        OnlineClientReset()
+        ConnectHost = HellfeatherOnlinePlay.Host
+        ConnectPort = (uint16)HellfeatherOnlinePlay.Port
+        ConnectServerKey = HellfeatherOnlinePlay.Key
+        GameNetRole = QuaxelNetRole.Client
+        OnlineMenuOnly = true
+        Account.Status = ""
+        Account.StatusIsError = false
+        Page = HellfeatherMenuPage.Account
+        Account.Waiting = false
+        if !OnlineClientConnect(world) {
+            LeaveOnlineHere()
+            StartMenu.Notice = "Could not reach the server"
+        }
+    }
+
+    // Back from the login form or her online characters, on the menu's own
+    // world: the connection closes and the start screen shows again.
+    -LeaveOnlineHere()
+    {
+        OnlineClientClose()
+        OnlineClientReset()
+        GameNetRole = QuaxelNetRole.Offline
+        OnlineMenuOnly = false
+        ConnectHost = ""
+        Account.WipePasswords()
+        Account.LoggedIn = false
+        Account.PlayingAs = ""
+        Account.Waiting = false
+        Account.Status = ""
+        EnteringOnline = false
+        RosterRequestLength = 0
+        AccountRequestLength = 0
+        Page = HellfeatherMenuPage.Start
+        StartMenu.Show()
+        Characters.Refresh(ActiveSlot)
+        RedressPreview = true
+    }
+
+    // Her record came on the menu's own world: a new run builds the server's
+    // world and takes the connection over, then she plays.
+    -RestartIntoPlay()
+    {
+        Restart = true
+        NextOnline = true
+        NextHandover = true
+        NextSlot = 0
+        NextIsNew = false
+        LoadingFrames = 0
+    }
+
     // Rebuilds the game offline, on the start screen: logging out.
     RestartToMenu()
     {
@@ -1055,7 +1114,7 @@ HellfeatherGame : QuaxelGameInstance
                 StartMenu.Notice = "No online server is set in this build"
                 return
             }
-            RestartOnline()
+            GoOnlineHere(world)
         }
         else if action == HellfeatherStartAction.Offline {
             Page = HellfeatherMenuPage.Offline
@@ -1086,7 +1145,10 @@ HellfeatherGame : QuaxelGameInstance
             uint8 [256] buf
             AskRoster(buf, HellfeatherRosterCodec.EncodeDelete(id, buf))
         }
-        else if action == HellfeatherCharacterAction.Back { RestartToMenu() }
+        else if action == HellfeatherCharacterAction.Back {
+            if OnlineMenuOnly { LeaveOnlineHere() }
+            else { RestartToMenu() }
+        }
         else if action == HellfeatherCharacterAction.Options { OpenOptions() }
         else if action == HellfeatherCharacterAction.ExitGame { QuaxelPlatform.RequestWindowClose() }
     }
@@ -1194,10 +1256,18 @@ HellfeatherGame : QuaxelGameInstance
             // she goes in.
             if GameNetRole == QuaxelNetRole.Client {
                 OnlineClientAfterTick(world, deltaSeconds)
-                if EnteringOnline && HasRecord {
+                if EnteringOnline && OnlineMenuOnly && OnlineRecordHeld() {
+                    EnteringOnline = false
+                    RestartIntoPlay()
+                }
+                else if EnteringOnline && HasRecord {
                     EnteringOnline = false
                     Play(world)
                 }
+            }
+            if RedressPreview {
+                RedressPreview = false
+                DressPreview(world)
             }
             PlayMenuSounds(world)
             return true
@@ -1238,7 +1308,7 @@ HellfeatherGame : QuaxelGameInstance
         if Restart {
             // Saying so before the world is rebuilt. The window keeps showing
             // it while the next run builds the world.
-            string loading = NextOnline ? "Connecting..." | (NextToMenu ? "Logging out..." | (NextIsNew ? "Creating world..." | "Loading character..."))
+            string loading = NextHandover ? "Entering the world..." | (NextOnline ? "Connecting..." | (NextToMenu ? "Logging out..." | (NextIsNew ? "Creating world..." | "Loading character...")))
             HellfeatherLoadingScreen.Draw(ui, width, height, loading, NextSlot)
             LoadingFrames++
             return
@@ -1271,7 +1341,8 @@ HellfeatherGame : QuaxelGameInstance
     {
         if action == HellfeatherAccountAction.Back {
             Account.WipePasswords()
-            RestartToMenu()
+            if OnlineMenuOnly { LeaveOnlineHere() }
+            else { RestartToMenu() }
             return
         }
         if action == HellfeatherAccountAction.OpenTerms {

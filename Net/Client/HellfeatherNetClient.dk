@@ -43,6 +43,19 @@ HellfeatherOnlineClient
     uint32 [] NameIds
     string [] Names
     int RosterRequestsSent
+    // Her record, heard on the menu's own world (OnlineMenuOnly) and kept for
+    // the run that builds the server's world and loads it there.
+    uint8 [] HeldRecord
+    uint16 HeldRecordSeq
+    bool HoldsRecord
+
+    HoldRecord(uint8 []& record, uint16 seq)
+    {
+        HeldRecord.Clear()
+        for b : record { HeldRecord += b }
+        HeldRecordSeq = seq
+        HoldsRecord = true
+    }
 
     SetName(uint32 netId, string nick)
     {
@@ -202,11 +215,94 @@ HellfeatherOnlineClient
     #float PlateHeight = 2.15
 }
 
+// A live connection passed from the run that ends to the next one (Main):
+// the menu's run, where she logged in and picked a character, to the run
+// that builds the server's world for her.
+HellfeatherOnlineHandover
+{
+    HellfeatherOnlineClient* Net :: null
+    double LastHeardSec
+    uint32 ClientId
+    bool LoggedIn
+    string PlayingAs = ""
+    int Answers
+    bool HeardBadUserName
+    uint32 Tick
+}
+
 HellfeatherGame : QuaxelGameInstance
 {
-    HellfeatherOnlineClient OnlineNet
+    // Her connection. Owned on the heap so a restart can hand it, live, to the
+    // game built for the server's world (TakeOnlineHandover).
+    HellfeatherOnlineClient* OnlineNet()
 
     bool HasOnlineClientSupport() { return true }
+
+    // At the end of the menu's run: the connection, as it is, to the next run.
+    // This run keeps a fresh one, which isn't active, so closing it does nothing.
+    GiveOnlineHandover(HellfeatherOnlineHandover& handover)
+    {
+        handover.Net :: this.OnlineNet
+        this.OnlineNet :: HellfeatherOnlineClient()
+        handover.LastHeardSec = LastHeardSec
+        handover.ClientId = NetClientId
+        handover.LoggedIn = Account.LoggedIn
+        handover.PlayingAs = Account.PlayingAs
+        handover.Answers = Account.Answers
+        handover.HeardBadUserName = Account.HeardBadUserName
+        handover.Tick = CurrentTick
+    }
+
+    // At the start of the next run, before Prepare: takes the connection over.
+    TakeOnlineHandover(HellfeatherOnlineHandover& handover)
+    {
+        if !handover.Net { return }
+        this.OnlineNet :: handover.Net
+        // Other players' figures stood in the old run's world, and its
+        // predictions were of the menu's figure.
+        OnlineNet.Remotes.Clear()
+        OnlineNet.Client.Prediction.Reset()
+        LastHeardSec = handover.LastHeardSec
+        NetClientId = handover.ClientId
+        NetClientIdGiven = true
+        Account.LoggedIn = handover.LoggedIn
+        Account.PlayingAs = handover.PlayingAs
+        Account.Answers = handover.Answers
+        Account.HeardBadUserName = handover.HeardBadUserName
+        CurrentTick = handover.Tick
+        HandedOver = true
+        HandoverAt = OnlineNet.NowSeconds()
+    }
+
+    // A fresh connection, as when she leaves online play on the menu.
+    OnlineClientReset()
+    {
+        this.OnlineNet :: HellfeatherOnlineClient()
+        LastHeardSec = 0.0
+        ConnectionLost = false
+    }
+
+    // Whether her record came while she was on the menu's own world.
+    bool OnlineRecordHeld() { return OnlineNet.HoldsRecord }
+
+    // On the server's world, handed over: her held record, then into play.
+    bool OnlineEnterHeldRecord(QuaxelWorld& world)
+    {
+        if !OnlineNet.HoldsRecord {
+            Print("OnlineEnterHeldRecord: no record came with the connection")
+            return false
+        }
+        uint8 [] record
+        for b : OnlineNet.HeldRecord { record += b }
+        uint16 seq = OnlineNet.HeldRecordSeq
+        OnlineNet.HoldsRecord = false
+        OnlineNet.HeldRecord.Clear()
+        if !HearRecord(record, seq) { return false }
+        OnlineNet.RecordsLoaded++
+        Play(world)
+        Print("ONLINE_ENTER_TIMING buildMs=" + QuaxelUi.FormatInt((int)((OnlineNet.NowSeconds() - HandoverAt) * 1000.0)) + " rttMs=" + QuaxelUi.FormatInt((int)OnlineNet.Client.Stats.RoundTripMs))
+        return true
+    }
 
     // A trip she asked the server for (Source/Game/OnlineTravel.dk).
     -bool TravelAsked
@@ -225,6 +321,8 @@ HellfeatherGame : QuaxelGameInstance
     -double LastHeardSec
     // Set once the connection is given up, so it is only given up once.
     -bool ConnectionLost
+    // When the connection was handed over, for ONLINE_ENTER_TIMING.
+    -double HandoverAt
 
     // Whether the server has her on a level this client must still go to.
     bool OnlineTravelOwed() { return TravelOwed }
@@ -320,6 +418,8 @@ HellfeatherGame : QuaxelGameInstance
     // Set when the pump jumped CurrentTick to the server's clock, until the
     // engine takes it (TakeNetClockResync).
     -bool NetClockResynced
+    // Set while the frame's own pump runs (PumpNetwork), not a step's.
+    -bool PumpFromFrame
 
     bool TakeNetClockResync()
     {
@@ -331,7 +431,12 @@ HellfeatherGame : QuaxelGameInstance
     PumpNetwork(QuaxelWorld& world, bool needsResync)
     {
         if GameNetRole == QuaxelNetRole.Client && OnlineNet.Active {
+            // The tick resync is checked here, once a frame, where the engine
+            // takes it before running the frame's steps; a resync raised in a
+            // step would only be taken next frame, and cost it its steps.
+            PumpFromFrame = true
             OnlineClientPump(world)
+            PumpFromFrame = false
         }
     }
 
@@ -392,6 +497,7 @@ HellfeatherGame : QuaxelGameInstance
     {
         if !OnlineNet.Active { return }
         double nowSec = OnlineNet.NowSeconds()
+        OnlineNet.Client.PumpSeconds = nowSec
         QuaxelPacketOutbox outbox
 
         QuaxelNetAddress fromAddr
@@ -436,7 +542,7 @@ HellfeatherGame : QuaxelGameInstance
         // teleport) it jumps back there at once, instead of sending late
         // commands for seconds while time dilation catches up (Multiplayer.md
         // section 7.2). The engine then drops the steps it still owed.
-        if OnlineNet.Client.State == QuaxelNetConnectionState.Connected {
+        if PumpFromFrame && OnlineNet.Client.State == QuaxelNetConnectionState.Connected {
             uint32 resyncTick = (uint32)0
             if OnlineNet.Client.ResyncTick(CurrentTick, resyncTick) {
                 CurrentTick = resyncTick
@@ -522,7 +628,7 @@ HellfeatherGame : QuaxelGameInstance
                         PendingTravelFrames = 0
                     }
                 }
-            } else if rel.Kind == QuaxelPacketKind.BreakEvent && !Building && OnSharedGround() {
+            } else if rel.Kind == QuaxelPacketKind.BreakEvent && !OnlineWorldless() && OnSharedGround() {
                 QuaxelBreakEvent ev
                 if QuaxelBreakEventCodec.Decode(rel.Data, rel.Length, ev) {
                     bool deduped = ev.SourceNetId == OnlineNet.Client.LocalNetId && OnlineNet.PredictedBreaks.Consume(ev.Tick, ev.ActionSeq)
@@ -616,7 +722,9 @@ HellfeatherGame : QuaxelGameInstance
                     // Online she is who the server says: as she joins, all of
                     // her record; after that her items as the server has them.
                     bool first = !HasRecord
-                    if HearRecord(gzDelta, HellfeatherSaves.RecordTransferSeq(tid)) {
+                    // On the menu's own world it is kept for the server's.
+                    if OnlineMenuOnly { OnlineNet.HoldRecord(gzDelta, HellfeatherSaves.RecordTransferSeq(tid)) }
+                    else if HearRecord(gzDelta, HellfeatherSaves.RecordTransferSeq(tid)) {
                         if first { OnlineNet.RecordsLoaded++ }
                         else { OnlineNet.ItemCorrections++ }
                     }
@@ -624,7 +732,7 @@ HellfeatherGame : QuaxelGameInstance
                     int cx = (int)(int16)(uint16)(tid & (uint32)65535)
                     int cz = (int)(int16)(uint16)((tid >> (uint32)16) & (uint32)65535)
                     // While the world is still built there is no ground to change.
-                    if !Building && OnSharedGround() && Terrain.ImportChunkDelta(world, cx, cz, gzDelta) {
+                    if !OnlineWorldless() && OnSharedGround() && Terrain.ImportChunkDelta(world, cx, cz, gzDelta) {
                         OnlineNet.ChunkResyncsApplied++
                     }
                 }
@@ -655,7 +763,7 @@ HellfeatherGame : QuaxelGameInstance
 
         // Prune timed-out remote peers and update every active remote player rig.
         // Other players show once the world they stand in is built.
-        if Building { return }
+        if OnlineWorldless() { return }
         OnlineNet.Client.RemoteEntities.PruneStaleRemotes(nowSec, 3.0)
         OnlineNet.DespawnMissingAvatars(world)
 
@@ -801,6 +909,8 @@ HellfeatherGame : QuaxelGameInstance
         int stepped = 0
         long startTicks = QuaxelNet.NowTicks()
         long freq = QuaxelNet.ClockFrequency()
+        // No engine frame here: every pump may resync the tick, as one did before.
+        PumpFromFrame = true
         while stepped < ticks {
             long nowTicks = QuaxelNet.NowTicks()
             if freq > (long)0 && (double)(nowTicks - startTicks) / (double)freq > 15.0 { break }

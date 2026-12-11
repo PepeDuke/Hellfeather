@@ -227,6 +227,11 @@ bool ConfigureFromArgs(HellfeatherGame& game, string []& args, QuaxelShotSetting
             i++
         }
         if args[i] == "--capture-visible" { game.Capture.HiddenWindow = false }
+        // No window on screen: a script runs unattended, as against the server.
+        if args[i] == "--hidden" {
+            game.Capture.ForceHidden = true
+            HellfeatherSettings.Muted = true
+        }
         if args[i] == "--record-inputs" && i + 1 < args.Len {
             game.Capture.RecordInputsPath = args[i + 1]
             game.PinWorldSeed = true
@@ -364,6 +369,9 @@ bool ConfigureFromArgs(HellfeatherGame& game, string []& args, QuaxelShotSetting
         game.StartAt = ""
         skipMenu = true
     }
+    // --start-menu keeps the start screen for a script, as for one that
+    // presses Online Play there (the online command).
+    for a : args { if a == "--start-menu" { skipMenu = false } }
     // Only a window can show the menu; headless runs go straight into the game
     // and do not save. The menu opens with the newest character already
     // loaded, so continuing her is instant.
@@ -628,6 +636,19 @@ Main(string [] args)
         if !ok { QuaxelProcess.Exit(1) }
         return
     }
+    // Where Online Play connects: as the command line said, or the release
+    // server. A menu that goes online in place connects there too.
+    bool given = Length(game.ConnectHost) > 0
+    string onlineHost = given ? game.ConnectHost | HellfeatherOnlineServer.Host
+    uint16 onlinePort = given ? game.ConnectPort | (uint16)HellfeatherOnlineServer.Port
+    string onlineKey = game.ConnectServerKey
+    uint onlineSeed = given ? game.WorldSeed | (uint)HellfeatherOnlineServer.Seed
+    HellfeatherOnlinePlay.Host = onlineHost
+    HellfeatherOnlinePlay.Port = (int)onlinePort
+    HellfeatherOnlinePlay.Key = onlineKey
+    // A connection passed from a run that ends to the next (online, from the
+    // menu's world into the server's).
+    HellfeatherOnlineHandover handover()
     // Exit codes: 0 success, 1 the run or its shot failed, 2 bad arguments or script.
     if !QuaxelEngine.Run(game) {
         game.OnlineClientClose()
@@ -635,6 +656,7 @@ Main(string [] args)
         QuaxelProcess.Exit(1)
         return
     }
+    if game.Restart && game.NextHandover { game.GiveOnlineHandover(handover) }
     game.OnlineClientClose()
     if Length(shotPath) > 0 { Print("Shot OK: " + shotPath) }
     if game.Benchmark.Enabled { game.Benchmark.Report() }
@@ -651,14 +673,9 @@ Main(string [] args)
     bool fresh = game.NextIsNew
     bool online = game.NextOnline
     bool toMenu = game.NextToMenu
+    bool handing = game.NextHandover
     string nickname = game.NextNickname
     string notice = game.NextNotice
-    // Where Online Play connects: as the command line said, or the release server.
-    bool given = Length(game.ConnectHost) > 0
-    string onlineHost = given ? game.ConnectHost | HellfeatherOnlineServer.Host
-    uint16 onlinePort = given ? game.ConnectPort | (uint16)HellfeatherOnlineServer.Port
-    string onlineKey = game.ConnectServerKey
-    uint onlineSeed = given ? game.WorldSeed | (uint)HellfeatherOnlineServer.Seed
     uint32 clientId = game.NetClientId
     bool clientIdGiven = game.NetClientIdGiven
     bool ddgi = game.UseDdgi
@@ -687,6 +704,8 @@ Main(string [] args)
             next.Screen = HellfeatherScreen.MainMenu
             next.ActiveSlot = 0
             next.LoadSlot = 0
+            // From the menu's world: her connection and login come along.
+            if handing { next.TakeOnlineHandover(handover) }
         } else if toMenu {
             // Logged out: offline, on the start screen, her newest save loaded.
             next.Screen = HellfeatherScreen.MainMenu
@@ -707,12 +726,14 @@ Main(string [] args)
             QuaxelProcess.Exit(1)
             return
         }
+        if next.Restart && next.NextHandover { next.GiveOnlineHandover(handover) }
         next.OnlineClientClose()
         again = next.Restart
         slot = next.NextSlot
         fresh = next.NextIsNew
         online = next.NextOnline
         toMenu = next.NextToMenu
+        handing = next.NextHandover
         nickname = next.NextNickname
         notice = next.NextNotice
     }
