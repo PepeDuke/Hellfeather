@@ -48,6 +48,36 @@ HellfeatherOnlineClient
     uint8 [] HeldRecord
     uint16 HeldRecordSeq
     bool HoldsRecord
+    // Set for a client run in one process with its server (Multiplayer.md
+    // section 19, phase 2): datagrams go over this simulated link instead of
+    // the UDP socket, and the link's clock is the connection's.
+    QuaxelLoopbackLink* Loopback
+    // Her id on the link.
+    uint32 LoopbackId
+    // Her whole move state after each recent tick, dash and thrust included,
+    // which snapshots don't carry: a reconciliation replays from the one of
+    // the snapshot's tick.
+    HellfeatherMoveState [] PastMoves
+    uint32 [128] PastMoveTicks
+
+    RecordMove(uint32 tick, HellfeatherMoveState state)
+    {
+        while PastMoves.Len < 128 {
+            HellfeatherMoveState none
+            PastMoves += none
+        }
+        int slot = (int)(tick & (uint32)127)
+        PastMoves[slot] = state
+        PastMoveTicks[slot] = tick
+    }
+
+    bool PastMove(uint32 tick, HellfeatherMoveState& state)
+    {
+        int slot = (int)(tick & (uint32)127)
+        if PastMoves.Len < 128 || PastMoveTicks[slot] != tick { return false }
+        state = PastMoves[slot]
+        return true
+    }
 
     HoldRecord(uint8 []& record, uint16 seq)
     {
@@ -81,13 +111,15 @@ HellfeatherOnlineClient
 
     double NowSeconds()
     {
+        link : Loopback
+        if link { return link.NowSeconds }
         if Freq <= (long)0 { return 0.0 }
         return (double)(QuaxelNet.NowTicks() - OriginTicks) / (double)Freq
     }
 
     double TicksToSeconds(long ticks)
     {
-        if Freq <= (long)0 { return NowSeconds() }
+        if Loopback || Freq <= (long)0 { return NowSeconds() }
         return (double)(ticks - OriginTicks) / (double)Freq
     }
 
@@ -97,6 +129,11 @@ HellfeatherOnlineClient
         uint8 [1200] data
         int len = 0
         int queued = 0
+        link : Loopback
+        if link {
+            while outbox.Pop(to, data, len) { link.SendToServer(LoopbackId, data, len) }
+            return
+        }
         while outbox.Pop(to, data, len) {
             QuaxelNetAddress addr
             addr.Family = to.Family
@@ -502,6 +539,23 @@ HellfeatherGame : QuaxelGameInstance
         return true
     }
 
+    // Connects over OnlineNet.Loopback, set first, to a server in this
+    // process, pinned to its public key: the same handshake and security as
+    // over UDP (OnlineClientConnect).
+    bool OnlineClientConnectLoopback(QuaxelNetEndpoint server, uint8 [32]& serverKey)
+    {
+        if !OnlineNet.Loopback { return false }
+        OnlineNet.LoopbackId = NetClientId
+        OnlineNet.Active = true
+        OnlineNet.LastConnectAttemptSec = 0.0
+        if !OnlineNet.Client.SecurityEnabled && !OnlineNet.Client.EnableSecurity() { return false }
+        OnlineNet.Client.SetExpectedServerPublicKey(serverKey)
+        QuaxelPacketOutbox outbox
+        OnlineNet.Client.ConnectUdp(NetClientId, server, OnlineNet.NowSeconds(), outbox)
+        OnlineNet.FlushOutbox(outbox)
+        return true
+    }
+
     OnlineClientPump(QuaxelWorld& world)
     {
         if !OnlineNet.Active { return }
@@ -512,7 +566,16 @@ HellfeatherGame : QuaxelGameInstance
         QuaxelNetAddress fromAddr
         uint8 [1200] buf
         long arrival = (long)0
-        int got = QuaxelNet.Receive(fromAddr, &buf[0], 1200, arrival)
+        link : OnlineNet.Loopback
+        if link {
+            uint32 target = (uint32)0
+            int length = 0
+            while link.ReceiveAtClient(target, buf, length) {
+                if target != OnlineNet.LoopbackId { continue }
+                if OnlineNet.Client.OnDatagram(OnlineNet.Client.ServerEndpoint, buf, length, nowSec, outbox) { LastHeardSec = nowSec }
+            }
+        }
+        int got = link ? 0 | QuaxelNet.Receive(fromAddr, &buf[0], 1200, arrival)
         while got > 0 {
             QuaxelNetEndpoint fromEp
             fromEp.Family = fromAddr.Family
@@ -579,6 +642,8 @@ HellfeatherGame : QuaxelGameInstance
                 QuaxelTransform oldTr = PlayerPlace
                 vec3 oldPos = oldTr.Position
                 HellfeatherMoveState reconciled = CaptureMoveState(world, 0)
+                HellfeatherMoveState past
+                if OnlineNet.PastMove(snapTick, past) { reconciled = past }
                 bool teleported = reconciled.TeleportCounter != authState.TeleportCounter
                 reconciled.ApplyNetMoveState(authState)
                 TeleportCounter = authState.TeleportCounter
@@ -592,8 +657,10 @@ HellfeatherGame : QuaxelGameInstance
                         uint32 rt = snapTick + r
                         QuaxelPredictedTick replayEntry
                         if OnlineNet.Client.Prediction.TryGet(rt, replayEntry) {
+                            reconciled = HellfeatherServerMoves.TakeCommand(reconciled, replayEntry.Command, false, DashSecondsTotal())
                             HellfeatherMoveStepResult rRes = Terrain.StepPlayerMove(reconciled, replayEntry.Command, dt)
                             reconciled = rRes.Next
+                            OnlineNet.RecordMove(rt, reconciled)
                             OnlineNet.Client.Prediction.Record(rt, replayEntry.Command, reconciled.Position, reconciled.Velocity, reconciled.TeleportCounter, reconciled.Hash())
                         }
                     }
@@ -602,6 +669,8 @@ HellfeatherGame : QuaxelGameInstance
                 oldTr.Position = reconciled.Position
                 PlacePlayer(world, oldTr)
                 Controllers[0].Anim.Velocity = reconciled.Velocity
+                DashSeconds = reconciled.DashSeconds
+                DashDirection = reconciled.DashDirection
                 OnlineNet.Client.Prediction.ApplyVisualCorrection(oldPos, reconciled.Position, teleported)
             }
         }
@@ -762,6 +831,7 @@ HellfeatherGame : QuaxelGameInstance
         if Controllers.Len > 0 {
             HellfeatherMoveState st = CaptureMoveState(world, 0)
             OnlineNet.Client.Prediction.Record(CurrentTick, CurrentCommand, st.Position, st.Velocity, st.TeleportCounter, st.Hash())
+            OnlineNet.RecordMove(CurrentTick, st)
             OnlineNet.Client.Prediction.DecayRenderOffset(deltaSeconds)
         }
         if OnlineNet.Client.State == QuaxelNetConnectionState.Connected {

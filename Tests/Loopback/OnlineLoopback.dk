@@ -1,0 +1,198 @@
+// Phase 2 of Multiplayer.md section 19: the game's own online client and a
+// server in one process, over the simulated link (QuaxelLoopbackLink). The
+// server moves her as HellfeatherServerMain does on shared ground
+// (HellfeatherServerMoves.TakeCommand, then her move step on its copy of the
+// level); the client predicts, reconciles and keeps its tick lead with its
+// real code. Done when her movement at 150 ms round trip and 2% loss needs
+// no corrections.
+//
+//   duck test Hellfeather.Loopback.dkp --profile debug
+
+// The server's side of the link, for one player: its connection, its copy
+// of the level, and where it has her.
+HellfeatherLoopbackServer
+{
+    QuaxelNetServer Server
+    HellfeatherMoveState State
+    // The link it listens on.
+    QuaxelLoopbackLink* Link
+    bool Placed
+    int Moves
+    int Guessed
+    int Dashes
+    // Scales the dashes it starts: 1 is the game's own; anything else is a
+    // server that disagrees with her, for the test that corrections are seen.
+    float DashScale = 1.0
+
+    // One server tick: what arrived, her command and move, and the snapshot.
+    Tick(HellfeatherGame& level, QuaxelNetEndpoint clientEndpoint, HellfeatherMoveState start)
+    {
+        link : Link
+        if !link { return }
+        QuaxelPacketOutbox outbox
+        uint32 from = (uint32)0
+        uint8 [1200] buf
+        int length = 0
+        double now = link.NowSeconds
+        while link.ReceiveAtServer(from, buf, length) { Server.OnDatagram(clientEndpoint, buf, length, now, outbox) }
+        Server.BeginTick()
+        for p : 0; p < Server.PeerSlotCount(); p++ {
+            if !Server.IsPeerConnectedAt(p) { continue }
+            // Where her record puts her, as the server places her on login.
+            if !Placed {
+                State = start
+                Server.SetPeerMoveStateAt(p, State.ToNetMoveState())
+                Placed = true
+            }
+            QuaxelPlayerCommand cmd
+            bool guessed = false
+            if !Server.GetLastCommandAt(p, cmd, guessed) { continue }
+            if guessed { Guessed++ }
+            if !guessed && cmd.HasButton(QuaxelCommandButtons.Dash) { Dashes++ }
+            State = HellfeatherServerMoves.TakeCommand(State, cmd, guessed, level.DashSecondsTotal() * DashScale)
+            HellfeatherMoveStepResult res = level.Terrain.StepPlayerMove(State, cmd, (float)Quaxel.FixedDeltaSeconds())
+            State = res.Next
+            Server.SetPeerMoveStateAt(p, State.ToNetMoveState())
+            Moves++
+        }
+        Server.EndTickUdp(now, outbox)
+        QuaxelNetEndpoint to
+        while outbox.Pop(to, buf, length) { link.SendToClient(HellfeatherLoopbackServer.ClientId, buf, length) }
+    }
+}
+#{
+    #uint32 ClientId = 4242
+    #int WalkFrames = 900
+
+    // Her client and the server over a link as sim says: she connects,
+    // waits until her clock has settled, then walks a loop of straights and
+    // diagonals for 15 s, asking to dash every 2.5 s. Gives her client's
+    // corrections, or -1 when it couldn't set up or keep the connection or
+    // the link wasn't as asked; the server side's counts are in side.
+    int WalkOver(QuaxelNetSimConfig sim, HellfeatherLoopbackServer& side, float& walked)
+    {
+        QuaxelLoopbackLink* link()
+        link.Configure(sim)
+
+        // The server's copy of the level, of the same seed.
+        HellfeatherGame level()
+        QuaxelWorld levelWorld()
+        level.GameNetRole = QuaxelNetRole.Server
+        level.PinWorldSeed = true
+        level.WorldSeed = (uint)7
+        if !level.Prepare(levelWorld) { return -1 }
+        side.Link = link
+        side.Server.SnapshotIntervalTicks = 1
+        if !side.Server.EnableSecurity() { return -1 }
+        uint8 [32] serverKey
+        for i : 0; i < 32; i++ { serverKey[i] = side.Server.ServerPublicKey[i] }
+
+        // Her game, online.
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.GameNetRole = QuaxelNetRole.Client
+        game.PinWorldSeed = true
+        game.WorldSeed = (uint)7
+        game.Screen = HellfeatherScreen.Playing
+        if !game.Prepare(world) { return -1 }
+        game.NetClientId = HellfeatherLoopbackServer.ClientId
+        // Logged in, as after the account form: accounts aren't what this
+        // tests, and the server side here moves whoever is connected.
+        game.Account.LoggedIn = true
+        game.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        net : game.OnlineNet
+        net.Loopback = link
+        if !game.OnlineClientConnectLoopback(QuaxelNetEndpoint.LoopbackV4((uint16)7777), serverKey) { return -1 }
+        QuaxelNetEndpoint clientEndpoint = QuaxelNetEndpoint.LoopbackV4((uint16)40000)
+        HellfeatherMoveState start = game.CaptureMoveState(world, 0)
+
+        // She waits, as on the login screen, until the connection is up and
+        // her clock is a round trip ahead of the server's: the first ticks,
+        // before the server knew her, aren't what this measures.
+        QuaxelInputState idle
+        idle.Clear()
+        int waited = 0
+        while waited < 600 && (net.Client.State != QuaxelNetConnectionState.Connected || waited < 120) {
+            link.Advance(Quaxel.FixedDeltaSeconds())
+            side.Tick(level, clientEndpoint, start)
+            game.PumpNetwork(world, false)
+            game.Simulate(world, idle, 1)
+            waited++
+        }
+        if net.Client.State != QuaxelNetConnectionState.Connected { return -1 }
+        net.Client.Stats.Corrections = 0
+        net.Client.Stats.MaxCorrectionMeters = 0.0
+        side.Guessed = 0
+        side.Moves = 0
+        vec3 from = game.PlayerPlace.Position
+
+        int [8] keysA = {QuaxelKey.W, QuaxelKey.W, QuaxelKey.D, QuaxelKey.D, QuaxelKey.S, QuaxelKey.S, QuaxelKey.A, QuaxelKey.A}
+        int [8] keysB = {0, QuaxelKey.D, 0, QuaxelKey.S, 0, QuaxelKey.A, 0, QuaxelKey.W}
+        for frame : 0; frame < HellfeatherLoopbackServer.WalkFrames; frame++ {
+            // A frame as the engine runs one: the network, then the step.
+            link.Advance(Quaxel.FixedDeltaSeconds())
+            side.Tick(level, clientEndpoint, start)
+            QuaxelInputState input
+            input.Clear()
+            int leg = (frame / 60) % 8
+            input.Down[keysA[leg]] = true
+            if keysB[leg] != 0 { input.Down[keysB[leg]] = true }
+            if frame % 150 == 75 { game.RequestAction(HellfeatherAction.Dash) }
+            game.PumpNetwork(world, false)
+            game.Simulate(world, input, 1)
+        }
+
+        if net.Client.State != QuaxelNetConnectionState.Connected { return -1 }
+        vec3 now = game.PlayerPlace.Position
+        walked = Math.Hypot(now.X - from.X, now.Z - from.Z)
+        Print("loopback: corrections, worst m, round trip ms, lead ticks, late commands, dashes")
+        Print(net.Client.Stats.Corrections)
+        Print(net.Client.Stats.MaxCorrectionMeters)
+        Print(net.Client.Stats.RoundTripMs)
+        Print(net.Client.Stats.ClientLeadTicks)
+        Print(side.Guessed)
+        Print(side.Dashes)
+        // The link was as asked.
+        float rtt = net.Client.Stats.RoundTripMs
+        if rtt < sim.OneWayLatencyMs * 2.0 - 20.0 || rtt > sim.OneWayLatencyMs * 2.0 + 60.0 { return -1 }
+        return net.Client.Stats.Corrections
+    }
+
+    // Multiplayer.md section 17's link: 150 ms round trip, 2% loss.
+    QuaxelNetSimConfig Lossy()
+    {
+        QuaxelNetSimConfig sim
+        sim.OneWayLatencyMs = 75.0
+        sim.JitterMs = 10.0
+        sim.LossRate = 0.02
+        sim.Seed = (uint32)2026
+        return sim
+    }
+}
+T{
+    HerMovementOverALossyLoopbackNeedsNoCorrections()
+    {
+        HellfeatherLoopbackServer side
+        float walked = 0.0
+        int corrections = HellfeatherLoopbackServer.WalkOver(HellfeatherLoopbackServer.Lossy(), side, walked)
+        // She really went places, the server moved her every step, and
+        // dashed her as she did.
+        T.IsTrue(corrections >= 0)
+        T.IsTrue(walked > 2.0)
+        T.IsTrue(side.Moves >= HellfeatherLoopbackServer.WalkFrames - 2)
+        T.IsTrue(side.Dashes >= 3)
+        T.AreEqual(corrections, 0)
+    }
+
+    // The test above can fail: a server that dashes her shorter than her
+    // client does corrects her.
+    AServerThatDisagreesCorrectsHer()
+    {
+        HellfeatherLoopbackServer side
+        side.DashScale = 0.5
+        float walked = 0.0
+        int corrections = HellfeatherLoopbackServer.WalkOver(HellfeatherLoopbackServer.Lossy(), side, walked)
+        T.IsTrue(side.Dashes >= 3)
+        T.IsTrue(corrections > 0)
+    }
+}
