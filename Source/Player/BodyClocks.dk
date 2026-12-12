@@ -1,0 +1,277 @@
+// Her clips are rules state: when her blow lands and what her weapon breaks
+// are read from her upper body's frame. Each body part has a kept clock
+// (a QuaxelAnimator the rig owns, run with world.PlayOn / AdvanceKept), and
+// that clock decides. The drawn model is set from it after every change
+// (world.ShowAnimator), so the two cannot drift apart.
+//
+// To keep it that way, change her clips only through the Part* methods here
+// and dress her only through Wardrobe.Dress with her poses. A clip changed on
+// her nodes directly is undone on the next step and counted as drift
+// (Drift, and an ANIMATION_DRIFT line), which the tests require to be zero.
+HellfeatherCharacterAnim
+{
+    QuaxelAnimator LowerPose
+    QuaxelAnimator UpperPose
+    // True once Wardrobe.Dress has given the part a model to animate.
+    bool LowerDressed
+    bool UpperDressed
+    // Steps on which a drawn part was not showing its clock, for the tests.
+    int Drift
+
+    -QuaxelAnimator Part(bool upper) { return upper ? UpperPose | LowerPose }
+
+    // Stores a part's clock and shows it on the part's node, if it has one.
+    -Keep(QuaxelWorld& world, int node, bool upper, QuaxelAnimator pose)
+    {
+        if upper { UpperPose = pose }
+        else { LowerPose = pose }
+        if node != 0 { world.ShowAnimator(node, pose) }
+    }
+
+    -bool Dressed(bool upper) { return upper ? UpperDressed | LowerDressed }
+
+    // Starts a clip from its first frame unless it is already playing.
+    bool PartPlay(QuaxelWorld& world, int node, bool upper, string clip)
+    {
+        if !Dressed(upper) { return false }
+        QuaxelAnimator pose = Part(upper)
+        bool played = world.PlayOn(pose, clip)
+        Keep(world, node, upper, pose)
+        return played
+    }
+
+    // Starts a clip from its first frame even if it is already playing.
+    bool PartRestart(QuaxelWorld& world, int node, bool upper, string clip)
+    {
+        if !Dressed(upper) { return false }
+        QuaxelAnimator pose = Part(upper)
+        bool played = world.RestartOn(pose, clip)
+        Keep(world, node, upper, pose)
+        return played
+    }
+
+    // Starts a clip at a phase in [0, 1) unless it is already playing.
+    bool PartPlayAtPhase(QuaxelWorld& world, int node, bool upper, string clip, float phase)
+    {
+        if !Dressed(upper) { return false }
+        QuaxelAnimator pose = Part(upper)
+        bool played = world.PlayOnAtPhase(pose, clip, phase)
+        Keep(world, node, upper, pose)
+        return played
+    }
+
+    // 1.0 is normal speed. Zero or less holds the current frame.
+    PartSpeed(QuaxelWorld& world, int node, bool upper, float speed)
+    {
+        if !Dressed(upper) { return }
+        QuaxelAnimator pose = Part(upper)
+        pose.Speed = speed
+        Keep(world, node, upper, pose)
+    }
+
+    string PartClipName(QuaxelWorld& world, bool upper)
+    {
+        if !Dressed(upper) { return "" }
+        QuaxelAnimator pose = Part(upper)
+        return world.ClipNameOf(pose)
+    }
+
+    float PartPhase(QuaxelWorld& world, bool upper)
+    {
+        if !Dressed(upper) { return 0.0 }
+        QuaxelAnimator pose = Part(upper)
+        return world.ClipPhaseOf(pose)
+    }
+
+    // After the engine has moved the nodes' clips on by deltaSeconds: the
+    // clocks move by the same, any node that went its own way is counted,
+    // and every node is set from its clock.
+    AdvanceParts(QuaxelWorld& world, int lowerNode, int upperNode, string who, float deltaSeconds)
+    {
+        if LowerDressed { AdvancePart(world, lowerNode, false, who, deltaSeconds) }
+        if UpperDressed { AdvancePart(world, upperNode, true, who, deltaSeconds) }
+    }
+
+    -AdvancePart(QuaxelWorld& world, int node, bool upper, string who, float deltaSeconds)
+    {
+        QuaxelAnimator pose = Part(upper)
+        world.AdvanceKept(pose, deltaSeconds)
+        if node != 0 && world.Exists(node) && !world.ShowsAnimator(node, pose) {
+            Drift++
+            if Drift <= 3 {
+                Print("ANIMATION_DRIFT: " + who + (upper ? " upper body" | " lower body") + " showed '" + world.CurrentClipName(node) + "' but its clock has '" + world.ClipNameOf(pose) + "'. Change her clips through HellfeatherCharacterAnim.Part*, not on the node.")
+            }
+        }
+        Keep(world, node, upper, pose)
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    // Her clocks while she has no controller yet: SpawnPlayer dresses her first.
+    -QuaxelAnimator SpawnLowerPose
+    -QuaxelAnimator SpawnUpperPose
+    -bool SpawnLowerDressed
+    -bool SpawnUpperDressed
+
+    // Dresses her, keeping her clocks and her drawn model together. Every
+    // change of her gear goes through here.
+    bool DressHer(QuaxelWorld& world, int visual, HellfeatherItems body, HellfeatherItems mainHand, HellfeatherItems offHand, HellfeatherItems head)
+    {
+        bool had = Controllers.Len > 0
+        QuaxelAnimator lower = had ? Controllers[0].Anim.LowerPose | SpawnLowerPose
+        QuaxelAnimator upper = had ? Controllers[0].Anim.UpperPose | SpawnUpperPose
+        bool lowerDressed = had ? Controllers[0].Anim.LowerDressed | SpawnLowerDressed
+        bool upperDressed = had ? Controllers[0].Anim.UpperDressed | SpawnUpperDressed
+        bool dressed = Wardrobe.Dress(world, visual, lower, upper, lowerDressed, upperDressed, body, mainHand, offHand, head)
+        if had {
+            Controllers[0].Anim.LowerPose = lower
+            Controllers[0].Anim.UpperPose = upper
+            Controllers[0].Anim.LowerDressed = lowerDressed
+            Controllers[0].Anim.UpperDressed = upperDressed
+        } else {
+            SpawnLowerPose = lower
+            SpawnUpperPose = upper
+            SpawnLowerDressed = lowerDressed
+            SpawnUpperDressed = upperDressed
+        }
+        return dressed
+    }
+
+    // Hands her first clocks to the controller SpawnPlayer has just made.
+    -TakeSpawnPoses(int idx)
+    {
+        Controllers[idx].Anim.LowerPose = SpawnLowerPose
+        Controllers[idx].Anim.UpperPose = SpawnUpperPose
+        Controllers[idx].Anim.LowerDressed = SpawnLowerDressed
+        Controllers[idx].Anim.UpperDressed = SpawnUpperDressed
+    }
+
+    // Steps on which any drawn model was not showing its clock. The tests
+    // hold this at zero.
+    int AnimationDrift()
+    {
+        int total = EnemyDrift + Bodies.Drift
+        for controller : Controllers { total += controller.Anim.Drift }
+        return total
+    }
+
+    // The engine has just moved the nodes' clips on: every clock follows with
+    // the same time, and every node is set from its clock.
+    AnimationsAdvanced(QuaxelWorld& world, float deltaSeconds) { AdvanceKeptPoses(world, deltaSeconds) }
+
+    AdvanceKeptPoses(QuaxelWorld& world, float deltaSeconds)
+    {
+        AdvanceEnemyPoses(world, deltaSeconds)
+        Bodies.Advance(world, deltaSeconds)
+        for controller : Controllers { controller.Anim.AdvanceParts(world, controller.VisualNode, controller.UpperVisualNode, "her", deltaSeconds) }
+        AdvanceRemotePoses(world, deltaSeconds)
+    }
+}
+
+HellfeatherBodyClockChecks
+#{
+    // Plays every clip of an animation on a node and on a clock side by side,
+    // with a speed change and a restart, and reports the first step they part.
+    -bool ClipsRunAlike(QuaxelWorld& world, int animation)
+    {
+        if animation < 0 || world.ClipCountOf(animation) == 0 { return false }
+        int node = world.CreateNode()
+        if !world.AttachAnimator(node, animation) { return false }
+        QuaxelAnimator clock = world.StartAnimator(animation)
+        for c : 0; c < world.ClipCountOf(animation); c++ {
+            string clip = world.ClipNameAt(animation, c)
+            if world.PlayClip(node, clip) != world.PlayOn(clock, clip) { return false }
+            for step : 0; step < 150; step++ {
+                if step == 40 {
+                    world.SetAnimationSpeed(node, 0.6)
+                    clock.Speed = 0.6
+                }
+                if step == 90 {
+                    world.RestartClip(node, clip)
+                    world.RestartOn(clock, clip)
+                    world.SetAnimationSpeed(node, 1.3)
+                    clock.Speed = 1.3
+                }
+                world.AdvanceAnimations(1.0 / 60.0)
+                world.AdvanceKept(clock, 1.0 / 60.0)
+                if !world.ShowsAnimator(node, clock) {
+                    Print("clock and model parted on clip " + clip)
+                    return false
+                }
+            }
+        }
+        world.DestroyNode(node)
+        return true
+    }
+}
+T{
+    // Any model she can wear, any clip in it, now or added later: her clock
+    // keeps exactly the model's time.
+    EveryClipOfEveryBodyRunsAlikeOnClockAndModel()
+    {
+        QuaxelWorld world()
+        HellfeatherItems [5] armors = {HellfeatherItems.None, HellfeatherItems.LeatherArmor, HellfeatherItems.RingMail, HellfeatherItems.ScaleMail, HellfeatherItems.PlateMail}
+        for body : armors {
+            T.IsTrue(HellfeatherBodyClockChecks.ClipsRunAlike(world, QuaxelAssets.LoadVoxelAnimation(world, HellfeatherWarrior.LowerModel(body))))
+            T.IsTrue(HellfeatherBodyClockChecks.ClipsRunAlike(world, QuaxelAssets.LoadVoxelAnimation(world, HellfeatherWarrior.UpperModel(body, false))))
+            T.IsTrue(HellfeatherBodyClockChecks.ClipsRunAlike(world, QuaxelAssets.LoadVoxelAnimation(world, HellfeatherWarrior.UpperModel(body, true))))
+        }
+    }
+
+    // The same for every kind of enemy in the game's table.
+    EveryClipOfEveryEnemyRunsAlikeOnClockAndModel()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        for k : 0; k < game.Spawner.Table.Kinds.Len; k++ {
+            T.IsTrue(game.Spawner.EnsureModel(world, (int)k))
+            T.IsTrue(HellfeatherBodyClockChecks.ClipsRunAlike(world, game.Spawner.Table.Kinds[k].Animation))
+        }
+    }
+
+    // A clip set on her model behind her clock's back is caught on the next
+    // step and undone: the model shows the clock again.
+    ADirectClipChangeOnHerModelIsCaughtAndUndone()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Simulate(world, input, 10)
+        T.AreEqual(game.AnimationDrift(), 0)
+        int upper = game.Controllers[0].UpperVisualNode
+        T.IsTrue(world.RestartClip(upper, "cleave"))
+        game.Simulate(world, input, 1)
+        T.AreEqual(game.AnimationDrift(), 1)
+        T.IsTrue(world.CurrentClipName(upper) != "cleave")
+        T.IsTrue(world.ShowsAnimator(upper, game.Controllers[0].Anim.UpperPose))
+    }
+
+    // Changing her armour mid-swing puts the new model in the same clip at the
+    // same point, her clocks move to the new model, and nothing drifts.
+    ArmourChangedMidSwingKeepsTheSwingInStep()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Simulate(world, input, 5)
+        game.RequestSlot(HellfeatherActionSlot.Left)
+        game.Simulate(world, input, 6)
+        T.AreEqual(game.Controllers[0].Anim.PartClipName(world, true), "attack")
+        float before = game.Controllers[0].Anim.PartPhase(world, true)
+        int oldUpper = game.Controllers[0].Anim.UpperPose.Animation
+        game.Inventory.Items.Equipped[HellfeatherSlot.Body] = HellfeatherItems.PlateMail
+        game.Simulate(world, input, 1)
+        T.AreEqual(game.Controllers[0].Anim.PartClipName(world, true), "attack")
+        T.IsTrue(game.Controllers[0].Anim.UpperPose.Animation != oldUpper)
+        T.IsTrue(game.Controllers[0].Anim.PartPhase(world, true) > before)
+        T.IsTrue(world.ShowsAnimator(game.Controllers[0].UpperVisualNode, game.Controllers[0].Anim.UpperPose))
+        T.IsTrue(world.ShowsAnimator(game.Controllers[0].VisualNode, game.Controllers[0].Anim.LowerPose))
+        game.Simulate(world, input, 60)
+        T.AreEqual(game.AnimationDrift(), 0)
+    }
+}

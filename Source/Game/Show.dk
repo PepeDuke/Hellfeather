@@ -1,0 +1,215 @@
+// The rules' one way to be seen and heard (Multiplayer.md section 3). Rules
+// code never calls Sfx or world.StartEffect itself: it asks here, and here
+// each ask becomes a sim event (HellfeatherPresentationSink). The server's
+// copy, a game run without presentation and a replayed step show and play
+// nothing, and the rules run the same either way. RulesShowOnlyThroughShow
+// keeps rules files from calling around it.
+HellfeatherGame : QuaxelGameInstance
+{
+    // Whether an event at this point of the step is shown: never on the
+    // server or in a game that shows nothing, and once in a replay.
+    -bool ShowEvent(HellfeatherSimEventKind kind, vec3 at, vec3 direction, int value)
+    {
+        bool fresh = ShouldPresentEvent(kind, at, direction, value)
+        return fresh && Presents()
+    }
+
+    ShowSound(QuaxelWorld& world, HellfeatherSound sound)
+    {
+        if ShowEvent(HellfeatherSimEventKind.Sound, PlayerPlace.Position, vec3(0.0, 0.0, 0.0), sound.Value) { Sfx.Play(world, sound) }
+    }
+
+    // A sound from a node, at a pitch.
+    ShowSoundAt(QuaxelWorld& world, int node, HellfeatherSound sound, float pitch)
+    {
+        if ShowEvent(HellfeatherSimEventKind.Sound, PlayerPlace.Position, vec3(0.0, 0.0, 0.0), sound.Value) { Sfx.PlayAt(world, node, sound, pitch) }
+    }
+
+    ShowSwing(QuaxelWorld& world, HellfeatherSwing part, HellfeatherWeaponCategory category)
+    {
+        HellfeatherSimEventKind kind = HellfeatherSimEventKind.Swing
+        if part == HellfeatherSwing.Start { kind = HellfeatherSimEventKind.SwingStart }
+        else if part == HellfeatherSwing.Whoosh { kind = HellfeatherSimEventKind.SwingWhoosh }
+        if ShowEvent(kind, PlayerPlace.Position, vec3(0.0, 0.0, 0.0), category.Value) { Sfx.Swing(world, part, category) }
+    }
+
+    ShowFootstep(QuaxelWorld& world, HellfeatherFooting footing)
+    {
+        if ShowEvent(HellfeatherSimEventKind.Footstep, PlayerPlace.Position, vec3(0.0, 1.0, 0.0), footing.Value) { Sfx.Footstep(world, footing) }
+    }
+
+    // An enemy's attack call or death cry, from its node.
+    ShowEnemyVoice(QuaxelWorld& world, int node, HellfeatherEnemyVoice voice, float pitch, bool death)
+    {
+        if ShowEvent(HellfeatherSimEventKind.EnemyVoice, PlayerPlace.Position, vec3(0.0, 0.0, 0.0), death ? 1 | 0) { Sfx.Enemy(world, node, voice, pitch, death) }
+    }
+
+    // Starts an effect; its handle, or 0 where nothing is shown, which every
+    // effect call (MoveEffect, StopEffect, IsEffectPlaying) takes as none.
+    int ShowEffect(QuaxelWorld& world, QuaxelEffectStyle style, vec3 at, vec3 direction)
+    {
+        if !ShowEvent(HellfeatherSimEventKind.Effect, at, direction, 0) { return 0 }
+        return world.StartEffect(style, at, direction)
+    }
+}
+
+// Keeps the split honest: rules code shows and plays only through the
+// gateway above and reads the player only through the step's intent. Every
+// file of a rules folder, and the listed rules files, are read for calls
+// around them (outside tests, comments and text). HellfeatherGame.dk also
+// holds the client front, so only its presentation calls are checked.
+HellfeatherRulesGuard
+#{
+    // Calls around the gateway, then reads of the player's input.
+    string [] Needles()
+    {
+        string [] needles = {"Sfx.Play(", "Sfx.PlayAt(", "Sfx.Swing(", "Sfx.Enemy(", "Sfx.Footstep(", ".StartEffect(", "QuaxelInputState&", "input.Down", "input.IsDown", "input.Axis", "GetMousePosition", "GetWindowSize"}
+        return needles
+    }
+
+    #int PresentationNeedles = 6
+
+    // Every folder whose files are all rules.
+    string [] RulesFolders()
+    {
+        string [] folders = {"Source/Combat", "Source/Enemies", "Source/Player", "Source/Sim", "Source/Items"}
+        return folders
+    }
+
+    // Rules files in folders that also hold presentation.
+    string [] RulesFiles()
+    {
+        string [] files = {"Source/World/Breakables.dk", "Source/World/Portals.dk", "Source/World/Waypoints.dk", "Source/Acts/ActOne/ActOneMoves.dk", "Source/Acts/ActOne/GateArchers.dk", "Source/Acts/ActOne/Mark.dk", "Source/Acts/ActTwo/ActTwoMoves.dk", "Source/Game/MoveStep.dk", "Source/Game/Grants.dk", "Source/Game/ServerPuppet.dk"}
+        return files
+    }
+
+    // How many calls in a file go around the gateway (and, with inputToo,
+    // read input); each is printed with its line.
+    int Breaches(string path, bool inputToo)
+    {
+        file source
+        if !source.Open(path) {
+            Print("rules file missing:")
+            Print(path)
+            return 1
+        }
+        string text = source.ReadText()
+        string [] needles = Needles()
+        int checking = inputToo ? (int)needles.Len | PresentationNeedles
+        long n = (long)Length(text)
+        int found = 0
+        int line = 1
+        bool lineStart = true
+        bool inTest = false
+        long i = (long)0
+        while i < n {
+            uint c = CodeUnitAt(text, i)
+            if c == (uint)10 {
+                line++
+                lineStart = true
+                i++
+                continue
+            }
+            if lineStart {
+                lineStart = false
+                if !inTest && c == (uint)84 && i + (long)1 < n && CodeUnitAt(text, i + (long)1) == (uint)123 { inTest = true }
+                else if inTest && c == (uint)125 && (i + (long)1 >= n || CodeUnitAt(text, i + (long)1) == (uint)10 || CodeUnitAt(text, i + (long)1) == (uint)13) { inTest = false }
+            }
+            if inTest {
+                i++
+                continue
+            }
+            // A comment runs to the end of its line.
+            if c == (uint)47 && i + (long)1 < n && CodeUnitAt(text, i + (long)1) == (uint)47 {
+                while i < n && CodeUnitAt(text, i) != (uint)10 { i++ }
+                continue
+            }
+            // Text in quotes is skipped whole.
+            if c == (uint)34 {
+                i++
+                while i < n && CodeUnitAt(text, i) != (uint)34 && CodeUnitAt(text, i) != (uint)10 {
+                    if CodeUnitAt(text, i) == (uint)92 { i++ }
+                    i++
+                }
+                i++
+                continue
+            }
+            for k : 0; k < checking; k++ {
+                string needle = needles[k]
+                long m = (long)Length(needle)
+                if i + m > n { continue }
+                bool same = true
+                for j : (long)0; j < m; j++ {
+                    if CodeUnitAt(text, i + j) != CodeUnitAt(needle, j) {
+                        same = false
+                        break
+                    }
+                }
+                if same {
+                    Print("rules call around the split:")
+                    Print(path)
+                    Print(line)
+                    Print(needle)
+                    found++
+                }
+            }
+            i++
+        }
+        return found
+    }
+
+    bool IsSource(string fileName)
+    {
+        long n = (long)Length(fileName)
+        return n > (long)3 && CodeUnitAt(fileName, n - (long)3) == (uint)46 && CodeUnitAt(fileName, n - (long)2) == (uint)100 && CodeUnitAt(fileName, n - (long)1) == (uint)107
+    }
+
+    int AllBreaches()
+    {
+        int found = 0
+        int filesRead = 0
+        folders : RulesFolders()
+        for folder : folders {
+            names : file.List(folder)
+            for fileName : names {
+                if !IsSource(fileName) { continue }
+                found += Breaches(folder + "/" + fileName, true)
+                filesRead++
+            }
+        }
+        files : RulesFiles()
+        for path : files {
+            found += Breaches(path, true)
+            filesRead++
+        }
+        found += Breaches("Source/Game/HellfeatherGame.dk", false)
+        // A folder read as empty would pass without checking anything.
+        if filesRead < 20 {
+            Print("rules files read:")
+            Print(filesRead)
+            found++
+        }
+        return found
+    }
+}
+T{
+    RulesShowOnlyThroughShowAndReadOnlyTheIntent()
+    {
+        T.AreEqual(HellfeatherRulesGuard.AllBreaches(), 0)
+    }
+
+    // The guard finds a call around the gateway and an input read, and lets
+    // the same in a test, a comment or text be.
+    TheRulesGuardCatchesCallsAround()
+    {
+        string path = ".duck/rules-guard-probe.dk"
+        {
+            file probe
+            T.IsTrue(probe.Create(path))
+            probe.Write("Probe\n{\n    Run(QuaxelWorld& world)\n    {\n        Sfx.Play(world, HellfeatherSound.Dash)\n        // Sfx.Play(world, x)\n        Print(\"world.StartEffect(\")\n        bool down = input.Down[3]\n    }\n}\nT{\n    Drive()\n    {\n        world.StartEffect(style, at, up)\n    }\n}\n")
+        }
+        T.AreEqual(HellfeatherRulesGuard.Breaches(path, true), 2)
+        T.AreEqual(HellfeatherRulesGuard.Breaches(path, false), 1)
+        T.IsTrue(file.Remove(path))
+    }
+}

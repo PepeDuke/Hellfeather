@@ -1,0 +1,121 @@
+// What the player asks of one step of the rules (Multiplayer.md section 3).
+// The client front builds it from keys, the mouse and the camera; a shot
+// from its steering; the server from her network command. SimStep reads
+// nothing else from the player: no keys, no mouse, no window, no camera.
+HellfeatherIntent
+{
+    // Where she walks: unit length on XZ, or zero to stand.
+    vec3 Direction
+    // Where the cursor points from her, unit length on XZ, when it points
+    // anywhere (a window and a cursor off her feet).
+    bool HasCursorAim
+    vec3 CursorAim
+    // Where the cursor meets her ground plane, from her (Y is 0).
+    bool HasCursorGround
+    vec3 CursorGround
+    // Slots pressed this step, by HellfeatherActionSlot; used in slot order
+    // after her runes and gear are brought up to date.
+    bool [9] SlotPresses
+    // H was pressed: a portal opens home.
+    bool OpenPortal
+}
+
+HellfeatherGame : QuaxelGameInstance
+{
+    // The intent of the step being run; SimStep sets it.
+    HellfeatherIntent StepIntent
+
+    // The client front's part of a step: reads keys, the mouse and the
+    // camera into an intent. Talking holds her still and takes the keys;
+    // Quiet only takes note of held slot keys.
+    HellfeatherIntent ReadIntent(QuaxelWorld& world, QuaxelInputState& input, bool talking, bool quiet)
+    {
+        HellfeatherIntent intent
+        int activeCamera = world.ActiveCamera
+        if !talking && activeCamera != 0 { intent.Direction = HellfeatherMovement.Direction(world.GetCamera(activeCamera), input) }
+        // A movie script's "walk to" steers her for this step only.
+        if ShotSteering {
+            if !talking { intent.Direction = ShotDirection(world) }
+            ShotSteering = false
+        }
+        // On the server, a player's command steers her.
+        if NetPuppet && !talking { intent.Direction = PuppetSteering }
+        // Q, E, F and the number keys 1 to 4 use their slots once per press.
+        // Keys are Windows virtual-key codes; QuaxelKey has no members for
+        // the digits.
+        int [9] keys = {0, 0, QuaxelKey.Q, QuaxelKey.E, QuaxelKey.F, HellfeatherKeys.One, HellfeatherKeys.One + 1, HellfeatherKeys.One + 2, HellfeatherKeys.One + 3}
+        for slot : HellfeatherActionSlot {
+            if slot < HellfeatherActionSlot.Q { continue }
+            bool down = input.Down[keys[slot]]
+            if down && !SlotKeysHeld[slot] && !quiet { intent.SlotPresses[slot] = true }
+            SlotKeysHeld[slot] = down
+        }
+        bool portalKey = input.IsDown(QuaxelKey.H)
+        if !talking {
+            intent.OpenPortal = portalKey && !PortalKeyHeld
+            PortalKeyHeld = portalKey
+        }
+        intent.HasCursorAim = CursorAim(world, intent.CursorAim)
+        intent.HasCursorGround = CursorGroundOffset(world, intent.CursorGround)
+        return intent
+    }
+
+    // Where the window's cursor points from her, as the rules' aim.
+    -bool CursorAim(QuaxelWorld& world, vec3& outDir)
+    {
+        int width = 0
+        int height = 0
+        if !QuaxelPlatform.GetWindowSize(width, height) || width <= 0 || height <= 0 { return false }
+        int mouseX = 0
+        int mouseY = 0
+        QuaxelPlatform.GetMousePosition(mouseX, mouseY)
+        return MouseAimAt(world, mouseX, mouseY, width, height, outDir)
+    }
+
+    // Where the window's cursor meets her ground plane, from her (the client
+    // front's part of TryMouseGround). False without a window.
+    -bool CursorGroundOffset(QuaxelWorld& world, vec3& offset)
+    {
+        vec3 origin = PlayerPlace.Position
+        int width = 0
+        int height = 0
+        if !QuaxelPlatform.GetWindowSize(width, height) || width <= 0 || height <= 0 || CameraNode == 0 || !world.Has(CameraNode, QuaxelComponents.Camera) { return false }
+        int mouseX = 0
+        int mouseY = 0
+        QuaxelPlatform.GetMousePosition(mouseX, mouseY)
+        QuaxelCamera camera = world.GetCamera(CameraNode)
+        camera.UpdateBounds(width, height)
+        mat4 screen = camera.ViewProjection(world.WorldPosition(CameraNode))
+        if screen.Determinant() (0.0)== 0.0 { return false }
+        mat4 inv = screen.Inverse()
+        float ndcX = (float)mouseX / (float)width * 2.0 - 1.0
+        float ndcY = (float)mouseY / (float)height * 2.0 - 1.0
+        vec4 nearW = inv * vec4(ndcX, ndcY, 0.0, 1.0)
+        vec4 farW = inv * vec4(ndcX, ndcY, 1.0, 1.0)
+        vec3 ray = vec3(farW.X - nearW.X, farW.Y - nearW.Y, farW.Z - nearW.Z)
+        if Math.Abs(ray.Y) < 0.0001 { return false }
+        float t = (origin.Y - nearW.Y) / ray.Y
+        offset = vec3(nearW.X + ray.X * t - origin.X, 0.0, nearW.Z + ray.Z * t - origin.Z)
+        return true
+    }
+}
+T{
+    // The front reads the cursor's aim before her step moves her, where the
+    // rules used to read it mid-step. The camera rides on her, so where the
+    // cursor points from her doesn't depend on where she stands.
+    CursorAimIsTheSameWhereverSheStands()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.PinWorldSeed = true
+        T.IsTrue(game.Prepare(world))
+        vec3 aimHere = vec3(0.0, 0.0, 0.0)
+        T.IsTrue(game.MouseAimAt(world, 700, 200, 960, 540, aimHere))
+        QuaxelTransform moved = game.PlayerPlace
+        moved.Position = moved.Position + vec3(37.25, 0.0, -18.5)
+        game.PlacePlayer(world, moved)
+        vec3 aimThere = vec3(0.0, 0.0, 0.0)
+        T.IsTrue(game.MouseAimAt(world, 700, 200, 960, 540, aimThere))
+        T.IsTrue(aimHere.Dot(aimThere) > 0.99999)
+    }
+}

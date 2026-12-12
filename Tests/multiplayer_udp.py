@@ -169,6 +169,11 @@ def main() -> None:
             c1_line = next(l for l in c1_out.splitlines() if "NET_SMOKE_OK" in l)
             c2_line = next(l for l in c2_out.splitlines() if "NET_SMOKE_OK" in l)
             srv_line = next(l for l in srv_out.splitlines() if "stopped cleanly" in l)
+            # Each client's ground was checked against the server's, and agreed.
+            for name, line in (("Client 1", c1_line), ("Client 2", c2_line)):
+                assert "groundsMatched=0" not in line and "groundsMatched=" in line, f"{name}'s ground was never checked against the server's:\n{line}"
+            assert "groundMismatches=0" in srv_line, f"A client's ground differed from the server's:\n{srv_out}"
+            assert "GROUND_MISMATCH" not in srv_out + c1_out + c2_out, "Ground mismatch reported"
             print(f"Live 3-process Hellfeather UDP test PASSED on 127.0.0.1:{port}!")
             print(f"  Server:   {srv_line}")
             print(f"  Client 1: {c1_line}")

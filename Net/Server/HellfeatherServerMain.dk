@@ -192,8 +192,7 @@ Main(string [] args)
     // The server's key and pepper (QuaxelServerSecrets); never in source.
     string secretsFile = ".env"
     string makeSecrets = ""
-    // Player areas to prepare (0-4); each is a whole game world in memory.
-    int areaLimit = 4
+    int areaLimit = HellfeatherAreaRuns.DefaultLimit
     int registrationsPerDay = 1
     string authKeyFile = ""
     bool stopWhenEmpty = false
@@ -249,8 +248,8 @@ Main(string [] args)
             secretsFile = args[i + 1]
             i++
         } else if args[i] == "--areas" && i + 1 < args.Len {
-            int wanted = 4
-            if HellfeatherServerHelpers.ParseInt(args[i + 1], wanted) { areaLimit = wanted < 0 ? 0 | (wanted > 4 ? 4 | wanted) }
+            int wanted = HellfeatherAreaRuns.DefaultLimit
+            if HellfeatherServerHelpers.ParseInt(args[i + 1], wanted) { areaLimit = wanted < 0 ? 0 | wanted }
             i++
         } else if args[i] == "--make-secrets" && i + 1 < args.Len {
             makeSecrets = args[i + 1]
@@ -289,8 +288,12 @@ Main(string [] args)
     }
 
     // Initialize headless authoritative Hellfeather world (no debris, no audio, pinned seed).
+    // Its models are read from their files once, into the library, and
+    // every area's world after copies them (QuaxelModelLibrary).
+    QuaxelModelLibrary* modelLibrary()
     HellfeatherGame game()
     QuaxelWorld world()
+    world.Library = modelLibrary
     game.GameNetRole = QuaxelNetRole.Server
     game.PinWorldSeed = true
     game.WorldSeed = worldSeed
@@ -326,6 +329,8 @@ Main(string [] args)
         Print("HellfeatherServer: the accounts in " + accountFolder + " could not be read; not starting")
         return
     }
+    // Password hashes run on a thread of their own, off the tick.
+    QuaxelPasswordWorker.Start()
     HellfeatherRoster roster
     roster.Folder = accountFolder
     if !roster.Load() {
@@ -340,9 +345,17 @@ Main(string [] args)
     int recordsSent = 0
     int tripsMade = 0
     int tripsRefused = 0
+    // Ground fingerprints players sent, and how many differed from the server's.
+    int groundPrints = 0
+    int groundMismatches = 0
+    long freq = QuaxelNet.ClockFrequency()
+    // The terrain builds trips by the clock (StepTripFor), the same one, and
+    // setting up an area is timed by it, so it is attached before the first.
+    QuaxelClock.Attach(QuaxelNet.NowTicks, freq)
     // Ready before the server listens: preparing one takes seconds.
     vec3 areaStart = vec3(0.0, game.Terrain.GroundY(0.0, 0.0) + game.PlayerRadius(), 0.0)
     areas.Limit = areaLimit
+    areas.Library = modelLibrary
     int areasReady = HellfeatherAreaRuns.Warm(areas, worldSeed, areaStart)
     Print("HellfeatherServer: " + QuaxelUi.FormatInt(areasReady) + " player areas ready")
     if !quests.Start(game, ledger) {
@@ -365,9 +378,6 @@ Main(string [] args)
     }
     Print("HellfeatherServer listening on " + bindHost + ":" + QuaxelUi.FormatInt((int)actualPort) + " (seed " + QuaxelUi.FormatInt((int)worldSeed) + ")")
 
-    long freq = QuaxelNet.ClockFrequency()
-    // The terrain builds trips by the clock (StepTripFor), the same one.
-    QuaxelClock.Attach(QuaxelNet.NowTicks, freq)
     long originTicks = QuaxelNet.NowTicks()
     QuaxelServerHost host
     host.RespectProcessStop = true
@@ -423,6 +433,12 @@ Main(string [] args)
     // Her trip's timing, for the travel log line: when it was asked for, the
     // ticks since, and the seconds spent starting and building it.
     double [] peerTripAskedSec
+    // Account requests waiting for their password hash: the ticket, and the
+    // slot, connection and kind of request it answers.
+    int [] askTickets
+    int [] askSlots
+    uint32 [] askNetIds
+    string [] askKinds
     int [] peerTripTicks
     double [] peerTripWorkSec
     // Refused connection attempts already reported, and when status was last written.
@@ -507,7 +523,7 @@ Main(string [] args)
             }
 
             // A player who left takes their area with them.
-            for a : 0; a < HellfeatherAreaRuns.Capacity; a++ {
+            for a : 0; a < HellfeatherAreaRuns.Count(areas); a++ {
                 if !HellfeatherAreaRuns.IsActive(areas, a) { continue }
                 uint32 areaClient = HellfeatherAreaRuns.ClientAt(areas, a)
                 bool present = false
@@ -516,8 +532,16 @@ Main(string [] args)
                 }
                 if !present { HellfeatherAreaRuns.Close(areas, areaClient, ledger) }
             }
-            // Slots players left are prepared again only while nobody is on.
-            if server.ConnectedCount() == 0 { HellfeatherAreaRuns.Refill(areas, worldSeed, spawnPos) }
+            // Slots players left are prepared again only while nobody plays:
+            // it takes seconds, and stalls every tick it runs in. Someone at
+            // the login or character screen only sees a pause; waiting until
+            // nobody is connected locked out a player whose new login
+            // replaced their old one.
+            bool anyonePlaying = false
+            for q : 0; q < slotCount; q++ {
+                if server.IsPeerConnectedAt(q) && peerCharacters[q] != (uint64)0 { anyonePlaying = true }
+            }
+            if !anyonePlaying { HellfeatherAreaRuns.Refill(areas, worldSeed, spawnPos) }
 
             for p : 0; p < slotCount; p++ {
                 if !server.IsPeerConnectedAt(p) {
@@ -554,6 +578,8 @@ Main(string [] args)
                     fresh.ThrustSpeed = thrustSpeed
                     fresh.PlayerRadius = radius
                     peerStates[p] = fresh
+                    // Others see her at the spawn from her first snapshot.
+                    server.SetPeerMoveStateAt(p, fresh.ToNetMoveState())
                 }
 
                 // Service any client chunk-resync requests over fragmented ChunkSync
@@ -562,29 +588,13 @@ Main(string [] args)
                 while server.PopReliable(peerClientId, relMsg) {
                     if relMsg.Kind == QuaxelPacketKind.Account {
                         accountRequests++
-                        uint64 accountId = (uint64)0
-                        QuaxelAccountField accountName
-                        QuaxelAccountResultCode answer = accounts.Answer(relMsg.Data, relMsg.Length, server.PeerEndpointAt(p), server.PeerEncryptedAt(p), peerAccounts[p] != (uint64)0, QuaxelNetSecurity.UtcUnixSeconds(), accountId, accountName)
-                        // One connection per account.
-                        if answer == QuaxelAccountResultCode.Ok {
-                            for other : 0; other < slotCount; other++ {
-                                if other != p && peerAccounts[other] == accountId && server.IsPeerConnectedAt(other) { answer = QuaxelAccountResultCode.AlreadyPlaying }
-                            }
-                        }
-                        if answer == QuaxelAccountResultCode.Ok { peerAccounts[p] = accountId }
                         // What was asked: the request's first byte says register or log in.
                         string asked = relMsg.Length > 0 && relMsg.Data[0] == (uint8)1 ? "register" | (relMsg.Length > 0 && relMsg.Data[0] == (uint8)2 ? "login" | "account request")
-                        if answer == QuaxelAccountResultCode.Ok {
-                            peerUserNames[p] = accountName.Text()
-                            // A character from before rosters joins her list.
-                            roster.Adopt(accountId, peerUserNames[p], ledger)
-                            HellfeatherServerHelpers.Log(asked + " ok: " + peerUserNames[p] + " (account " + HellfeatherServerHelpers.IdText(accountId) + ") on " + peerLabels[p])
-                        } else {
-                            HellfeatherServerHelpers.Log(asked + " refused (" + (string)answer.Name + "): " + peerLabels[p])
-                        }
-                        uint8 [256] answerBuf
-                        int answerLen = QuaxelAccountCodec.EncodeResult(answer, accountName, answerBuf)
-                        if answerLen > 0 { server.SendReliable(peerClientId, QuaxelPacketKind.Account, answerBuf, answerLen) }
+                        // Answered below once its password hash is done, off the tick.
+                        askTickets += accounts.Ask(relMsg.Data, relMsg.Length, server.PeerEndpointAt(p), server.PeerEncryptedAt(p), peerAccounts[p] != (uint64)0, QuaxelNetSecurity.UtcUnixSeconds())
+                        askSlots += p
+                        askNetIds += netId
+                        askKinds += asked
                         continue
                     }
                     // Before she logs in, nothing else counts.
@@ -699,6 +709,26 @@ Main(string [] args)
                             int refusedLen = HellfeatherTravelCodec.EncodeAnswer(refusedTrip, refusedOut)
                             server.SendReliable(peerClientId, QuaxelPacketKind.Travel, refusedOut, refusedLen)
                         }
+                    } else if relMsg.Kind == QuaxelPacketKind.GroundPrint {
+                        // Her client's fingerprint of the ground under her,
+                        // against the server's copy of it: the shared level's
+                        // own, or her area's on a level of her own.
+                        HellfeatherGroundPrint print
+                        if HellfeatherGroundPrintCodec.Decode(relMsg.Data, relMsg.Length, print) && print.Verdict == HellfeatherGroundPrintCodec.Asked {
+                            uint64 ours = (uint64)0
+                            int printArea = HellfeatherAreaRuns.Find(areas, peerClientId)
+                            if game.Terrain.Realm.Value == print.Realm { ours = game.Terrain.HashChunk(world, print.ChunkX, print.ChunkZ) }
+                            else if printArea >= 0 && HellfeatherAreaRuns.RealmAt(areas, printArea) == print.Realm { ours = HellfeatherAreaRuns.HashChunkAt(areas, printArea, print.ChunkX, print.ChunkZ) }
+                            print.Verdict = HellfeatherGroundPrintCodec.VerdictFor(print, ours)
+                            groundPrints++
+                            if print.Verdict == HellfeatherGroundPrintCodec.Different {
+                                groundMismatches++
+                                HellfeatherServerHelpers.Log("GROUND_MISMATCH: " + HellfeatherNames.Full(peerNicknames[p]) + " on " + HellfeatherServerHelpers.PlaceName((HellfeatherRealm)print.Realm) + " chunk " + QuaxelUi.FormatInt(print.ChunkX) + "," + QuaxelUi.FormatInt(print.ChunkZ) + " on " + peerLabels[p])
+                            }
+                            uint8 [256] printOut
+                            int printLen = HellfeatherGroundPrintCodec.Encode(print, printOut)
+                            server.SendReliable(peerClientId, QuaxelPacketKind.GroundPrint, printOut, printLen)
+                        }
                     } else if relMsg.Kind == QuaxelPacketKind.ChunkSync && relMsg.Length == 8 {
                         int rcx = HellfeatherServerHelpers.ReadI32(relMsg.Data, 0)
                         int rcz = HellfeatherServerHelpers.ReadI32(relMsg.Data, 4)
@@ -728,6 +758,8 @@ Main(string [] args)
                         continue
                     }
                     int tripStep = tripSlot >= 0 ? HellfeatherAreaRuns.StepTravel(areas, tripSlot, landedRealm, landed) | HellfeatherAreaRuns.TripFailed
+                    // A trip that can't finish fails, so she isn't left standing forever.
+                    if tripStep == HellfeatherAreaRuns.Travelling && nowSec - peerTripAskedSec[p] > HellfeatherTravelCodec.ServerTripDeadline { tripStep = HellfeatherAreaRuns.TripFailed }
                     peerTripWorkSec[p] = peerTripWorkSec[p] + HellfeatherServerHelpers.SecondsSince(stepAt, freq)
                     peerTripTicks[p] = peerTripTicks[p] + 1
                     if tripStep == HellfeatherAreaRuns.Travelling { continue }
@@ -822,6 +854,52 @@ Main(string [] args)
                 }
             }
 
+            // Account requests whose password hash is done.
+            int doneTicket = 0
+            QuaxelAccountResultCode answer = QuaxelAccountResultCode.Malformed
+            uint64 accountId = (uint64)0
+            QuaxelAccountField accountName
+            while accounts.Answered(doneTicket, answer, accountId, accountName) {
+                int w = -1
+                for i : 0; i < (int)askTickets.Len; i++ {
+                    if askTickets[i] == doneTicket { w = i }
+                }
+                if w < 0 { continue }
+                int p = askSlots[w]
+                uint32 askNet = askNetIds[w]
+                string asked = askKinds[w]
+                askTickets -= [w]
+                askSlots -= [w]
+                askNetIds -= [w]
+                askKinds -= [w]
+                // Gone, or someone else on the slot now: nobody to answer.
+                if p >= slotCount || !server.IsPeerConnectedAt(p) || server.PeerNetIdAt(p) != askNet { continue }
+                uint32 peerClientId = server.PeerClientIdAt(p)
+                // Logged in by an earlier request meanwhile.
+                if answer == QuaxelAccountResultCode.Ok && peerAccounts[p] != (uint64)0 { answer = QuaxelAccountResultCode.AlreadyPlaying }
+                if answer == QuaxelAccountResultCode.Ok {
+                    // One connection per account: an older one (a client that
+                    // crashed and hasn't timed out yet, or another computer)
+                    // ends, and its character is saved as she leaves.
+                    for other : 0; other < slotCount; other++ {
+                        if other != p && peerAccounts[other] == accountId && server.IsPeerConnectedAt(other) {
+                            HellfeatherServerHelpers.Log("replaced: " + peerLabels[other] + " (" + peerUserNames[other] + ") by a new login on " + peerLabels[p])
+                            server.DropPeerAt(other)
+                        }
+                    }
+                    peerAccounts[p] = accountId
+                    peerUserNames[p] = accountName.Text()
+                    // A character from before rosters joins her list.
+                    roster.Adopt(accountId, peerUserNames[p], ledger)
+                    HellfeatherServerHelpers.Log(asked + " ok: " + peerUserNames[p] + " (account " + HellfeatherServerHelpers.IdText(accountId) + ") on " + peerLabels[p])
+                } else {
+                    HellfeatherServerHelpers.Log(asked + " refused (" + (string)answer.Name + "): " + peerLabels[p])
+                }
+                uint8 [256] answerBuf
+                int answerLen = QuaxelAccountCodec.EncodeResult(answer, accountName, answerBuf)
+                if answerLen > 0 { server.SendReliable(peerClientId, QuaxelPacketKind.Account, answerBuf, answerLen) }
+            }
+
             // Each quest step the ledger moved goes to that character's client.
             uint64 noticeCharacter = (uint64)0
             QuaxelQuestNotice notice
@@ -862,10 +940,10 @@ Main(string [] args)
                     if server.IsPeerConnectedAt(q) && peerCharacters[q] != (uint64)0 { playingNow++ }
                 }
                 int areasInUse = 0
-                for a : 0; a < HellfeatherAreaRuns.Capacity; a++ {
+                for a : 0; a < HellfeatherAreaRuns.Count(areas); a++ {
                     if HellfeatherAreaRuns.IsActive(areas, a) { areasInUse++ }
                 }
-                HellfeatherServerHelpers.Log("status: players online " + QuaxelUi.FormatInt(server.ConnectedCount()) + ", logged in " + QuaxelUi.FormatInt(loggedInNow) + ", playing " + QuaxelUi.FormatInt(playingNow) + ", areas in use " + QuaxelUi.FormatInt(areasInUse) + "/" + QuaxelUi.FormatInt(areas.Limit) + "; since start: registered " + QuaxelUi.FormatInt(accounts.Registered) + ", logins " + QuaxelUi.FormatInt(accounts.LoggedIn) + ", account refusals " + QuaxelUi.FormatInt(accounts.Refused) + ", ticks " + QuaxelUi.FormatInt((int)host.Stats.TicksSimulated) + ", overruns " + QuaxelUi.FormatInt(host.Stats.OverrunTicks) + ", dropped wakeups " + QuaxelUi.FormatInt(host.Stats.DroppedWakeups) + ", worst tick " + QuaxelUi.FormatInt((int)host.Stats.MaxTickMs()) + " ms, packets dropped " + QuaxelUi.FormatInt((int)QuaxelNet.DroppedPackets()))
+                HellfeatherServerHelpers.Log("status: players online " + QuaxelUi.FormatInt(server.ConnectedCount()) + ", logged in " + QuaxelUi.FormatInt(loggedInNow) + ", playing " + QuaxelUi.FormatInt(playingNow) + ", areas in use " + QuaxelUi.FormatInt(areasInUse) + "/" + QuaxelUi.FormatInt(areas.Limit) + "; since start: registered " + QuaxelUi.FormatInt(accounts.Registered) + ", logins " + QuaxelUi.FormatInt(accounts.LoggedIn) + ", account refusals " + QuaxelUi.FormatInt(accounts.Refused) + ", ticks " + QuaxelUi.FormatInt((int)host.Stats.TicksSimulated) + ", overruns " + QuaxelUi.FormatInt(host.Stats.OverrunTicks) + ", dropped wakeups " + QuaxelUi.FormatInt(host.Stats.DroppedWakeups) + ", worst tick " + QuaxelUi.FormatInt((int)host.Stats.MaxTickMs()) + " ms, packets dropped " + QuaxelUi.FormatInt((int)QuaxelNet.DroppedPackets()) + "; area step mean/worst: " + HellfeatherAreaRuns.StepTimes(areas))
             }
 
             server.SweepTimedOutPeers(nowSec, peerTimeoutSeconds)
@@ -918,5 +996,5 @@ Main(string [] args)
     HellfeatherAreaRuns.SaveAll(areas, ledger)
     HellfeatherServerHelpers.FlushOutboxBatched(outbox)
     QuaxelNet.Close()
-    Print("HellfeatherServer stopped cleanly: ticks=" + QuaxelUi.FormatInt((int)host.Stats.TicksSimulated) + " peakPeers=" + QuaxelUi.FormatInt(host.Stats.PeakConnectedPeers) + " encrypted=" + (server.SecurityEnabled ? "1" | "0") + " breaks=" + QuaxelUi.FormatInt(breaksBroadcast) + " chunkSyncs=" + QuaxelUi.FormatInt(chunkSyncsStarted) + " serverDebris=" + QuaxelUi.FormatInt(game.Terrain.ActiveBodyCount()) + " questTalks=" + QuaxelUi.FormatInt(quests.TalksAccepted) + " questTalksRefused=" + QuaxelUi.FormatInt(quests.TalksRefused) + " questSteps=" + QuaxelUi.FormatInt(quests.StepsMoved + areas.StepsMoved) + " areasOpened=" + QuaxelUi.FormatInt(areas.Opened) + " recordsMade=" + QuaxelUi.FormatInt(areas.RecordsMade) + " recordsLoaded=" + QuaxelUi.FormatInt(areas.RecordsLoaded) + " recordsSaved=" + QuaxelUi.FormatInt(areas.RecordsSaved) + " recordsSent=" + QuaxelUi.FormatInt(recordsSent) + " accountRequests=" + QuaxelUi.FormatInt(accountRequests) + " registered=" + QuaxelUi.FormatInt(accounts.Registered) + " loggedIn=" + QuaxelUi.FormatInt(accounts.LoggedIn) + " accountsRefused=" + QuaxelUi.FormatInt(accounts.Refused) + " itemActions=" + QuaxelUi.FormatInt(areas.ItemActionsDone) + " itemActionsRefused=" + QuaxelUi.FormatInt(areas.ItemActionsRefused) + " areaSignals=" + QuaxelUi.FormatInt(areas.SignalsFed) + " areaKills=" + QuaxelUi.FormatInt(areas.KillsWitnessed) + " trips=" + QuaxelUi.FormatInt(tripsMade) + " tripsRefused=" + QuaxelUi.FormatInt(tripsRefused))
+    Print("HellfeatherServer stopped cleanly: ticks=" + QuaxelUi.FormatInt((int)host.Stats.TicksSimulated) + " peakPeers=" + QuaxelUi.FormatInt(host.Stats.PeakConnectedPeers) + " encrypted=" + (server.SecurityEnabled ? "1" | "0") + " breaks=" + QuaxelUi.FormatInt(breaksBroadcast) + " chunkSyncs=" + QuaxelUi.FormatInt(chunkSyncsStarted) + " serverDebris=" + QuaxelUi.FormatInt(game.Terrain.ActiveBodyCount()) + " questTalks=" + QuaxelUi.FormatInt(quests.TalksAccepted) + " questTalksRefused=" + QuaxelUi.FormatInt(quests.TalksRefused) + " questSteps=" + QuaxelUi.FormatInt(quests.StepsMoved + areas.StepsMoved) + " areasOpened=" + QuaxelUi.FormatInt(areas.Opened) + " recordsMade=" + QuaxelUi.FormatInt(areas.RecordsMade) + " recordsLoaded=" + QuaxelUi.FormatInt(areas.RecordsLoaded) + " recordsSaved=" + QuaxelUi.FormatInt(areas.RecordsSaved) + " recordsSent=" + QuaxelUi.FormatInt(recordsSent) + " accountRequests=" + QuaxelUi.FormatInt(accountRequests) + " registered=" + QuaxelUi.FormatInt(accounts.Registered) + " loggedIn=" + QuaxelUi.FormatInt(accounts.LoggedIn) + " accountsRefused=" + QuaxelUi.FormatInt(accounts.Refused) + " itemActions=" + QuaxelUi.FormatInt(areas.ItemActionsDone) + " itemActionsRefused=" + QuaxelUi.FormatInt(areas.ItemActionsRefused) + " areaSignals=" + QuaxelUi.FormatInt(areas.SignalsFed) + " areaKills=" + QuaxelUi.FormatInt(areas.KillsWitnessed) + " trips=" + QuaxelUi.FormatInt(tripsMade) + " tripsRefused=" + QuaxelUi.FormatInt(tripsRefused) + " groundPrints=" + QuaxelUi.FormatInt(groundPrints) + " groundMismatches=" + QuaxelUi.FormatInt(groundMismatches))
 }

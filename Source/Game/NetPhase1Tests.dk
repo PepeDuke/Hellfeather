@@ -237,6 +237,66 @@ T{
         T.IsTrue(QuaxelFiles.Remove(qrecPath))
     }
 
+    // The whole rules step (SimStep), not only her movement, replays from
+    // her recorded commands: a walk and a fight on a fresh game give the
+    // same state every step (ShotFingerprint: her, enemies, the ground, her
+    // bag and the random streams).
+    TheWholeRulesStepReplaysAFightFromItsCommands()
+    {
+        string qrecPath = ".duck/hellfeather-fight-v2.qrec"
+        QuaxelCommandRecorder rec
+        T.IsTrue(rec.Open(qrecPath, (uint32)1, (uint64)7, true, (uint64)0))
+        HellfeatherGame run1()
+        QuaxelWorld world1()
+        run1.PinWorldSeed = true
+        run1.WorldSeed = (uint)7
+        run1.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(run1.Prepare(world1))
+        int enemy1 = run1.SpawnTestEnemy(world1, run1.PlayerPlace.Position + vec3(2.5, 0.0, 0.0))
+        T.IsTrue(enemy1 >= 0)
+        int startHealth = run1.Enemies[enemy1].Health
+
+        HellfeatherCommandBuilder builder
+        string [] states
+        vec3 east = vec3(1.0, 0.0, 0.0)
+        for tick : 1; tick <= 150; tick++ {
+            vec3 dir = tick <= 12 ? east | vec3(0.0, 0.0, 0.0)
+            // A swing pressed every 20 steps, held for 2.
+            uint16 btns = tick > 15 && tick % 20 < 2 ? (uint16)QuaxelCommandButtons.Primary | (uint16)0
+            QuaxelPlayerCommand cmd = builder.Build((uint32)tick, dir, east, 0.0, btns)
+            HellfeatherMoveState st = run1.StepPlayerCommand(world1, cmd, (uint32)tick, false)
+            T.IsTrue(rec.WriteCommandWithHash(cmd, st.HashExact()))
+            states += run1.ShotFingerprint(world1)
+        }
+        rec.Close()
+        // The fight happened: the enemy was hurt.
+        T.IsTrue(run1.Enemies[enemy1].Health < startHealth)
+
+        HellfeatherGame run2()
+        QuaxelWorld world2()
+        run2.PinWorldSeed = true
+        run2.WorldSeed = (uint)7
+        run2.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(run2.Prepare(world2))
+        T.AreEqual(run2.SpawnTestEnemy(world2, run2.PlayerPlace.Position + vec3(2.5, 0.0, 0.0)), enemy1)
+        QuaxelCommandReplayer rep
+        T.IsTrue(rep.Open(qrecPath))
+        QuaxelPlayerCommand rCmd
+        uint64 expected = (uint64)0
+        int replayed = 0
+        int differing = 0
+        while rep.ReadCommandWithHash(rCmd, expected) {
+            HellfeatherMoveState st2 = run2.StepPlayerCommand(world2, rCmd, rCmd.Tick, false)
+            T.AreEqual(st2.HashExact(), expected)
+            if run2.ShotFingerprint(world2) != states[replayed] { differing++ }
+            replayed++
+        }
+        rep.Close()
+        T.AreEqual(replayed, 150)
+        T.AreEqual(differing, 0)
+        T.IsTrue(QuaxelFiles.Remove(qrecPath))
+    }
+
     // Movement against a hash recorded on Windows (Multiplayer.md section 17,
     // beside Quaxel's Tests/Determinism.dk). The server, Linux clients and the
     // web must reproduce it bit for bit, or prediction corrects every tick.

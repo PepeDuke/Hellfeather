@@ -538,26 +538,36 @@ HellfeatherAfflictions
     int Worsened(int amount) { return amount * (100 + Vulnerable()) / 100 }
 
     // Keeps each status's aura on the creature at its tier, moved to where it
-    // stands. Feet is its point on the ground and Height its height.
-    ShowAt(QuaxelWorld& world, vec3 feet, float height)
+    // stands. Feet is its point on the ground and Height its height. Returns
+    // the statuses whose aura starts now, a bit each (1 << status), for the
+    // game to start through its presentation (ShowAuras).
+    int ShowAt(QuaxelWorld& world, vec3 feet, float height)
     {
-        vec3 middle = feet + vec3(0.0, height * 0.45, 0.0)
+        vec3 middle = AuraMiddle(feet, height)
+        int start = 0
         for status : HellfeatherStatus {
             int tier = Tier(status)
             if tier != Showing[status] {
                 if Effect[status] > 0 { world.StopEffect(Effect[status]) }
                 Effect[status] = 0
                 Showing[status] = tier
-                if tier > 0 {
-                    QuaxelEffectStyle look = HellfeatherStatuses.Look(status, tier)
-                    look.SpawnRadius = look.SpawnRadius * height
-                    Effect[status] = world.StartEffect(look, middle, vec3(0.0, 1.0, 0.0))
-                }
+                if tier > 0 { start = start | (1 << status.Value) }
             } else if Effect[status] > 0 {
                 world.MoveEffect(Effect[status], middle)
             }
         }
+        return start
     }
+
+    // How a status's aura looks on a creature of this height, at its tier.
+    QuaxelEffectStyle AuraLook(HellfeatherStatus status, float height)
+    {
+        QuaxelEffectStyle look = HellfeatherStatuses.Look(status, Tier(status))
+        look.SpawnRadius = look.SpawnRadius * height
+        return look
+    }
+
+    vec3 AuraMiddle(vec3 feet, float height) { return feet + vec3(0.0, height * 0.45, 0.0) }
 
     // Ends every status and stops its aura, as when the creature falls or leaves.
     Clear(QuaxelWorld& world)
@@ -602,13 +612,13 @@ HellfeatherGame : QuaxelGameInstance
 
     -vec3 PlayerFeet(QuaxelWorld& world)
     {
-        vec3 at = world.GetPosition(PlayerNode)
+        vec3 at = PlayerPlace.Position
         return vec3(at.X, Terrain.GroundY(at.X, at.Z), at.Z)
     }
 
     -vec3 EnemyFeet(QuaxelWorld& world, int i)
     {
-        vec3 at = world.GetPosition(Enemies[i].Node)
+        vec3 at = Enemies[i].Place.Position
         return vec3(at.X, Terrain.GroundY(at.X, at.Z), at.Z)
     }
 
@@ -635,7 +645,7 @@ HellfeatherGame : QuaxelGameInstance
     -PlayerBurst(QuaxelWorld& world, HellfeatherStatus status)
     {
         float height = (float)HellfeatherWarrior.Height * HellfeatherWarrior.VoxelSize
-        world.StartEffect(HellfeatherStatuses.BurstLook(status), PlayerFeet(world) + vec3(0.0, height * 0.45, 0.0), vec3(0.0, 1.0, 0.0))
+        ShowEffect(world, HellfeatherStatuses.BurstLook(status), PlayerFeet(world) + vec3(0.0, height * 0.45, 0.0), vec3(0.0, 1.0, 0.0))
         if status == HellfeatherStatus.Burn {
             Banner.Show("You ignite", 1.5)
             BurnPlayer(world, (int)(PlayerAfflictions.BurstHeat * HellfeatherStatuses.IgniteFactor))
@@ -660,13 +670,13 @@ HellfeatherGame : QuaxelGameInstance
     {
         vec3 middle = EnemyMiddle(world, i)
         float heat = Enemies[i].Afflictions.BurstHeat
-        world.StartEffect(HellfeatherStatuses.BurstLook(status), middle, vec3(0.0, 1.0, 0.0))
+        ShowEffect(world, HellfeatherStatuses.BurstLook(status), middle, vec3(0.0, 1.0, 0.0))
         if status == HellfeatherStatus.Burn {
             // The ignition spreads a smoulder to whoever stands close.
-            vec3 at = world.GetPosition(Enemies[i].Node)
+            vec3 at = Enemies[i].Place.Position
             for j : 0; j < Enemies.Len; j++ {
                 if j == i || !Enemies[j].Awake || Enemies[j].Node == 0 || Enemies[j].Health <= 0 { continue }
-                if GroundDistance(at, world.GetPosition(Enemies[j].Node)) > HellfeatherStatuses.IgniteRadius { continue }
+                if GroundDistance(at, Enemies[j].Place.Position) > HellfeatherStatuses.IgniteRadius { continue }
                 Enemies[j].Afflictions.Kindle(HellfeatherStatus.Burn, heat)
                 HurtEnemy(world, j, (int)heat)
             }
@@ -685,7 +695,7 @@ HellfeatherGame : QuaxelGameInstance
         int [] struck = {i}
         int last = i
         for n : 0; n < count; n++ {
-            vec3 from = world.GetPosition(Enemies[last].Node)
+            vec3 from = Enemies[last].Place.Position
             int best = -1
             float bestDistance = reach
             for j : 0; j < Enemies.Len; j++ {
@@ -695,7 +705,7 @@ HellfeatherGame : QuaxelGameInstance
                     if k == j { already = true }
                 }
                 if already { continue }
-                float distance = GroundDistance(from, world.GetPosition(Enemies[j].Node))
+                float distance = GroundDistance(from, Enemies[j].Place.Position)
                 if distance <= bestDistance {
                     best = j
                     bestDistance = distance
@@ -716,7 +726,7 @@ HellfeatherGame : QuaxelGameInstance
         int steps = Math.Max(1, (int)(distance / 0.6))
         for k : 0; k <= steps; k++ {
             vec3 point = from.Lerp(to, (float)k / (float)steps)
-            world.StartEffect(HellfeatherStatuses.ArcSpark(), point, vec3(0.0, 1.0, 0.0))
+            ShowEffect(world, HellfeatherStatuses.ArcSpark(), point, vec3(0.0, 1.0, 0.0))
         }
     }
 
@@ -729,7 +739,7 @@ HellfeatherGame : QuaxelGameInstance
         Enemies[i].Health -= amount
         if Enemies[i].Health > 0 { return }
         SlayEnemy(world, i)
-        world.PlayClip(Enemies[i].VisualNode, "death")
+        EnemyPlay(world, i, "death")
     }
 
     // Burns hurt her without drawing blood.
@@ -751,8 +761,14 @@ HellfeatherGame : QuaxelGameInstance
             }
             bool wasFrozen = Enemies[i].Afflictions.Frozen()
             int burn = Enemies[i].Afflictions.Step(deltaSeconds)
-            if wasFrozen && !Enemies[i].Afflictions.Frozen() { world.SetAnimationSpeed(Enemies[i].VisualNode, 1.0) }
-            Enemies[i].Afflictions.ShowAt(world, EnemyFeet(world, i), EnemyHeight(i))
+            if wasFrozen && !Enemies[i].Afflictions.Frozen() { EnemyAnimSpeed(world, i, 1.0) }
+            vec3 feet = EnemyFeet(world, i)
+            float height = EnemyHeight(i)
+            int start = Enemies[i].Afflictions.ShowAt(world, feet, height)
+            for status : HellfeatherStatus {
+                if (start & (1 << status.Value)) == 0 { continue }
+                Enemies[i].Afflictions.Effect[status] = ShowEffect(world, Enemies[i].Afflictions.AuraLook(status, height), Enemies[i].Afflictions.AuraMiddle(feet, height), vec3(0.0, 1.0, 0.0))
+            }
             HurtEnemy(world, i, burn)
         }
         if PlayerHealth <= 0 {
@@ -761,7 +777,13 @@ HellfeatherGame : QuaxelGameInstance
         } else {
             if DazedSeconds > 0.0 { DazedSeconds = Math.Max(0.0, DazedSeconds - deltaSeconds) }
             int burn = PlayerAfflictions.Step(deltaSeconds)
-            PlayerAfflictions.ShowAt(world, PlayerFeet(world), (float)HellfeatherWarrior.Height * HellfeatherWarrior.VoxelSize)
+            vec3 feet = PlayerFeet(world)
+            float height = (float)HellfeatherWarrior.Height * HellfeatherWarrior.VoxelSize
+            int start = PlayerAfflictions.ShowAt(world, feet, height)
+            for status : HellfeatherStatus {
+                if (start & (1 << status.Value)) == 0 { continue }
+                PlayerAfflictions.Effect[status] = ShowEffect(world, PlayerAfflictions.AuraLook(status, height), PlayerAfflictions.AuraMiddle(feet, height), vec3(0.0, 1.0, 0.0))
+            }
             BurnPlayer(world, burn)
         }
         // Frozen, her pose holds; thawed, it moves again.
@@ -951,9 +973,9 @@ T{
         // Filled with cold, it freezes and stands still.
         game.AfflictEnemy(world, target, 0, 200, 0)
         T.IsTrue(game.Enemies[target].Afflictions.Frozen())
-        vec3 before = world.GetPosition(game.Enemies[target].Node)
+        vec3 before = game.Enemies[target].Place.Position
         game.Simulate(world, input, 20)
-        vec3 after = world.GetPosition(game.Enemies[target].Node)
+        vec3 after = game.Enemies[target].Place.Position
         T.AreEqual(Math.Hypot(after.X - before.X, after.Z - before.Z), 0.0)
         // Slain, its auras stop.
         int burnEffect = game.Enemies[target].Afflictions.Effect[HellfeatherStatus.Burn]
@@ -975,22 +997,22 @@ T{
         input.SetDown(QuaxelKey.D, true)
         // Reach steady-state cruise speed, then measure free vs chilled travel.
         game.Simulate(world, input, 20)
-        vec3 start = world.GetPosition(game.PlayerNode)
+        vec3 start = game.PlayerPlace.Position
         game.Simulate(world, input, 25)
-        vec3 walked = world.GetPosition(game.PlayerNode)
+        vec3 walked = game.PlayerPlace.Position
         float free = Math.Hypot(walked.X - start.X, walked.Z - start.Z)
         T.IsTrue(free > 0.1)
         game.PlayerAfflictions.Meter[HellfeatherStatus.Chill] = 0.8
         game.PlayerAfflictions.Since[HellfeatherStatus.Chill] = -100.0
         game.Simulate(world, input, 10)
-        vec3 chillStart = world.GetPosition(game.PlayerNode)
+        vec3 chillStart = game.PlayerPlace.Position
         game.Simulate(world, input, 25)
-        vec3 chilled = world.GetPosition(game.PlayerNode)
+        vec3 chilled = game.PlayerPlace.Position
         float slow = Math.Hypot(chilled.X - chillStart.X, chilled.Z - chillStart.Z)
         T.IsTrue(slow < free * 0.8)
         game.DazedSeconds = 5.0
         game.Simulate(world, input, 10)
-        vec3 dazed = world.GetPosition(game.PlayerNode)
+        vec3 dazed = game.PlayerPlace.Position
         T.AreEqual(Math.Hypot(dazed.X - chilled.X, dazed.Z - chilled.Z), 0.0)
     }
 
@@ -1263,7 +1285,7 @@ HellfeatherGame : QuaxelGameInstance
             buffs.AfterburnSeconds = AfterburnSeconds
             buffs.AfterburnShare = AfterburnSeconds / Math.Max(0.01, AfterburnMaxSeconds)
         }
-        BurningGroundBuff(world.GetPosition(PlayerNode), buffs.BurningGroundSeconds, buffs.BurningGroundShare)
+        BurningGroundBuff(PlayerPlace.Position, buffs.BurningGroundSeconds, buffs.BurningGroundShare)
         int scale = ui.ScaleFor(width, height)
         HellfeatherStatusColumn.Draw(ui, Globes.HealthRight / scale + 3, Globes.HealthBottom / scale, PlayerAfflictions, buffs, mouseX / scale, mouseY / scale)
     }
