@@ -5,13 +5,8 @@
 // puts her where the server has her first. Menus, cutscenes and the camera
 // never wait on her here; the mouse is the command's aim.
 
-HellfeatherGame : QuaxelGameInstance
+HellfeatherSim
 {
-    // Set while the server drives her from a player's commands.
-    bool NetPuppet
-    // Where the command steers her this step.
-    vec3 PuppetSteering
-
     // The action a command's buttons ask for. Several actions share Ability4;
     // it stands for the Fireball here, as in the server's shared step.
     HellfeatherAction ActionForButtons(QuaxelPlayerCommand cmd)
@@ -47,7 +42,10 @@ HellfeatherGame : QuaxelGameInstance
         Spawner.Encounters += encounter
         return index
     }
+}
 
+HellfeatherSim
+{
     // One server step of her area. Position is where the server's move step
     // has her; NewAction is true on the command that pressed an action.
     StepPuppet(QuaxelWorld& world, vec3 position, QuaxelPlayerCommand cmd, bool newAction)
@@ -58,9 +56,7 @@ HellfeatherGame : QuaxelGameInstance
             PlacePlayer(world, placed)
         }
         SteerByCommand(world, cmd, newAction)
-        QuaxelInputState input
-        input.Clear()
-        Simulate(world, input, 1)
+        StepOnce(world)
     }
 
     // A command stands for the keys and the mouse: it steers her, aims her
@@ -69,47 +65,51 @@ HellfeatherGame : QuaxelGameInstance
     SteerByCommand(QuaxelWorld& world, QuaxelPlayerCommand cmd, bool newAction)
     {
         NetPuppet = true
-        Screen = HellfeatherScreen.Playing
+        PuppetPlaying()
         PuppetSteering = cmd.MoveDirection()
         HasMouseAimOverride = true
         MouseAimOverride = HellfeatherCommandBuilder.AimDirectionFromYaw(cmd.AimYaw)
         if newAction { RequestedAction = ActionForButtons(cmd) }
     }
-}
-T{
-    // The server's copy walks where it is put, swings when told, and kills
-    // what is in reach: the kill reaches the quest signals the ledger reads.
-    APuppetFightsWhereTheServerPutsHer()
+
+    // One fixed step as the engine takes it: clips, the step, effects and
+    // sockets, unless the world is held.
+    StepOnce(QuaxelWorld& world)
     {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        game.GameNetRole = QuaxelNetRole.Server
-        game.RecordQuestSignals = true
-        T.IsTrue(game.Prepare(world))
-        vec3 start = game.PlayerPlace.Position
-        QuaxelPlayerCommand still
-        game.StepPuppet(world, start, still, false)
-        T.IsTrue(game.NetPuppet)
-
-        // Placed somewhere else, she is there after the step.
-        vec3 there = start + vec3(3.0, 0.0, 0.0)
-        there.Y = game.Terrain.GroundY(there.X, there.Z) + game.PlayerRadius()
-        game.StepPuppet(world, there, still, false)
-        vec3 now = game.PlayerPlace.Position
-        T.IsTrue(Math.Hypot(now.X - there.X, now.Z - there.Z) < 0.5)
-
-        // An enemy right in front of her, hit until it dies.
-        int before = (int)game.QuestSignals.Len
-        int enemy = game.SpawnTestEnemy(world, there + vec3(0.0, 0.0, 1.2))
-        T.IsTrue(enemy >= 0)
-        QuaxelPlayerCommand swing
-        swing.Buttons = (uint16)QuaxelCommandButtons.Primary
-        swing.AimYaw = QuaxelPlayerCommand.QuantizeYaw(0.0)
-        for i : 0; i < 600 && game.Enemies[enemy].Health > 0; i++ {
-            game.StepPuppet(world, there, swing, i % 30 == 0)
+        float seconds = (float)Quaxel.FixedDeltaSeconds()
+        world.BeginStep()
+        bool paused = HoldsWorld()
+        if !paused {
+            world.AdvanceAnimations(seconds)
+            AdvanceKeptPoses(world, seconds)
         }
-        T.IsTrue(game.Enemies[enemy].Health <= 0)
-        T.IsTrue(game.QuestSignals.Len > before)
-        T.AreEqual(game.ActionForButtons(swing), HellfeatherAction.Attack)
+        StepPuppetRules(world, seconds)
+        if !paused { world.AdvanceEffects(seconds) }
+        world.UpdateSockets()
+        world.EndStep()
     }
+
+    // The step itself. A sim alone runs the rules on what the command asks;
+    // the game runs its whole front (FixedStep), which reads the same intent.
+    -StepPuppetRules(QuaxelWorld& world, float deltaSeconds)
+    {
+        // Puts on whatever she equipped since the last step, as the game's
+        // front does: her weapon's model is where her blade breaks things.
+        for controller : Controllers {
+            DressPlayer(world, controller.VisualNode)
+            controller.UpperVisualNode = Wardrobe.UpperNode
+        }
+        HellfeatherIntent intent
+        if !InCloseUp() { intent.Direction = PuppetSteering }
+        SimStep(world, intent, deltaSeconds)
+    }
+
+    // The game is driven by commands now: no menu stands in the way.
+    -PuppetPlaying() { }
+
+    // Whether the world stands still this step (a menu, a scene): never on a sim alone.
+    -bool HoldsWorld() { return false }
+
+    // Other players' poses, on an online client (Net/Client).
+    AdvanceRemotePoses(QuaxelWorld& world, float deltaSeconds) { }
 }

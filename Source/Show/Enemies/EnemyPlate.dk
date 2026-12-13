@@ -1,0 +1,108 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    // The enemy under the mouse as of the last DrawEnemyPlate, or -1.
+    int HoveredEnemy = -1
+
+    // Finds the living enemy under the mouse, nearest the camera first, and
+    // names it at the top of the screen. MouseFree is false while a panel or
+    // something else in the world has the mouse.
+    DrawEnemyPlate(QuaxelUi& ui, QuaxelWorld& world, int width, int height, int mouseX, int mouseY, bool mouseFree)
+    {
+        HoveredEnemy = -1
+        if !mouseFree { return }
+        QuaxelCamera camera = world.GetCamera(CameraNode)
+        camera.UpdateBounds(width, height)
+        mat4 screen = camera.ViewProjection(world.WorldPosition(CameraNode))
+        int scale = ui.ScaleFor(width, height)
+        int gridWidth = width / scale
+        int gridHeight = height / scale
+        int x = mouseX / scale
+        int y = mouseY / scale
+        int nearest = -1000000
+        for i : 0; i < Enemies.Len; i++ {
+            if Enemies[i].Health <= 0 || !world.Exists(Enemies[i].Node) { continue }
+            // The node sits at the middle of the enemy's collision circle, Radius above its feet.
+            vec3 feet = Enemies[i].Place.Position - vec3(0.0, Enemies[i].Radius, 0.0)
+            EnemyKind kind = Spawner.Table.Kinds[Enemies[i].Kind]
+            vec4 low = screen * vec4(feet, 1.0)
+            vec4 high = screen * vec4(feet + vec3(0.0, (float)kind.Height * kind.VoxelSize, 0.0), 1.0)
+            // Written to also skip a point that is not a number, which cannot be cast.
+            if !(Math.Abs(low.X) <= 1.1 && Math.Abs(low.Y) <= 1.1 && Math.Abs(high.Y) <= 4.0) { continue }
+            int footX = (int)((low.X + 1.0) * 0.5 * (float)gridWidth)
+            int footY = (int)((low.Y + 1.0) * 0.5 * (float)gridHeight)
+            int headY = (int)((high.Y + 1.0) * 0.5 * (float)gridHeight)
+            // Birds are about as wide as they are tall; a little slack makes small ones easier to point at.
+            int halfWide = Math.Max(5, (footY - headY) / 2)
+            bool onBody = Math.Abs(x - footX) <= halfWide && y >= headY - 2 && y <= footY + 2
+            if onBody && footY > nearest {
+                nearest = footY
+                HoveredEnemy = i
+            }
+        }
+        if HoveredEnemy < 0 { return }
+        EnemyKind hovered = Spawner.Table.Kinds[Enemies[HoveredEnemy].Kind]
+        HellfeatherEnemyPlate.Draw(ui, gridWidth, HellfeatherEnemyPlate.TitleOf(hovered), HellfeatherEnemyPlate.ColorOf(hovered.Rank), Enemies[HoveredEnemy].Health, Enemies[HoveredEnemy].MaxHealth)
+        HellfeatherEnemyPlate.DrawStatuses(ui, gridWidth, Enemies[HoveredEnemy].Afflictions)
+    }
+}
+
+// Tests of the whole game, kept beside it.
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+}
+T{
+    NamesAreSpelledOutAndRanksColored()
+    {
+        T.IsTrue(HellfeatherEnemyPlate.Spaced("OldGreyneck") == "Old Greyneck")
+        T.IsTrue(HellfeatherEnemyPlate.Spaced("BlackHoneyLeech") == "Black Honey Leech")
+        T.IsTrue(HellfeatherEnemyPlate.Spaced("Mardra") == "Mardra")
+        T.AreNotEqual(HellfeatherEnemyPlate.ColorOf(HellfeatherEnemyRank.Normal), HellfeatherEnemyPlate.ColorOf(HellfeatherEnemyRank.Rare))
+        T.AreNotEqual(HellfeatherEnemyPlate.ColorOf(HellfeatherEnemyRank.Magic), HellfeatherEnemyPlate.ColorOf(HellfeatherEnemyRank.Unique))
+    }
+
+    TheBorderLightsInProportionToHealth()
+    {
+        T.AreEqual(HellfeatherEnemyPlate.LitPixels(100, 60, 60), 100)
+        T.AreEqual(HellfeatherEnemyPlate.LitPixels(100, 30, 60), 50)
+        T.AreEqual(HellfeatherEnemyPlate.LitPixels(100, 1, 1000), 1)
+        T.AreEqual(HellfeatherEnemyPlate.LitPixels(100, 0, 60), 0)
+        // A full ring covers each edge pixel once.
+        QuaxelUi ui()
+        HellfeatherEnemyPlate.Ring(ui, 10, 10, 20, 8, HellfeatherEnemyPlate.Perimeter(20, 8), 0xFFFFFFFF)
+        ui.Layout(960, 540, 0, 0, false)
+        int covered = 0
+        for i : 0; i < ui.CommandCount; i++ {
+            QuaxelUiCommand command = ui.GetCommand(i)
+            covered += command.Width * command.Height
+        }
+        T.AreEqual(covered, HellfeatherEnemyPlate.Perimeter(20, 8))
+    }
+
+    TheEnemyUnderTheMouseIsNamedAtTheTop()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        T.IsTrue(game.Enemies.Len > 0)
+        QuaxelUi ui()
+        game.ConfigureUi(ui)
+        vec3 player = game.PlayerPlace.Position
+        QuaxelTransform placed = game.Enemies[0].Place
+        placed.Position = player + vec3(0.0, game.Enemies[0].Radius, 0.0)
+        game.PlaceEnemy(world, 0, placed)
+        game.Enemies[0].Health = game.Enemies[0].MaxHealth / 2
+        // The view centers on the player, so the enemy stands just above the middle.
+        game.DrawEnemyPlate(ui, world, 960, 540, 480, 262, true)
+        T.AreEqual(game.HoveredEnemy, 0)
+        ui.Layout(960, 540, 0, 0, false)
+        QuaxelUiCommand fill = ui.GetCommand(0)
+        T.AreEqual(fill.Y, (HellfeatherEnemyPlate.Top + HellfeatherEnemyPlate.Rings) * 2)
+        T.IsTrue(fill.X < 480 && fill.X + fill.Width > 480)
+        // Nothing while a panel has the mouse, or away from the enemy.
+        game.DrawEnemyPlate(ui, world, 960, 540, 480, 262, false)
+        T.AreEqual(game.HoveredEnemy, -1)
+        game.DrawEnemyPlate(ui, world, 960, 540, 20, 20, true)
+        T.AreEqual(game.HoveredEnemy, -1)
+    }
+}

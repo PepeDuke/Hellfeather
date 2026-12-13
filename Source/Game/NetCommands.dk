@@ -144,63 +144,8 @@ HellfeatherCommandBuilder
     }
 }
 
-HellfeatherGame : QuaxelGameInstance
+HellfeatherSim
 {
-    QuaxelNetRole GameNetRole = QuaxelNetRole.Offline
-    bool UseNetworkedStep
-    HellfeatherCommandBuilder CommandBuilder
-    QuaxelPlayerCommand CurrentCommand
-    // The tick her last dash started on (StartDash).
-    -uint32 DashStartedTick
-    uint32 CurrentTick
-    bool CurrentTickIsReplay
-    -bool NextStepIsReplay
-    uint16 TeleportCounter
-    HellfeatherPresentationSink Presentation
-    -uint16 TickEventSeq
-    // The last command's action number, so a held button acts once (NetStep).
-    -uint8 LastActionSeq
-
-    QuaxelNetRole NetRole() { return GameNetRole }
-
-    bool UseNetStep() { return UseNetworkedStep }
-
-    bool ShouldPresentEvent(HellfeatherSimEventKind kind, vec3 pos, vec3 dir, int value)
-    {
-        TickEventSeq = (uint16)((int)TickEventSeq + 1)
-        return Presentation.ShouldPresent(CurrentTick, (uint32)1, TickEventSeq, kind, pos, dir, value, CurrentTickIsReplay, GameNetRole)
-    }
-
-    // Captures the local player's full MoveState from simulation fields for MoveStep or hashing.
-    HellfeatherMoveState CaptureMoveState(QuaxelWorld& world, int controllerIdx)
-    {
-        HellfeatherMoveState state
-        if controllerIdx < 0 || controllerIdx >= (int)Controllers.Len { return state }
-        if PlayerPlaced {
-            QuaxelTransform tr = PlayerPlace
-            state.Position = tr.Position
-        }
-        state.Velocity = Controllers[controllerIdx].Anim.Velocity
-        state.Yaw = CurrentCommand.AimYaw
-        state.TeleportCounter = TeleportCounter
-        state.DashSeconds = DashSeconds
-        state.DashDirection = DashDirection
-        state.ThrustSeconds = ThrustSeconds
-        state.ThrustDirection = ThrustDirection
-        stats : Stats()
-        state.MaxSpeed = PlayerSpeed() * (float)stats.MoveSpeed / 100.0 * (float)(100 - PlayerAfflictions.Slow()) / 100.0 * HinderedPace()
-        state.DashSpeed = DashSpeed()
-        state.ThrustSpeed = HellfeatherRunes.ThrustSpeed
-        state.PlayerRadius = PlayerRadius()
-        state.Held = PlayerHeld() || InCloseUp()
-        state.PivotBraking = Controllers[controllerIdx].Anim.TurnClip == "turn_180"
-        state.TurnCooldown = Controllers[controllerIdx].Anim.TurnCooldown
-        if state.ThrustSeconds > 0.0 { state.Mode = HellfeatherMoveMode.Thrust }
-        else if state.DashSeconds > 0.0 { state.Mode = HellfeatherMoveMode.Dash }
-        else { state.Mode = HellfeatherMoveMode.Normal }
-        return state
-    }
-
     // Applies the result of pure HellfeatherMoveStep.Step back into world transforms,
     // locomotion velocity, dash/thrust timers, and combat/destruction side effects.
     ApplyMoveStepResult(QuaxelWorld& world, int controllerIdx, HellfeatherMoveStepResult& res, float deltaSeconds)
@@ -241,60 +186,37 @@ HellfeatherGame : QuaxelGameInstance
             ApplyWorldBreak(world, HellfeatherBreakTable.MakeDash(res.BeforePosition, res.Next.Position, DashDirection))
         }
     }
+}
 
-    // Client input -> QuaxelPlayerCommand (Multiplayer.md section 5), for a
-    // game run by the engine's networked step: the same intent the client
-    // front reads, with the slots it pressed asked for at once.
-    BuildCommand(QuaxelWorld& world, QuaxelInputState& input, uint32 tick)
+HellfeatherSim
+{
+    // Captures the local player's full MoveState from simulation fields for MoveStep or hashing.
+    HellfeatherMoveState CaptureMoveState(QuaxelWorld& world, int controllerIdx)
     {
-        bool talking = InCloseUp()
-        HellfeatherIntent intent = ReadIntent(world, input, talking, talking || Talk.Open)
-        for slot : HellfeatherActionSlot {
-            if intent.SlotPresses[slot] { RequestSlot(slot) }
+        HellfeatherMoveState state
+        if controllerIdx < 0 || controllerIdx >= (int)Controllers.Len { return state }
+        if PlayerPlaced {
+            QuaxelTransform tr = PlayerPlace
+            state.Position = tr.Position
         }
-        vec3 aimDir = intent.HasCursorAim ? intent.CursorAim | ResolvePlayerAim(world, intent.Direction, false, 0.0)
-        uint16 buttons = HellfeatherCommandBuilder.ButtonsForAction(RequestedAction)
-        CurrentCommand = CommandBuilder.Build(tick, intent.Direction, aimDir, 0.0, buttons)
-    }
-
-    // The engine's networked step: CurrentCommand steers her through the same
-    // front and SimStep as every other step, as the server's copy does
-    // (StepPuppet). A replay is silent (IsReplay).
-    NetStep(QuaxelWorld& world, QuaxelTickContext& tick)
-    {
-        NextStepIsReplay = tick.IsReplay
-        Terrain.SpawnDebris = tick.Role != QuaxelNetRole.Server
-        bool newAction = CurrentCommand.ActionSeq != LastActionSeq
-        LastActionSeq = CurrentCommand.ActionSeq
-        SteerByCommand(world, CurrentCommand, newAction)
-        // SimStep counts the tick up to the command's.
-        CurrentTick = tick.Tick - (uint32)1
-        QuaxelInputState input
-        input.Clear()
-        FixedStep(world, input, tick.DeltaSeconds)
-    }
-
-    // Runs one whole step from a command, as the engine's networked step
-    // does (animation, then NetStep, then effects and sockets): for .qrec v2
-    // replay audits, bots and determinism tests.
-    HellfeatherMoveState StepPlayerCommand(QuaxelWorld& world, QuaxelPlayerCommand cmd, uint32 tick, bool isReplay)
-    {
-        CurrentCommand = cmd
-        QuaxelTickContext ctx
-        ctx.Tick = tick
-        ctx.DeltaSeconds = (float)Quaxel.FixedDeltaSeconds()
-        ctx.Role = GameNetRole
-        ctx.IsReplay = isReplay
-        world.BeginStep()
-        bool paused = WorldPaused()
-        if !paused {
-            world.AdvanceAnimations(ctx.DeltaSeconds)
-            AdvanceKeptPoses(world, ctx.DeltaSeconds)
-        }
-        NetStep(world, ctx)
-        if !paused { world.AdvanceEffects(ctx.DeltaSeconds) }
-        world.UpdateSockets()
-        world.EndStep()
-        return CaptureMoveState(world, 0)
+        state.Velocity = Controllers[controllerIdx].Anim.Velocity
+        state.Yaw = CurrentCommand.AimYaw
+        state.TeleportCounter = TeleportCounter
+        state.DashSeconds = DashSeconds
+        state.DashDirection = DashDirection
+        state.ThrustSeconds = ThrustSeconds
+        state.ThrustDirection = ThrustDirection
+        stats : Stats()
+        state.MaxSpeed = PlayerSpeed() * (float)stats.MoveSpeed / 100.0 * (float)(100 - PlayerAfflictions.Slow()) / 100.0 * HinderedPace()
+        state.DashSpeed = DashSpeed()
+        state.ThrustSpeed = HellfeatherRunes.ThrustSpeed
+        state.PlayerRadius = PlayerRadius()
+        state.Held = PlayerHeld() || InCloseUp()
+        state.PivotBraking = Controllers[controllerIdx].Anim.TurnClip == "turn_180"
+        state.TurnCooldown = Controllers[controllerIdx].Anim.TurnCooldown
+        if state.ThrustSeconds > 0.0 { state.Mode = HellfeatherMoveMode.Thrust }
+        else if state.DashSeconds > 0.0 { state.Mode = HellfeatherMoveMode.Dash }
+        else { state.Mode = HellfeatherMoveMode.Normal }
+        return state
     }
 }

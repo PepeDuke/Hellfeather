@@ -100,12 +100,8 @@ HellfeatherShot
     float Radius
 }
 
-HellfeatherGame : QuaxelGameInstance
+HellfeatherSim
 {
-    HellfeatherShot [] Shots
-    // Black feathers, the Featherfall and the Moult share these.
-    HellfeatherFeatherfall Featherfall
-
     // Speed and pace of a bird of the Moult while feathers fall.
     -float Frenzy(int i)
     {
@@ -157,20 +153,56 @@ HellfeatherGame : QuaxelGameInstance
         return EnemyClipName(world, i) == "attack" && animator.Playing
     }
 
-    // Hurts her if she is still within reach and does not dodge, and can push
-    // her back. Damage is the physical part; the kind adds its elements.
-    -Land(QuaxelWorld& world, int i, float reach, int damage, float knock)
+    -NextPhase(int i, int phase)
     {
-        if SkeletonHitByMelee(world, i, reach, damage, true) { return }
-        if PlayerGap(world, i) > reach + PeckDodgeMargin() {
-            SkeletonHitByMelee(world, i, reach, damage, false)
-            return
-        }
-        if ShieldBlocksAttack(world, Enemies[i].Place.Position, damage) { return }
-        if !HitPlayerAs(world, Enemies[i].Kind, damage) { return }
-        if knock > 0.0 { Knock(world, Enemies[i].Place.Position, knock) }
+        Enemies[i].Phase = phase
+        Enemies[i].PhaseTime = 0.0
     }
 
+    // A Tithe-Stray, walking the road toward the mill until something hurts it.
+    -StepWander(QuaxelWorld& world, int i, float deltaSeconds)
+    {
+        int visual = Enemies[i].VisualNode
+        if Enemies[i].Aim.X == 0.0 && Enemies[i].Aim.Z == 0.0 || Enemies[i].PhaseTime > 5.0 {
+            float turn = Spawner.LootRandom.Range(0.0, 6.2831853)
+            Enemies[i].Aim = vec3(Math.Cos(turn), 0.0, Math.Sin(turn))
+            Enemies[i].PhaseTime = 0.0
+        }
+        vec3 before = Enemies[i].Place.Position
+        // A stray stays near where it was found.
+        vec3 home = Enemies[i].Home
+        if Math.Hypot(before.X - home.X, before.Z - home.Z) > 5.0 { Enemies[i].Aim = Math.Normalize(vec3(home.X - before.X, 0.0, home.Z - before.Z)) }
+        Stride(world, i, Enemies[i].Aim, Enemies[i].Speed * 0.6, deltaSeconds)
+        FaceEnemy(world, i, Enemies[i].Aim)
+        EnemyPlay(world, i, "walk")
+    }
+
+    // A Millhand Thrall that dropped its sack, running until out of sight.
+    -StepFlee(QuaxelWorld& world, int i, vec3 player, float deltaSeconds)
+    {
+        int visual = Enemies[i].VisualNode
+        vec3 at = Enemies[i].Place.Position
+        vec3 away = Math.Normalize(vec3(at.X - player.X, 0.0, at.Z - player.Z))
+        Stride(world, i, away, Enemies[i].Speed * 2.0, deltaSeconds)
+        FaceEnemy(world, i, away)
+        EnemyAnimSpeed(world, i, 1.8)
+        EnemyPlay(world, i, "walk")
+        if Math.Hypot(at.X - player.X, at.Z - player.Z) > 13.0 || Enemies[i].PhaseTime > 8.0 {
+            // Gone. Old Hobb hears of it.
+            Quests.ThrallsSpared++
+            Enemies[i].Health = 0
+            Enemies[i].LootDropped = true
+            DropEnemyNodes(world, i)
+            Enemies[i].Grounded = false
+            Enemies[i].Awake = false
+            Enemies[i].Node = 0
+            Enemies[i].VisualNode = 0
+        }
+    }
+}
+
+HellfeatherSim
+{
     // Moves the warrior away from a point, or toward it for a negative distance.
     Knock(QuaxelWorld& world, vec3 from, float distance)
     {
@@ -183,11 +215,22 @@ HellfeatherGame : QuaxelGameInstance
         transform.Position.Y = Terrain.GroundY(transform.Position.X, transform.Position.Z) + PlayerRadius()
         PlacePlayer(world, transform)
     }
+}
 
-    -NextPhase(int i, int phase)
+HellfeatherSim
+{
+    // Hurts her if she is still within reach and does not dodge, and can push
+    // her back. Damage is the physical part; the kind adds its elements.
+    -Land(QuaxelWorld& world, int i, float reach, int damage, float knock)
     {
-        Enemies[i].Phase = phase
-        Enemies[i].PhaseTime = 0.0
+        if SkeletonHitByMelee(world, i, reach, damage, true) { return }
+        if PlayerGap(world, i) > reach + PeckDodgeMargin() {
+            SkeletonHitByMelee(world, i, reach, damage, false)
+            return
+        }
+        if ShieldBlocksAttack(world, Enemies[i].Place.Position, damage) { return }
+        if !HitPlayerAs(world, Enemies[i].Kind, damage) { return }
+        if knock > 0.0 { Knock(world, Enemies[i].Place.Position, knock) }
     }
 
     // One step of one living, awake enemy.
@@ -251,7 +294,7 @@ HellfeatherGame : QuaxelGameInstance
     -StepPeck(QuaxelWorld& world, int i, vec3 direction, float distance, float deltaSeconds)
     {
         int visual = Enemies[i].VisualNode
-        FaceAlong(world, visual, direction)
+        FaceEnemy(world, i, direction)
         if Attacking(world, i) {
             if StrikeNow(world, i) { Land(world, i, Enemies[i].Reach, Enemies[i].Damage, 0.0) }
             return
@@ -277,7 +320,7 @@ HellfeatherGame : QuaxelGameInstance
             if StrikeNow(world, i) { Land(world, i, Enemies[i].Reach, Enemies[i].Damage, knock) }
             return
         }
-        FaceAlong(world, visual, direction)
+        FaceEnemy(world, i, direction)
         if distance > Enemies[i].Reach {
             if mobile {
                 Stride(world, i, direction, Enemies[i].Speed * Pace(i), deltaSeconds)
@@ -288,46 +331,6 @@ HellfeatherGame : QuaxelGameInstance
         } else {
             WindUp(world, i, windup)
             Enemies[i].Cooldown = EnemyPeckCooldown() + windup
-        }
-    }
-
-    // A Tithe-Stray, walking the road toward the mill until something hurts it.
-    -StepWander(QuaxelWorld& world, int i, float deltaSeconds)
-    {
-        int visual = Enemies[i].VisualNode
-        if Enemies[i].Aim.X == 0.0 && Enemies[i].Aim.Z == 0.0 || Enemies[i].PhaseTime > 5.0 {
-            float turn = Spawner.LootRandom.Range(0.0, 6.2831853)
-            Enemies[i].Aim = vec3(Math.Cos(turn), 0.0, Math.Sin(turn))
-            Enemies[i].PhaseTime = 0.0
-        }
-        vec3 before = Enemies[i].Place.Position
-        // A stray stays near where it was found.
-        vec3 home = Enemies[i].Home
-        if Math.Hypot(before.X - home.X, before.Z - home.Z) > 5.0 { Enemies[i].Aim = Math.Normalize(vec3(home.X - before.X, 0.0, home.Z - before.Z)) }
-        Stride(world, i, Enemies[i].Aim, Enemies[i].Speed * 0.6, deltaSeconds)
-        FaceAlong(world, visual, Enemies[i].Aim)
-        EnemyPlay(world, i, "walk")
-    }
-
-    // A Millhand Thrall that dropped its sack, running until out of sight.
-    -StepFlee(QuaxelWorld& world, int i, vec3 player, float deltaSeconds)
-    {
-        int visual = Enemies[i].VisualNode
-        vec3 at = Enemies[i].Place.Position
-        vec3 away = Math.Normalize(vec3(at.X - player.X, 0.0, at.Z - player.Z))
-        Stride(world, i, away, Enemies[i].Speed * 2.0, deltaSeconds)
-        FaceAlong(world, visual, away)
-        EnemyAnimSpeed(world, i, 1.8)
-        EnemyPlay(world, i, "walk")
-        if Math.Hypot(at.X - player.X, at.Z - player.Z) > 13.0 || Enemies[i].PhaseTime > 8.0 {
-            // Gone. Old Hobb hears of it.
-            Quests.ThrallsSpared++
-            Enemies[i].Health = 0
-            Enemies[i].LootDropped = true
-            world.DestroyNode(Enemies[i].Node)
-            Enemies[i].Awake = false
-            Enemies[i].Node = 0
-            Enemies[i].VisualNode = 0
         }
     }
 
@@ -394,16 +397,18 @@ HellfeatherGame : QuaxelGameInstance
         int volume = bolt ? Landmarks.Bolt | Landmarks.Spit
         if volume < 0 { return }
         HellfeatherShot shot
-        shot.Node = world.CreateNode()
         float cell = bolt ? 0.04 | 0.06
         QuaxelTransform pose = QuaxelTransform.Make(from + vec3(0.0, 0.3, 0.0), vec3(cell, cell, cell))
         pose.FacingX = direction.X
         pose.FacingZ = direction.Z
         shot.Body = Bodies.Make("enemy shot", pose)
-        world.AttachTransform(shot.Node, pose)
-        Bodies.Show(world, shot.Body, shot.Node, 0, -1)
-        world.SetCatchesEffects(shot.Node, false)
-        world.AttachVoxels(shot.Node, volume)
+        if MakesNodes() {
+            shot.Node = world.CreateNode()
+            world.AttachTransform(shot.Node, pose)
+            Bodies.Show(world, shot.Body, shot.Node, 0, -1)
+            world.SetCatchesEffects(shot.Node, false)
+            world.AttachVoxels(shot.Node, volume)
+        }
         shot.Position = from + vec3(0.0, 0.3, 0.0)
         shot.Velocity = direction * (bolt ? HellfeatherMoves.BoltSpeed | HellfeatherMoves.SpitSpeed)
         shot.Life = bolt ? 1.4 | 3.0
@@ -440,35 +445,15 @@ HellfeatherGame : QuaxelGameInstance
             Bodies.MoveTo(world, shot.Body, shot.Position)
         }
     }
+}
 
+HellfeatherSim
+{
     ClearShots(QuaxelWorld& world)
     {
         for shot : Shots { Bodies.Free(world, shot.Body) }
         Shots.Clear()
         ClearSkills(world)
-    }
-
-    // The red lines of Bladelocks taking aim, drawn over the world.
-    DrawAimLines(QuaxelUi& ui, QuaxelWorld& world, int width, int height)
-    {
-        QuaxelCamera camera = world.GetCamera(CameraNode)
-        camera.UpdateBounds(width, height)
-        mat4 screen = camera.ViewProjection(world.WorldPosition(CameraNode))
-        int scale = ui.ScaleFor(width, height)
-        int gridWidth = width / scale
-        int gridHeight = height / scale
-        for i : 0; i < Enemies.Len; i++ {
-            if !Enemies[i].Awake || Enemies[i].Health <= 0 || Enemies[i].Phase != 1 { continue }
-            if Enemies[i].Move != HellfeatherMove.Bolt { continue }
-            vec3 from = Enemies[i].Place.Position + vec3(0.0, 0.3, 0.0)
-            for n : 1; n <= 24; n++ {
-                vec3 point = from + Enemies[i].Aim * ((float)n * 0.5)
-                vec4 clip = screen * vec4(point, 1.0)
-                int x = (int)((clip.X + 1.0) * 0.5 * (float)gridWidth)
-                int y = (int)((clip.Y + 1.0) * 0.5 * (float)gridHeight)
-                ui.OverlayRect(x, y, 1, 1, 0xD0E02018)
-            }
-        }
     }
 }
 

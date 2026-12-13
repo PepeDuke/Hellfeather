@@ -1,0 +1,112 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+}
+T{
+    WeaponsCarryDistinctBreakingPowerByCategory()
+    {
+        HellfeatherStats axeStats
+        HellfeatherStats.AddItem(axeStats, HellfeatherItems.HandAxe)
+        HellfeatherStats maulStats
+        HellfeatherStats.AddItem(maulStats, HellfeatherItems.MillstoneMaul)
+        HellfeatherStats wandStats
+        HellfeatherStats.AddItem(wandStats, HellfeatherItems.EmberWand)
+        T.IsTrue(maulStats.BreakPower() > axeStats.BreakPower())
+        T.IsTrue(axeStats.BreakPower() > wandStats.BreakPower())
+    }
+
+    VoxelDestructionCarvesDeadTreesSpawnsClumpsAndSleepsInTerrainChunks()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.IsTrue(game.BreakableVolumes.Len > 0)
+        T.AreEqual(game.Terrain.PhysicsSolverIterations, 6)
+
+        // Find any dead tree near the start of the level.
+        int [] treeVols
+        for i : 0; i < 3; i++ {
+            if game.Terrain.Valley.Props.Trees[i] >= 0 { treeVols += game.Terrain.Valley.Props.Trees[i] }
+        }
+        vec3 player = game.PlayerPlace.Position
+        int node = 0
+        int placement = game.Terrain.FindPlacement(world, player.X, player.Z, 60.0, treeVols, node)
+        T.IsTrue(placement >= 0 && node > 0)
+        vec3 at = world.GetPosition(node)
+        vec3 origin = vec3(at.X - 0.9, at.Y - 0.3, at.Z)
+        vec3 facing = vec3(1.0, 0.0, 0.0)
+
+        // Slice across the tree trunk: carves voxels via CoW and detaches upper clumps.
+        T.IsTrue(game.StrikeProps(world, origin, facing, 2.0, 28))
+        QuaxelTerrainPlacement carved = game.Terrain.PlacementAt(placement)
+        T.IsTrue(carved.ShownVolume >= 0)
+        T.IsTrue(game.Terrain.ActiveBodyCount() > 0)
+
+        // Simulate 4 seconds: clumps tumble, collide, settle, and sleep in terrain chunks!
+        for n : 0; n < 240; n++ { game.StepDebris(world, 1.0 / 60.0) }
+        T.IsTrue(game.Terrain.SleepingBodyCount() > 0)
+
+        // Fireball blast on nearby open topsoil beside the tree carves 1-voxel topsoil and wakes sleeping clumps!
+        vec3 blastAt = vec3(at.X + 0.75, game.Terrain.TerrainHeightAt(at.X + 0.75, at.Z), at.Z)
+        for d : 1; d <= 8; d++ {
+            float tx = at.X + (float)d * 0.5
+            float tz = at.Z
+            int surf = game.Terrain.SurfaceAt(tx, tz)
+            if !game.Terrain.IsBlocked(tx, tz) && (surf == QuaxelTerrainSurface.Grass || surf == QuaxelTerrainSurface.Yard || surf == QuaxelTerrainSurface.Path || surf == HellfeatherSurface.Earth) {
+                blastAt = vec3(tx, game.Terrain.TerrainHeightAt(tx, tz), tz)
+                break
+            }
+        }
+        float beforeH = game.Terrain.TerrainHeightAt(blastAt.X, blastAt.Z)
+        QuaxelBreakRequest fb = HellfeatherBreakTable.MakeFireballImpact(blastAt, 100, false)
+        QuaxelBreakResult fbRes = game.ApplyWorldBreak(world, fb)
+        T.IsTrue(fbRes.HitAnything)
+        T.IsTrue(fbRes.TerrainColumnsCarved > 0)
+        T.IsTrue(game.Terrain.TerrainHeightAt(blastAt.X, blastAt.Z) < beforeH)
+
+        // Clearing on level travel releases all dynamic bodies cleanly.
+        game.ClearDebris(world)
+        T.AreEqual(game.Terrain.ActiveBodyCount(), 0)
+    }
+
+    SmashingBrazierExtinguishesNeverRelightsAndClearsCollision()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        vec3 player = game.PlayerPlace.Position
+        // Light all braziers near town square.
+        game.Fires.Step(world, game.Terrain.Valley.Props.Brazier, game.Terrain.Town.Volumes.Campfire, player, 1.0)
+        int [] brazierVols
+        brazierVols += game.Terrain.Valley.Props.Brazier
+        int bNode = 0
+        int bIdx = game.Terrain.FindPlacement(world, player.X, player.Z, 40.0, brazierVols, bNode)
+        T.IsTrue(bIdx >= 0 && bNode > 0)
+        vec3 bPos = world.GetPosition(bNode)
+        // Ensure this brazier is lit first.
+        game.Fires.Step(world, game.Terrain.Valley.Props.Brazier, game.Terrain.Town.Volumes.Campfire, bPos, 1.0)
+        T.IsTrue(world.Has(bNode, QuaxelComponents.PointLight))
+
+        // Completely smash the brazier with a heavy blast.
+        QuaxelBreakRequest smash
+        smash.Shape = QuaxelBreakShape.Sphere
+        smash.Origin = bPos
+        smash.Radius = 1.8
+        smash.CarveNoise = 0.0
+        smash.BreakPower = 80
+        smash.TargetFlags = QuaxelVoxelMaterial.All
+        smash.CarveToDebris = false
+        QuaxelBreakResult res = game.ApplyWorldBreak(world, smash)
+        T.IsTrue(res.HitAnything)
+
+        // Step Fires and Effects for several seconds: parent brazier must stay dead, unlit, and walkable!
+        for step : 0; step < 240; step++ {
+            game.StepDebris(world, 1.0 / 60.0)
+            world.AdvanceEffects(1.0 / 60.0)
+            game.Fires.Step(world, game.Terrain.Valley.Props.Brazier, game.Terrain.Town.Volumes.Campfire, bPos, 1.0 / 60.0)
+        }
+        T.IsFalse(world.Has(bNode, QuaxelComponents.PointLight))
+        T.IsFalse(world.Has(bNode, QuaxelComponents.AudioSource))
+        T.IsTrue(world.IsHidden(bNode))
+        T.IsFalse(game.Terrain.IsBlocked(bPos.X, bPos.Z))
+    }
+}

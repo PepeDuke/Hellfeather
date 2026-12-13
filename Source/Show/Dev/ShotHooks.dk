@@ -1,0 +1,701 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    // Set by ShotSteer for one step; FixedStep walks her toward ShotGoal.
+    -bool ShotSteering
+    // The UI scale of the last frame, for turning UI pixels into window pixels.
+    int ShotUiScaleSeen = 1
+    -vec3 ShotGoal
+    -vec3 ShotWaypoint
+    -int ShotPlanAge
+    // Tags spawn lines declared so far, while a script is being checked.
+    -string [] ShotCheckedTags
+
+    bool ShotSetup(QuaxelShotArgs& args)
+    {
+        // The setup lines that pick her world, place and progress: online
+        // the server decides those (see OnlineShot.dk).
+        if PlaysOnline() && (args.Is(0, "start") || args.Is(0, "seed") || args.Is(0, "preset") || args.Is(0, "quest") || args.Is(0, "level")) {
+            return args.Fail(args.Word(0) + " works only offline")
+        }
+        if args.Is(0, "start") {
+            if args.Count() < 2 { return args.Fail("expected start <place>") }
+            StartAt = QuaxelShot.Lower(args.Word(1))
+            return true
+        }
+        if args.Is(0, "seed") {
+            int seed = 0
+            if !args.Int(1, seed) || seed <= 0 { return args.Fail("expected seed <positive number>") }
+            WorldSeed = (uint)seed
+            PinWorldSeed = true
+            NewWorldEachRun = false
+            return true
+        }
+        if args.Is(0, "preset") {
+            ConfigureCaptureShot(args.Word(1))
+            return true
+        }
+        if args.Is(0, "quest") {
+            if args.Is(1, "tithemark") {
+                Quests.TitheMark = true
+                return true
+            }
+            if args.Is(1, "moult") {
+                int stage = 0
+                if !args.Int(2, stage) { return args.Fail("expected quest moult <stage>") }
+                Quests.Moult = stage
+                return true
+            }
+            return args.Fail("unknown quest '" + args.Word(1) + "'")
+        }
+        if args.Is(0, "ddgi") {
+            UseDdgi = !args.Is(1, "off")
+            return true
+        }
+        if args.Is(0, "level") {
+            int lv = 1
+            if !args.Int(1, lv) || lv < 1 { return args.Fail("expected level <positive number>") }
+            Passives.Level.Level = lv
+            Runes.Level = lv
+            return true
+        }
+        return false
+    }
+
+    bool ShotCommand(QuaxelWorld& world, QuaxelShotArgs& args)
+    {
+        // Online she gets nothing a player couldn't (see OnlineShot.dk).
+        if PlaysOnline() && ShotOfflineOnly(args) { return args.Fail(args.Word(0) + " works only offline") }
+        if args.Is(0, "online") { return ShotGoOnline(world, args) }
+        if args.Is(0, "login") { return ShotLogin(args) }
+        if args.Is(0, "enter") { return ShotEnter(world, args) }
+        if args.Is(0, "tag") { return ShotTagNearest(world, args) }
+        if args.Is(0, "net") { return ShotNetReport(world, args) }
+        if args.Is(0, "spawn") { return ShotSpawn(world, args) }
+        if args.Is(0, "give") {
+            HellfeatherItems item = HellfeatherItems.None
+            HellfeatherRarity rarity = HellfeatherRarity.Common
+            if !ShotItem(args, 1, args.Count(), item, rarity) { return true }
+            mods : HellfeatherItemMods.RollAs(item, rarity, Spawner.LootRandom.Below(1000000))
+            Ground.PlaceWith(world, item, mods, DropSpotAround(PlayerPlace.Position))
+            return true
+        }
+        if args.Is(0, "banner") {
+            float seconds = 2.5
+            if args.Count() > 2 && !args.Number(2, seconds) { return args.Fail("expected banner \"text\" [seconds]") }
+            Banner.Show(args.Word(1), seconds)
+            return true
+        }
+        if args.Is(0, "god") {
+            ShotGod = !args.Is(1, "off")
+            return true
+        }
+        if args.Is(0, "reseed") {
+            int scene = 0
+            if !args.Int(1, scene) || scene < 0 { return args.Fail("expected reseed <scene number>") }
+            ReseedScene(world, scene)
+            return true
+        }
+        if args.Is(0, "clear") {
+            if !args.Is(1, "enemies") { return args.Fail("expected clear enemies [within <distance>]") }
+            float within = 1000000.0
+            if args.Is(2, "within") && !args.Number(3, within) { return args.Fail("expected a distance after within") }
+            ShotClearEnemies(world, within)
+            return true
+        }
+        if args.Is(0, "heal") {
+            PlayerHealth = PlayerMaxHealth()
+            PlayerMana = PlayerMaxMana()
+            return true
+        }
+        if args.Is(0, "level") {
+            int lv = 1
+            if !args.Int(1, lv) || lv < 1 { return args.Fail("expected level <positive number>") }
+            Passives.Level.Level = lv
+            Runes.Level = lv
+            return true
+        }
+        if args.Is(0, "talk") {
+            int spot = ShotPerson(args.Word(1))
+            if spot < 0 { return args.Fail("no person named '" + args.Word(1) + "' here") }
+            Use(world, spot)
+            return true
+        }
+        if args.Is(0, "use") && args.Is(1, "portal") {
+            int spot = FindPortal(HellfeatherPortals.FieldTitle)
+            if spot < 0 { return args.Fail("no open portal to Ravenford here") }
+            Use(world, spot)
+            return true
+        }
+        if args.Is(0, "answer") {
+            string wanted = QuaxelShot.Lower(args.Word(1))
+            for reply : HellfeatherReply {
+                if QuaxelShot.Lower((string)reply.Name) == wanted {
+                    Answer(world, reply)
+                    return true
+                }
+            }
+            return args.Fail("unknown reply '" + args.Word(1) + "'")
+        }
+        return this.QuaxelGameInstance.ShotCommand(world, args)
+    }
+
+    // spawn <Kind> [as <tag>] [at ...] [drops ...]
+    -bool ShotSpawn(QuaxelWorld& world, QuaxelShotArgs& args)
+    {
+        int kind = ShotKind(args.Word(1))
+        if kind < 0 { return args.Fail("unknown enemy kind '" + args.Word(1) + "'") }
+        int asAt = args.Find("as", 2)
+        int atAt = args.Find("at", 2)
+        int dropsAt = args.Find("drops", 2)
+        EnemyController enemy = MakeEnemy(kind, 0.0, 0.0)
+        if asAt >= 0 { enemy.ShotTag = QuaxelShot.Lower(args.Word(asAt + 1)) }
+        // Where: in front of the camera by default.
+        vec3 player = PlayerPlace.Position
+        vec3 forward = vec3(0.0, 0.0, 1.0)
+        vec3 right = vec3(1.0, 0.0, 0.0)
+        ShotGroundAxes(world, forward, right)
+        vec3 spot = player + forward * 5.0
+        if atAt >= 0 {
+            float a = 0.0
+            float b = 0.0
+            if args.Is(atAt + 1, "ahead") {
+                if !args.Number(atAt + 2, a) { return args.Fail("expected at ahead <distance>") }
+                if args.Is(atAt + 3, "right") || args.Is(atAt + 3, "left") {
+                    if !args.Number(atAt + 4, b) { return args.Fail("expected a distance after right/left") }
+                    if args.Is(atAt + 3, "left") { b = -b }
+                }
+                spot = player + forward * a + right * b
+            } else if args.Is(atAt + 1, "player") {
+                if !args.Number(atAt + 2, a) || !args.Number(atAt + 3, b) { return args.Fail("expected at player <dx> <dz>") }
+                spot = player + vec3(a, 0.0, b)
+            } else {
+                return args.Fail("expected at ahead <n> or at player <dx> <dz>")
+            }
+        }
+        float x = spot.X
+        float z = spot.Z
+        if !FindOpenSpot(x, z, enemy.Radius) { return args.Fail("no open ground to spawn on") }
+        enemy.Home = vec3(x, 0.0, z)
+        if dropsAt >= 0 {
+            int end = args.Count()
+            if asAt > dropsAt { end = Math.Min(end, asAt) }
+            if atAt > dropsAt { end = Math.Min(end, atAt) }
+            int onlyAt = args.Find("only", dropsAt + 1)
+            if onlyAt >= 0 && onlyAt < end {
+                enemy.ShotDropOnly = true
+                end = onlyAt
+            }
+            HellfeatherItems item = HellfeatherItems.None
+            HellfeatherRarity rarity = HellfeatherRarity.Common
+            if !ShotItem(args, dropsAt + 1, end, item, rarity) { return true }
+            enemy.HasShotDrop = true
+            enemy.ShotDrop = item
+            enemy.ShotDropRarity = rarity
+        }
+        EnemyEncounter encounter
+        encounter.Center = enemy.Home
+        encounter.First = (int)Enemies.Len
+        encounter.Count = 1
+        encounter.Group = -1
+        Enemies += enemy
+        Spawner.Encounters += encounter
+        return true
+    }
+
+    // The ground-level forward and right of the camera.
+    -ShotGroundAxes(QuaxelWorld& world, vec3& forward, vec3& right)
+    {
+        QuaxelCamera camera = world.GetCamera(CameraNode)
+        vec3 f = camera.Forward()
+        vec3 r = camera.Right()
+        if Math.Hypot(f.X, f.Z) > 0.001 { forward = Math.Normalize(vec3(f.X, 0.0, f.Z)) }
+        if Math.Hypot(r.X, r.Z) > 0.001 { right = Math.Normalize(vec3(r.X, 0.0, r.Z)) }
+    }
+
+    bool ShotLocate(QuaxelWorld& world, QuaxelShotArgs& args, int width, int height, QuaxelShotTarget& target)
+    {
+        if args.Is(0, "player") {
+            target.SetWorld(PlayerPlace.Position)
+            return true
+        }
+        if args.Is(0, "point") {
+            float x = 0.0
+            float z = 0.0
+            if args.Count() != 3 || !args.Number(1, x) || !args.Number(2, z) { return args.Fail("expected point <x> <z>") }
+            target.SetWorld(vec3(x, Terrain.GroundY(x, z), z))
+            return true
+        }
+        if args.Is(0, "portal") {
+            int spot = FindPortal(HellfeatherPortals.FieldTitle)
+            if spot < 0 || !People.Spots[spot].Shown { return false }
+            target.SetWorld(People.Spots[spot].Feet + vec3(0.0, HellfeatherPortals.Middle, 0.0))
+            return true
+        }
+        if args.Is(0, "person") {
+            int spot = ShotPerson(args.Word(1))
+            if spot < 0 { return false }
+            target.SetWorld(People.Spots[spot].Feet + vec3(0.0, People.Spots[spot].Top * 0.6, 0.0))
+            return true
+        }
+        if args.Is(0, "nearest") {
+            int kind = args.Count() > 1 ? ShotKind(args.Word(1)) | -1
+            if args.Count() > 1 && kind < 0 { return args.Fail("unknown enemy kind '" + args.Word(1) + "'") }
+            vec3 player = PlayerPlace.Position
+            int best = -1
+            float bestDistance = 1000000.0
+            for i : 0; i < Enemies.Len; i++ {
+                if Enemies[i].Health <= 0 || !ShotEnemyShown(world, (int)i) { continue }
+                if kind >= 0 && Enemies[i].Kind != kind { continue }
+                vec3 at = Enemies[i].Place.Position
+                float distance = Math.Hypot(at.X - player.X, at.Z - player.Z)
+                if distance < bestDistance {
+                    bestDistance = distance
+                    best = (int)i
+                }
+            }
+            if best < 0 { return false }
+            target.SetWorld(ShotEnemyMiddle(world, best))
+            return true
+        }
+        if args.Is(0, "drop") {
+            int entry = ShotGroundEntry(args, 1, args.Count())
+            if Length(args.Error) > 0 || entry < 0 { return false }
+            // Both: walk to its spot, point at its title box where one is shown.
+            target.SetWorld(Ground.Entries[entry].Position)
+            int x = 0
+            int y = 0
+            if Ground.LabelCenter(entry, ShotUiScale(width, height), x, y) { target.SetScreen(x, y) }
+            return true
+        }
+        if args.Is(0, "fire") { return ShotLocateFire(args, target) }
+        if args.Is(0, "ui") && (args.Is(1, "waypoint") || args.Is(1, "shop")) { return ShotLocateUiOnline(args, width, height, target) }
+        if args.Is(0, "ui") { return ShotLocateUi(args, width, height, target) }
+        // An enemy by its tag, with or without "enemy" in front.
+        int first = args.Is(0, "enemy") ? 1 | 0
+        int tagged = ShotEnemy(args.Word(first))
+        if tagged >= 0 {
+            if !ShotEnemyShown(world, tagged) { return false }
+            target.SetWorld(ShotEnemyMiddle(world, tagged))
+            return true
+        }
+        // A tag not yet spawned is waited for; other words are mistakes.
+        if first == 1 { return false }
+        return this.QuaxelGameInstance.ShotLocate(world, args, width, height, target)
+    }
+
+    // The UI scale the HUD was laid out at for this window.
+    -int ShotUiScale(int width, int height) { return Math.Max(1, ShotUiScaleSeen) }
+
+    -bool ShotLocateUi(QuaxelShotArgs& args, int width, int height, QuaxelShotTarget& target)
+    {
+        if args.Is(1, "rune") {
+            if !Runes.Open { return false }
+            int col = 0
+            int row = 0
+            if !args.Int(2, col) || !args.Int(3, row) { return false }
+            if col < 0 || row < 0 || col >= HellfeatherRuneBoard.Columns || row >= HellfeatherRuneBoard.Rows { return false }
+            int rScale = ShotUiScale(width, height)
+            int panelX = HellfeatherRuneScreen.Margin
+            int panelY = Math.Max(0, (height / rScale - HellfeatherInventoryArt.PanelHeight) / 2)
+            int cell = HellfeatherInventoryArt.Cell
+            int rx = panelX + HellfeatherRuneArt.BoardX + col * cell + cell / 2 + 1
+            int ry = panelY + HellfeatherRuneArt.BoardY + row * cell + cell / 2 + 1
+            target.SetScreen(rx * rScale, ry * rScale)
+            return true
+        }
+        if !Inventory.Open { return false }
+        int scale = Inventory.PanelScale
+        if args.Is(1, "slot") {
+            string wanted = QuaxelShot.Lower(args.Word(2))
+            for slot : HellfeatherSlot {
+                if QuaxelShot.Lower((string)slot.Name) != wanted { continue }
+                int x = 0
+                int y = 0
+                int w = 0
+                int h = 0
+                HellfeatherInventoryLayout.SlotRect((int)slot, x, y, w, h)
+                target.SetScreen((Inventory.PanelLeft + x + w / 2) * scale, (Inventory.PanelTop + y + h / 2) * scale)
+                return true
+            }
+            return args.Fail("unknown slot '" + args.Word(2) + "'")
+        }
+        if args.Is(1, "bag") {
+            HellfeatherItems item = HellfeatherItems.None
+            HellfeatherRarity rarity = HellfeatherRarity.Common
+            // "first": whatever lies first in her bag.
+            bool first = args.Is(2, "first") && args.Count() == 3
+            if !first && !ShotItem(args, 2, args.Count(), item, rarity) { return false }
+            for entry : Inventory.Items.Bag {
+                if first { item = entry.Item }
+                if entry.Item != item { continue }
+                HellfeatherItemKind kind = HellfeatherItems.Get(item)
+                int cell = HellfeatherInventoryArt.Cell
+                int x = Inventory.PanelLeft + HellfeatherInventoryArt.GridX + entry.X * cell + kind.Width * cell / 2
+                int y = Inventory.PanelTop + HellfeatherInventoryArt.GridY + entry.Y * cell + kind.Height * cell / 2
+                target.SetScreen(x * scale, y * scale)
+                return true
+            }
+            return false
+        }
+        return args.Fail("expected ui slot <name> or ui bag <item>")
+    }
+
+    bool ShotCheck(QuaxelWorld& world, QuaxelShotArgs& args)
+    {
+        if args.Is(0, "not") {
+            QuaxelShotArgs rest
+            args.Slice(1, args.Count(), rest)
+            bool held = ShotCheck(world, rest)
+            if Length(rest.Error) > 0 { return args.Fail(rest.Error) }
+            return !held
+        }
+        bool online = false
+        bool met = ShotCheckOnline(world, args, online)
+        if online { return met }
+        if args.Is(0, "dead") || args.Is(0, "alive") || args.Is(0, "awake") {
+            int i = ShotEnemy(args.Word(1))
+            if i < 0 { return args.Fail("no enemy tagged '" + args.Word(1) + "'") }
+            if args.Is(0, "awake") { return ShotEnemyShown(world, i) }
+            bool dead = Enemies[i].Health <= 0
+            return args.Is(0, "dead") ? dead | !dead
+        }
+        if args.Is(0, "dropped") { return ShotGroundEntry(args, 1, args.Count()) >= 0 }
+        if args.Is(0, "has") || args.Is(0, "holding") {
+            if args.Is(0, "holding") && args.Count() == 1 { return Inventory.Items.Held != HellfeatherItems.None }
+            HellfeatherItems item = HellfeatherItems.None
+            HellfeatherRarity rarity = HellfeatherRarity.Common
+            if !ShotItem(args, 1, args.Count(), item, rarity) { return false }
+            if Inventory.Items.Held == item { return true }
+            if args.Is(0, "holding") { return false }
+            if Inventory.Items.AmountOf(item) > 0 { return true }
+            for equipped : Inventory.Items.Equipped {
+                if equipped == item { return true }
+            }
+            return false
+        }
+        if args.Is(0, "open") {
+            string panel = QuaxelShot.Lower(args.Word(1))
+            if panel == "inventory" { return Inventory.Open }
+            if panel == "runes" { return Runes.Open }
+            if panel == "quests" { return QuestLog.Open }
+            if panel == "stats" { return StatsScreen.Open }
+            if panel == "passives" { return Passives.Open }
+            if panel == "shop" { return Shop.Open }
+            if panel == "talk" { return Talk.Open }
+            return args.Fail("unknown panel '" + args.Word(1) + "'")
+        }
+        if args.Is(0, "intown") {
+            return InTown(PlayerPlace.Position)
+        }
+        if args.Is(0, "near") {
+            float within = 2.0
+            int end = args.Count()
+            int withinAt = args.Find("within", 1)
+            if withinAt >= 0 {
+                if !args.Number(withinAt + 1, within) { return args.Fail("expected a distance after within") }
+                end = withinAt
+            }
+            QuaxelShotArgs place
+            args.Slice(1, end, place)
+            QuaxelShotTarget found
+            bool located = ShotLocate(world, place, 960, 540, found)
+            if Length(place.Error) > 0 { return args.Fail(place.Error) }
+            if !located || !found.HasWorld { return false }
+            vec3 player = PlayerPlace.Position
+            return Math.Hypot(found.World.X - player.X, found.World.Z - player.Z) <= within
+        }
+        return this.QuaxelGameInstance.ShotCheck(world, args)
+    }
+
+    // The state a shot trace records each step: her, the enemies, what lies on
+    // the ground, what she carries, and where the random streams stand.
+    string ShotFingerprint(QuaxelWorld& world)
+    {
+        uint player = QuaxelShotTrace.MixPoint(QuaxelShotTrace.Start, PlayerPlace.Position)
+        player = QuaxelShotTrace.Mix(QuaxelShotTrace.Mix(player, PlayerHealth), PlayerMana)
+        uint enemies = QuaxelShotTrace.Start
+        for i : 0; i < Enemies.Len; i++ {
+            enemies = QuaxelShotTrace.Mix(QuaxelShotTrace.Mix(enemies, Enemies[i].Kind), Enemies[i].Health)
+            if Enemies[i].Awake { enemies = QuaxelShotTrace.MixPoint(enemies, Enemies[i].Place.Position) }
+        }
+        uint ground = QuaxelShotTrace.Start
+        for entry : Ground.Entries {
+            ground = QuaxelShotTrace.Mix(QuaxelShotTrace.Mix(ground, (int)entry.Item), (int)entry.Mods.Rarity)
+            ground = QuaxelShotTrace.MixPoint(QuaxelShotTrace.Mix(ground, entry.Amount), entry.Position)
+        }
+        uint bag = QuaxelShotTrace.Mix(QuaxelShotTrace.Mix(QuaxelShotTrace.Start, (int)Inventory.Items.Held), Inventory.Items.Gold)
+        for entry : Inventory.Items.Bag { bag = QuaxelShotTrace.Mix(QuaxelShotTrace.Mix(QuaxelShotTrace.Mix(bag, (int)entry.Item), entry.X), entry.Y) }
+        for item : Inventory.Items.Equipped { bag = QuaxelShotTrace.Mix(bag, (int)item) }
+        // A copy of each stream, stepped once: shows where it stands without moving it.
+        QuaxelRandom loot = Spawner.LootRandom
+        QuaxelRandom combat = CombatRandom
+        uint rolls = QuaxelShotTrace.Mix(QuaxelShotTrace.Start, (int)(loot.Next() & (uint)2147483647))
+        rolls = QuaxelShotTrace.Mix(rolls, (int)(combat.Next() & (uint)2147483647))
+        return "player=" + QuaxelShotTrace.Text(player) + " enemies=" + QuaxelShotTrace.Text(enemies) + " ground=" + QuaxelShotTrace.Text(ground) + " bag=" + QuaxelShotTrace.Text(bag) + " rolls=" + QuaxelShotTrace.Text(rolls)
+    }
+
+    // ---- Checking a script without running it (--check, and before every run). ----
+
+    bool ShotValidate(QuaxelShotArgs& args, QuaxelShotPart part)
+    {
+        // Enemy kinds come from the enemy data, read here without building a world.
+        if Spawner.Table.Kinds.Len == 0 {
+            if Spawner.Data.Len == 0 { Spawner.Data = HellfeatherEnemyData.Build() }
+            QuaxelWorld none()
+            Spawner.Load(none)
+        }
+        if part == QuaxelShotPart.Command { return ShotValidateCommand(args) }
+        if part == QuaxelShotPart.Target { return ShotValidateTarget(args) }
+        return ShotValidateCondition(args)
+    }
+
+    -bool ShotKnownTag(QuaxelShotArgs& args, int at)
+    {
+        string tag = QuaxelShot.Lower(args.Word(at))
+        for known : ShotCheckedTags {
+            if known == tag { return true }
+        }
+        return args.Fail("no spawn line before this one is tagged '" + args.Word(at) + "'")
+    }
+
+    -bool ShotValidateCommand(QuaxelShotArgs& args)
+    {
+        bool online = false
+        bool valid = ShotValidateOnlineCommand(args, online)
+        if online { return valid }
+        if args.Is(0, "spawn") {
+            if !ShotKnownKind(args, 1) { return false }
+            int asAt = args.Find("as", 2)
+            int atAt = args.Find("at", 2)
+            int dropsAt = args.Find("drops", 2)
+            int first = args.Count()
+            if asAt >= 0 { first = Math.Min(first, asAt) }
+            if atAt >= 0 { first = Math.Min(first, atAt) }
+            if dropsAt >= 0 { first = Math.Min(first, dropsAt) }
+            if first > 2 { return args.Fail("unexpected '" + args.Word(2) + "' in spawn") }
+            if asAt >= 0 {
+                string tag = QuaxelShot.Lower(args.Word(asAt + 1))
+                if Length(tag) == 0 || tag == "at" || tag == "drops" { return args.Fail("expected a tag after as") }
+                for known : ShotCheckedTags {
+                    if known == tag { return args.Fail("tag '" + args.Word(asAt + 1) + "' is already used") }
+                }
+                ShotCheckedTags += tag
+            }
+            if atAt >= 0 {
+                float v = 0.0
+                if args.Is(atAt + 1, "ahead") {
+                    if !args.Number(atAt + 2, v) { return args.Fail("expected at ahead <distance>") }
+                    if (args.Is(atAt + 3, "right") || args.Is(atAt + 3, "left")) && !args.Number(atAt + 4, v) { return args.Fail("expected a distance after right/left") }
+                } else if args.Is(atAt + 1, "player") {
+                    if !args.Number(atAt + 2, v) || !args.Number(atAt + 3, v) { return args.Fail("expected at player <dx> <dz>") }
+                } else {
+                    return args.Fail("expected at ahead <n> or at player <dx> <dz>")
+                }
+            }
+            if dropsAt >= 0 {
+                int end = args.Count()
+                if asAt > dropsAt { end = Math.Min(end, asAt) }
+                if atAt > dropsAt { end = Math.Min(end, atAt) }
+                int onlyAt = args.Find("only", dropsAt + 1)
+                if onlyAt >= 0 && onlyAt < end { end = onlyAt }
+                HellfeatherItems item = HellfeatherItems.None
+                HellfeatherRarity rarity = HellfeatherRarity.Common
+                return ShotItem(args, dropsAt + 1, end, item, rarity)
+            }
+            return true
+        }
+        if args.Is(0, "give") {
+            HellfeatherItems item = HellfeatherItems.None
+            HellfeatherRarity rarity = HellfeatherRarity.Common
+            return ShotItem(args, 1, args.Count(), item, rarity)
+        }
+        if args.Is(0, "banner") {
+            float seconds = 0.0
+            if args.Count() < 2 || args.Count() > 3 || (args.Count() == 3 && !args.Number(2, seconds)) { return args.Fail("expected banner \"text\" [seconds]") }
+            return true
+        }
+        if args.Is(0, "heal") { return args.Count() == 1 || args.Fail("heal takes nothing after it") }
+        if args.Is(0, "level") {
+            int lv = 0
+            return (args.Count() == 2 && args.Int(1, lv) && lv >= 1) || args.Fail("expected level <positive number>")
+        }
+        if args.Is(0, "god") { return args.Count() == 1 || args.Is(1, "on") || args.Is(1, "off") || args.Fail("expected god on or god off") }
+        if args.Is(0, "reseed") {
+            int scene = 0
+            return (args.Count() == 2 && args.Int(1, scene) && scene >= 0) || args.Fail("expected reseed <scene number>, such as reseed 2")
+        }
+        if args.Is(0, "clear") {
+            float within = 0.0
+            if !args.Is(1, "enemies") { return args.Fail("expected clear enemies [within <distance>]") }
+            if args.Count() > 2 && (!args.Is(2, "within") || !args.Number(3, within)) { return args.Fail("expected clear enemies [within <distance>]") }
+            return true
+        }
+        if args.Is(0, "talk") { return ShotKnownPerson(args, 1) }
+        if args.Is(0, "use") { return (args.Count() == 2 && args.Is(1, "portal")) || args.Fail("expected use portal") }
+        if args.Is(0, "answer") {
+            string wanted = QuaxelShot.Lower(args.Word(1))
+            for reply : HellfeatherReply {
+                if QuaxelShot.Lower((string)reply.Name) == wanted { return true }
+            }
+            return args.Fail("unknown reply '" + args.Word(1) + "'")
+        }
+        return this.QuaxelGameInstance.ShotValidate(args, QuaxelShotPart.Command)
+    }
+
+    -bool ShotValidateTarget(QuaxelShotArgs& args)
+    {
+        bool online = false
+        bool valid = ShotValidateOnlineTarget(args, online)
+        if online { return valid }
+        if args.Is(0, "player") { return args.Count() == 1 || args.Fail("player takes nothing after it") }
+        if args.Is(0, "point") {
+            float x = 0.0
+            float z = 0.0
+            return (args.Count() == 3 && args.Number(1, x) && args.Number(2, z)) || args.Fail("expected point <x> <z>")
+        }
+        if args.Is(0, "portal") { return args.Count() == 1 || args.Fail("portal takes nothing after it") }
+        if args.Is(0, "person") { return ShotKnownPerson(args, 1) }
+        if args.Is(0, "nearest") { return args.Count() == 1 || ShotKnownKind(args, 1) }
+        if args.Is(0, "drop") {
+            HellfeatherItems item = HellfeatherItems.None
+            HellfeatherRarity rarity = HellfeatherRarity.Common
+            return ShotItem(args, 1, args.Count(), item, rarity)
+        }
+        if args.Is(0, "ui") {
+            if args.Is(1, "slot") {
+                string wanted = QuaxelShot.Lower(args.Word(2))
+                for slot : HellfeatherSlot {
+                    if QuaxelShot.Lower((string)slot.Name) == wanted { return true }
+                }
+                return args.Fail("unknown slot '" + args.Word(2) + "'")
+            }
+            if args.Is(1, "bag") {
+                if args.Is(2, "first") && args.Count() == 3 { return true }
+                HellfeatherItems item = HellfeatherItems.None
+                HellfeatherRarity rarity = HellfeatherRarity.Common
+                return ShotItem(args, 2, args.Count(), item, rarity)
+            }
+            if args.Is(1, "rune") {
+                int col = 0
+                int row = 0
+                if args.Count() != 4 || !args.Int(2, col) || !args.Int(3, row) { return args.Fail("expected ui rune <col> <row>") }
+                if col < 0 || row < 0 || col >= HellfeatherRuneBoard.Columns || row >= HellfeatherRuneBoard.Rows { return args.Fail("rune cell out of bounds") }
+                return true
+            }
+            return args.Fail("expected ui slot <name>, ui bag <item> or ui rune <col> <row>")
+        }
+        int first = args.Is(0, "enemy") ? 1 | 0
+        if args.Count() != first + 1 { return args.Fail("unknown target '" + args.Join(0, args.Count()) + "'") }
+        return ShotKnownTag(args, first)
+    }
+
+    -bool ShotValidateCondition(QuaxelShotArgs& args)
+    {
+        if args.Is(0, "not") {
+            QuaxelShotArgs rest
+            args.Slice(1, args.Count(), rest)
+            if rest.Count() == 0 { return args.Fail("expected a condition after not") }
+            if !ShotValidateCondition(rest) { return args.Fail(rest.Error) }
+            return true
+        }
+        bool online = false
+        bool valid = ShotValidateOnlineCondition(args, online)
+        if online { return valid }
+        if args.Is(0, "dead") || args.Is(0, "alive") || args.Is(0, "awake") { return ShotKnownTag(args, 1) }
+        if args.Is(0, "holding") && args.Count() == 1 { return true }
+        if args.Is(0, "dropped") || args.Is(0, "has") || args.Is(0, "holding") {
+            HellfeatherItems item = HellfeatherItems.None
+            HellfeatherRarity rarity = HellfeatherRarity.Common
+            return ShotItem(args, 1, args.Count(), item, rarity)
+        }
+        if args.Is(0, "open") {
+            string panel = QuaxelShot.Lower(args.Word(1))
+            if panel == "inventory" || panel == "runes" || panel == "quests" || panel == "stats" || panel == "passives" || panel == "shop" || panel == "talk" { return true }
+            return args.Fail("unknown panel '" + args.Word(1) + "' (inventory, runes, quests, stats, passives, shop, talk)")
+        }
+        if args.Is(0, "intown") { return args.Count() == 1 || args.Fail("intown takes nothing after it") }
+        if args.Is(0, "near") {
+            int end = args.Count()
+            int withinAt = args.Find("within", 1)
+            if withinAt >= 0 {
+                float within = 0.0
+                if !args.Number(withinAt + 1, within) { return args.Fail("expected a distance after within") }
+                end = withinAt
+            }
+            QuaxelShotArgs place
+            args.Slice(1, end, place)
+            if place.Count() == 0 { return args.Fail("expected near <target>") }
+            if !ShotValidateTarget(place) { return args.Fail(place.Error) }
+            return true
+        }
+        return this.QuaxelGameInstance.ShotValidate(args, QuaxelShotPart.Condition)
+    }
+
+    bool ShotWorldToScreen(QuaxelWorld& world, vec3 point, int width, int height, int& x, int& y)
+    {
+        QuaxelCamera camera = world.GetCamera(CameraNode)
+        camera.UpdateBounds(width, height)
+        mat4 screen = camera.ViewProjection(world.WorldPosition(CameraNode))
+        vec4 clip = screen * vec4(point, 1.0)
+        if clip.W <= 0.0001 { return false }
+        float nx = clip.X / clip.W
+        float ny = clip.Y / clip.W
+        // Written to also refuse a point that is not a number.
+        if !(Math.Abs(nx) <= 1.0 && Math.Abs(ny) <= 1.0) { return false }
+        x = (int)((nx + 1.0) * 0.5 * (float)width)
+        y = (int)((ny + 1.0) * 0.5 * (float)height)
+        return true
+    }
+
+    bool ShotSteer(QuaxelWorld& world, vec3 goal, float within)
+    {
+        vec3 at = PlayerPlace.Position
+        if Math.Hypot(goal.X - at.X, goal.Z - at.Z) <= within { return true }
+        if !ShotSteering && Math.Hypot(goal.X - ShotGoal.X, goal.Z - ShotGoal.Z) > 1.0 { ShotPlanAge = 1000 }
+        ShotSteering = true
+        ShotGoal = goal
+        return false
+    }
+
+    // Which way she walks toward ShotGoal: straight where open, otherwise along
+    // the same A* the enemies use, planned again every half second.
+    -vec3 ShotDirection(QuaxelWorld& world)
+    {
+        vec3 at = PlayerPlace.Position
+        vec3 straight = Math.Normalize(vec3(ShotGoal.X - at.X, 0.0, ShotGoal.Z - at.Z))
+        if LineOpen(at, ShotGoal, PlayerRadius()) {
+            ShotPlanAge = 1000
+            return straight
+        }
+        ShotPlanAge++
+        if ShotPlanAge >= 30 || Math.Hypot(ShotWaypoint.X - at.X, ShotWaypoint.Z - at.Z) < 0.25 {
+            ShotPlanAge = 0
+            vec3 waypoint = at
+            if !PlanStep(at, ShotGoal, PlayerRadius(), waypoint) { waypoint = ShotGoal }
+            ShotWaypoint = waypoint
+        }
+        if Math.Hypot(ShotWaypoint.X - at.X, ShotWaypoint.Z - at.Z) < 0.01 { return straight }
+        return Math.Normalize(vec3(ShotWaypoint.X - at.X, 0.0, ShotWaypoint.Z - at.Z))
+    }
+}
+T{
+    ReseedRepeatsTheRollsWhateverCameBefore()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.PinWorldSeed = true
+        T.IsTrue(game.Prepare(world))
+        game.ReseedScene(world, 2)
+        int loot = game.Spawner.LootRandom.Below(1000000)
+        float hit = game.CombatRoll()
+        // Different earlier rolls, then the same scene again.
+        for i : 0; i < 37; i++ { game.Spawner.LootRandom.Below(10) }
+        game.CombatRoll()
+        game.ReseedScene(world, 2)
+        T.AreEqual(game.Spawner.LootRandom.Below(1000000), loot)
+        T.AreEqual(game.CombatRoll(), hit)
+        // Another scene rolls differently.
+        game.ReseedScene(world, 3)
+        T.AreNotEqual(game.Spawner.LootRandom.Below(1000000), loot)
+    }
+}

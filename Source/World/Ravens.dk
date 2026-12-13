@@ -30,8 +30,15 @@ HellfeatherRaven
     float SupportCheck
     bool HadPerchSupport
     bool Awake
-    // Whether the terrain owns Node (HellfeatherGame.StepGroundOwnership).
+    // Whether the terrain owns Node (HellfeatherGame.StepGroundOwnership),
+    // or, with no node, holds Key.
     bool Owned
+    // Its key while nothing shows it (QuaxelTerrain.Hold).
+    int Key
+    // Where it is and its clip clock while awake. The nodes, when drawn, are
+    // a view of them.
+    vec3 At
+    QuaxelAnimator Pose
     // The points it flies through in turn, in world units.
     vec3 [4] Path
     int PathLength
@@ -55,6 +62,11 @@ HellfeatherRavens
     HellfeatherRavenObstacle [] Obstacles
     int Animation = -1
     QuaxelRandom Random
+    // False when nothing shows the birds (see HellfeatherGroundItems).
+    bool MakesNodes = true
+    -int Serial
+    // Keys of birds that slept or went while the terrain held them.
+    -int [] Released
 
     bool Load(QuaxelWorld& world)
     {
@@ -68,7 +80,8 @@ HellfeatherRavens
     Clear(QuaxelWorld& world)
     {
         for bird : Birds {
-            if bird.Awake { world.DestroyNode(bird.Node) }
+            if bird.Awake && bird.Node != 0 { world.DestroyNode(bird.Node) }
+            else if bird.Awake && bird.Owned { Released += bird.Key }
         }
         Birds.Clear()
         Spots.Clear()
@@ -210,23 +223,29 @@ HellfeatherRavens
     // Moves the bird along its path. True once it has reached the end.
     -bool FollowPath(QuaxelWorld& world, int i, float deltaSeconds)
     {
-        QuaxelTransform transform = world.GetTransform(Birds[i].Node)
+        vec3 at = Birds[i].At
         float budget = FlySpeed * deltaSeconds
         while Birds[i].PathAt < Birds[i].PathLength && budget > 0.0 {
             vec3 goal = Birds[i].Path[Birds[i].PathAt]
-            vec3 offset = goal - transform.Position
+            vec3 offset = goal - at
             float distance = offset.Length()
             if distance <= budget {
-                transform.Position = goal
+                at = goal
                 budget -= distance
                 Birds[i].PathAt++
                 continue
             }
-            transform.Position = transform.Position + offset * (budget / distance)
+            at = at + offset * (budget / distance)
             Face(world, Birds[i].Visual, offset)
             budget = 0.0
         }
-        world.SetTransform(Birds[i].Node, transform)
+        Birds[i].At = at
+        int node = Birds[i].Node
+        if node != 0 && world.Exists(node) {
+            QuaxelTransform transform = world.GetTransform(node)
+            transform.Position = at
+            world.SetTransform(node, transform)
+        }
         return Birds[i].PathAt >= Birds[i].PathLength
     }
 
@@ -285,14 +304,18 @@ HellfeatherRavens
     bool Step(QuaxelWorld& world, vec3 player, float deltaSeconds)
     {
         for i : 0; i < Birds.Len; i++ {
-            vec3 at = Birds[i].Awake ? world.GetPosition(Birds[i].Node) | Spots[Math.Max(0, Birds[i].Spot)].Feet
+            vec3 at = Birds[i].Awake ? Birds[i].At | Spots[Math.Max(0, Birds[i].Spot)].Feet
             float distance = Math.Hypot(at.X - player.X, at.Z - player.Z)
             if !Birds[i].Awake {
                 if Birds[i].Spot >= 0 && distance < WakeRadius && !Wake(world, i) { return false }
                 continue
             }
             if distance > SleepRadius && Birds[i].State == 0 {
-                world.DestroyNode(Birds[i].Node)
+                if Birds[i].Node != 0 { world.DestroyNode(Birds[i].Node) }
+                else if Birds[i].Owned { Released += Birds[i].Key }
+                Birds[i].Node = 0
+                Birds[i].Visual = 0
+                Birds[i].Owned = false
                 Birds[i].Awake = false
                 continue
             }
@@ -315,19 +338,90 @@ HellfeatherRavens
         return false
     }
 
+    // The same for a bird the terrain held by key.
+    bool UnloadedKey(int key)
+    {
+        for bird : Birds {
+            if !bird.Awake || bird.Key != key || bird.Node != 0 { continue }
+            bird.Awake = false
+            bird.Owned = false
+            return true
+        }
+        return false
+    }
+
+    // Pops the keys of birds that slept or went while the terrain held them.
+    TakeReleased(int []& keys)
+    {
+        keys.Clear()
+        for key : Released { keys += key }
+        Released.Clear()
+    }
+
+    // After the engine has moved the nodes' clips on: each awake bird's
+    // clock moves on the same, and its model, if drawn, is set from it.
+    Advance(QuaxelWorld& world, float deltaSeconds)
+    {
+        for i : 0; i < Birds.Len; i++ {
+            if !Birds[i].Awake { continue }
+            QuaxelAnimator pose = Birds[i].Pose
+            world.AdvanceKept(pose, deltaSeconds)
+            Birds[i].Pose = pose
+            ShowClock(world, (int)i)
+        }
+    }
+
+    -ShowClock(QuaxelWorld& world, int i)
+    {
+        int visual = Birds[i].Visual
+        if visual == 0 || !world.Exists(visual) { return }
+        QuaxelAnimator pose = Birds[i].Pose
+        world.ShowAnimator(visual, pose)
+    }
+
+    // Starts a clip on its clock unless that clip is already playing.
+    -Play(QuaxelWorld& world, int i, string clip)
+    {
+        QuaxelAnimator pose = Birds[i].Pose
+        world.PlayOn(pose, clip)
+        Birds[i].Pose = pose
+        ShowClock(world, i)
+    }
+
+    -string ClipOf(QuaxelWorld& world, int i)
+    {
+        QuaxelAnimator pose = Birds[i].Pose
+        return world.ClipNameOf(pose)
+    }
+
     -bool Wake(QuaxelWorld& world, int i)
     {
-        Birds[i].Node = world.CreateNode()
+        Birds[i].At = Spots[Birds[i].Spot].Feet
         Birds[i].Owned = false
-        world.AttachTransform(Birds[i].Node, QuaxelTransform.Make(Spots[Birds[i].Spot].Feet, vec3(1.0, 1.0, 1.0)))
-        world.SetCatchesEffects(Birds[i].Node, false)
-        Birds[i].Visual = world.CreateChild(Birds[i].Node)
-        QuaxelTransform pose = QuaxelTransform.Make(vec3(0.0, (float)Height * Voxel * 0.5, 0.0), vec3(Voxel, Voxel, Voxel))
-        float turn = Random.Range(0.0, 6.2831853)
-        pose.FacingX = Math.Cos(turn)
-        pose.FacingZ = Math.Sin(turn)
-        world.AttachTransform(Birds[i].Visual, pose)
-        if !world.AttachAnimator(Birds[i].Visual, Animation) || !world.PlayClip(Birds[i].Visual, "idle") { return false }
+        if Birds[i].Key == 0 {
+            Serial++
+            Birds[i].Key = HellfeatherHoldKeys.Kind * HellfeatherHoldKeys.Raven + Serial
+        }
+        float turn = 0.0
+        if MakesNodes {
+            Birds[i].Node = world.CreateNode()
+            world.AttachTransform(Birds[i].Node, QuaxelTransform.Make(Birds[i].At, vec3(1.0, 1.0, 1.0)))
+            world.SetCatchesEffects(Birds[i].Node, false)
+            Birds[i].Visual = world.CreateChild(Birds[i].Node)
+            QuaxelTransform pose = QuaxelTransform.Make(vec3(0.0, (float)Height * Voxel * 0.5, 0.0), vec3(Voxel, Voxel, Voxel))
+            turn = Random.Range(0.0, 6.2831853)
+            pose.FacingX = Math.Cos(turn)
+            pose.FacingZ = Math.Sin(turn)
+            world.AttachTransform(Birds[i].Visual, pose)
+            if !world.AttachAnimator(Birds[i].Visual, Animation) || !world.PlayClip(Birds[i].Visual, "idle") { return false }
+            Birds[i].Pose = world.GetAnimator(Birds[i].Visual)
+        } else {
+            // The same draw as a drawn bird's turn, so the birds' rolls run the same.
+            turn = Random.Range(0.0, 6.2831853)
+            QuaxelAnimator clock = world.StartAnimator(Animation)
+            if !world.PlayOn(clock, "idle") { return false }
+            Birds[i].Pose = clock
+        }
         Birds[i].Awake = true
         Birds[i].State = 0
         Birds[i].SupportCheck = 0.2
@@ -350,7 +444,7 @@ HellfeatherRavens
 
     -Face(QuaxelWorld& world, int visual, vec3 direction)
     {
-        if direction.X == 0.0 && direction.Z == 0.0 { return }
+        if visual == 0 || !world.Exists(visual) || (direction.X == 0.0 && direction.Z == 0.0) { return }
         QuaxelTransform pose = world.GetTransform(visual)
         vec3 flat = Math.Normalize(vec3(direction.X, 0.0, direction.Z))
         pose.FacingX = flat.X
@@ -361,15 +455,15 @@ HellfeatherRavens
     -Fly(QuaxelWorld& world, int i, vec3 player, float deltaSeconds)
     {
         int visual = Birds[i].Visual
-        vec3 at = world.GetPosition(Birds[i].Node)
+        vec3 at = Birds[i].At
         if Birds[i].State == 0 {
             // Perched: caw now and then, and leave when she comes too close.
             Birds[i].Timer -= deltaSeconds
             if Birds[i].Timer <= 0.0 {
-                world.PlayClip(visual, "caw")
+                Play(world, i, "caw")
                 Birds[i].Timer = Random.Range(4.0, 11.0)
-            } else if world.CurrentClipName(visual) == "caw" && !Playing(world, visual) {
-                world.PlayClip(visual, "idle")
+            } else if ClipOf(world, i) == "caw" && !Birds[i].Pose.Playing {
+                Play(world, i, "idle")
             }
             // Startle immediately if the roof/perch voxels beneath the bird were destroyed.
             Birds[i].SupportCheck -= deltaSeconds
@@ -389,7 +483,7 @@ HellfeatherRavens
                     vec3 up = at + vec3(0.0, ClimbSpeed * 2.0, 0.0)
                     SetPath(i, up, up, up, up, 1)
                 }
-                world.PlayClip(visual, "fly")
+                Play(world, i, "fly")
                 return
             }
             // Boxed in on every side, it stays put.
@@ -397,7 +491,7 @@ HellfeatherRavens
                 Spots[Birds[i].Spot].Taken = false
                 Birds[i].Spot = -1
                 Birds[i].State = 1
-                world.PlayClip(visual, "fly")
+                Play(world, i, "fly")
             }
             return
         }
@@ -405,7 +499,7 @@ HellfeatherRavens
         if Birds[i].State == 1 {
             // Away from her, then somewhere to come down.
             if !arrived { return }
-            vec3 now = world.GetPosition(Birds[i].Node)
+            vec3 now = Birds[i].At
             int spot = FreeSpotNear(now, player)
             if spot >= 0 && PlanLanding(world, i, now, Spots[spot].Feet) {
                 Spots[spot].Taken = true
@@ -421,13 +515,13 @@ HellfeatherRavens
         if arrived {
             Birds[i].State = 0
             Birds[i].Timer = Random.Range(3.0, 9.0)
-            world.PlayClip(visual, "idle")
+            Play(world, i, "idle")
             return
         }
         vec3 target = Spots[Birds[i].Spot].Feet
-        vec3 left = target - world.GetPosition(Birds[i].Node)
-        if left.Length() < 1.2 { world.PlayClip(visual, "land") }
-        else { world.PlayClip(visual, "fly") }
+        vec3 left = target - Birds[i].At
+        if left.Length() < 1.2 { Play(world, i, "land") }
+        else { Play(world, i, "fly") }
     }
 
     // The nearest free spot that is not too close to the player.
@@ -504,82 +598,5 @@ HellfeatherRavens
             }
         }
         ravens.AddObstacle(world, volume, 0.0625, vec3(0.0, 0.0, 0.0))
-    }
-}
-T{
-    LinesThroughAModelAreBlocked()
-    {
-        QuaxelWorld world()
-        HellfeatherRavens ravens
-        HellfeatherRavens.AddTestCube(world, ravens)
-        T.IsTrue(ravens.Solid(world, vec3(0.0, 0.5, 0.0)))
-        T.IsFalse(ravens.Solid(world, vec3(0.0, 1.2, 0.0)))
-        T.IsFalse(ravens.Open(world, vec3(-2.0, 0.3, 0.0), vec3(2.0, 0.3, 0.0)))
-        T.IsTrue(ravens.Open(world, vec3(-2.0, 1.4, 0.0), vec3(2.0, 1.4, 0.0)))
-    }
-
-    ALandingCrossesOverWhatIsInTheWay()
-    {
-        QuaxelWorld world()
-        HellfeatherRavens ravens
-        HellfeatherRavens.AddTestCube(world, ravens)
-        HellfeatherRaven bird
-        ravens.Birds += bird
-        // From beside the cube to a perch on its far edge, at its top.
-        vec3 from = vec3(-3.0, 0.2, 0.0)
-        vec3 target = vec3(0.4, 1.0, 0.0)
-        T.IsTrue(ravens.PlanLanding(world, 0, from, target))
-        T.AreEqual(ravens.Birds[0].PathLength, 4)
-        vec3 at = from
-        for k : 0; k < 4; k++ {
-            vec3 next = ravens.Birds[0].Path[k]
-            T.IsTrue(ravens.Open(world, at, next))
-            at = next
-        }
-        T.IsTrue((at - target).Length() < 0.001)
-    }
-
-    ABirdAgainstAWallTakesOffAnotherWay()
-    {
-        QuaxelWorld world()
-        HellfeatherRavens ravens
-        HellfeatherRavens.AddTestCube(world, ravens)
-        HellfeatherRaven bird
-        ravens.Birds += bird
-        // Straight away from her is straight into the cube.
-        vec3 from = vec3(0.9, 0.0, 0.0)
-        T.IsTrue(ravens.PlanEscape(world, 0, from, vec3(3.0, 0.0, 0.0)))
-        T.IsTrue(ravens.Open(world, from, ravens.Birds[0].Path[0]))
-    }
-
-    EveryRavenSpotInTownCanBeLandedOn()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        T.IsTrue(game.Ravens.Spots.Len > 20)
-        for s : 0; s < game.Ravens.Spots.Len; s++ {
-            vec3 feet = game.Ravens.Spots[s].Feet
-            T.IsTrue(game.Ravens.PlanLanding(world, 0, feet + vec3(0.0, 15.0, 0.0), feet))
-        }
-    }
-
-    BuildingsMarkTheirOwnPerches()
-    {
-        QuaxelWorld world()
-        int volume = QuaxelAssets.LoadVoxelModel(world, "Assets/CrookedRaven.qvox")
-        T.IsTrue(volume >= 0)
-        T.AreEqual(world.VolumeSocketCount(volume), 3)
-        HellfeatherRavens ravens
-        vec3 base = vec3(10.0, 2.0, -4.0)
-        T.AreEqual(ravens.AddPerches(world, volume, 0.0625, base), 3)
-        T.AreEqual(ravens.Spots.Len, (long)3)
-        // Each perch is on the roof's ridge: high up, within the footprint.
-        ivec3 size = world.VolumeSize(volume)
-        for spot : ravens.Spots {
-            T.IsTrue(spot.Feet.Y > base.Y + (float)size.Y * 0.0625 * 0.6)
-            T.IsTrue(Math.Abs(spot.Feet.X - base.X) < (float)size.X * 0.0625 * 0.5)
-            T.IsTrue(Math.Abs(spot.Feet.Z - base.Z) < (float)size.Z * 0.0625 * 0.5)
-        }
     }
 }

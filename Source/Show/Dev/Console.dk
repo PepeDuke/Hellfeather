@@ -1,0 +1,453 @@
+// The same define as Source/Dev/Console.dk: a #define is seen only in its own file.
+#define CHEATS_ENABLED 1
+
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    HellfeatherConsole Console
+    -bool TildeKeyHeld
+
+    // Handles toggling (`~`) and typing inside the command line.
+    // Returns true while the console is open and owns keyboard input.
+    -bool StepConsole(QuaxelWorld& world, QuaxelInputState& input, float deltaSeconds)
+    {
+        // Online, the server decides everything: no cheats, no test mode.
+        Console.Online = PlaysOnline()
+        if Console.Online && TestMode { SetTestMode(false) }
+        bool tilde = input.Down[HellfeatherKeys.Tilde]
+        bool togglePressed = tilde && !TildeKeyHeld
+        TildeKeyHeld = tilde
+        if togglePressed {
+            Console.Toggle(input)
+            SyncConsoleKeys(input)
+            return Console.Open
+        }
+        if !Console.Open { return false }
+        string submitted = Console.StepInput(input, deltaSeconds)
+        if Length(submitted) > (long)0 { ExecuteConsoleCommand(world, submitted) }
+        SyncConsoleKeys(input)
+        return true
+    }
+
+    // One step of the console, for tests: StepConsole is protected.
+    bool StepConsoleForTest(QuaxelWorld& world, QuaxelInputState& input) { return StepConsole(world, input, 0.016) }
+
+    // Keeps edge-triggered gameplay keys synced while typing so releasing a
+    // letter right after closing the console does not toggle HUD panels.
+    -SyncConsoleKeys(QuaxelInputState& input)
+    {
+        InventoryKeyHeld = input.IsDown(QuaxelKey.I)
+        StatsKeyHeld = input.IsDown(QuaxelKey.C)
+        PassivesKeyHeld = input.IsDown(QuaxelKey.P)
+        RunesKeyHeld = input.IsDown(QuaxelKey.R)
+        QuestKeyHeld = input.IsDown(QuaxelKey.L)
+        LabelKeyHeld = input.IsDown(QuaxelKey.Alt)
+        ProbeKeyHeld = input.Down[HellfeatherKeys.F8]
+        ProbeWeightsKeyHeld = input.Down[HellfeatherKeys.F9]
+        ShiftHeld = input.IsDown(QuaxelKey.Shift)
+    }
+
+    // Parses and executes one command line, recording output in Console.Lines.
+    bool ExecuteConsoleCommand(QuaxelWorld& world, string line)
+    {
+        Console.AddLine("> " + line, HellfeatherConsole.EchoColor)
+        string [] tokens = HellfeatherConsole.SplitWords(line)
+        if tokens.Len == (long)0 { return false }
+        string cmd = HellfeatherConsole.NormalizeName(tokens[0])
+        if cmd == "clear" {
+            Console.Lines.Clear()
+            return true
+        }
+        if cmd == "help" {
+            Console.AddLine("Commands: help, clear, point, items [filter], give <item_name> [count], testmode [on|off]", HellfeatherConsole.InfoColor)
+            if !HellfeatherConsole.CheatsEnabled() {
+                Console.AddLine("Note: CHEATS_ENABLED is 0 (cheat commands disabled)", HellfeatherConsole.ErrorColor)
+            } else if PlaysOnline() {
+                Console.AddLine("Note: give and testmode work only offline", HellfeatherConsole.ErrorColor)
+            }
+            return true
+        }
+        if cmd == "point" {
+            return ExecutePointCommand(world)
+        }
+        if cmd == "items" {
+            string filter = tokens.Len >= (long)2 ? HellfeatherConsole.NormalizeName(tokens[1]) | ""
+            string row = ""
+            int shown = 0
+            int total = 0
+            for item : HellfeatherItems {
+                if item == HellfeatherItems.None { continue }
+                HellfeatherItemKind kind = HellfeatherItems.Get(item)
+                string formatted = HellfeatherConsole.NormalizeName(kind.Name)
+                if !HellfeatherConsole.ContainsText(formatted, filter) { continue }
+                total++
+                if shown < 12 {
+                    row = Length(row) == (long)0 ? formatted | row + ", " + formatted
+                    shown++
+                    if shown % 3 == 0 {
+                        Console.AddLine(row, HellfeatherConsole.InfoColor)
+                        row = ""
+                    }
+                }
+            }
+            if Length(row) > (long)0 { Console.AddLine(row, HellfeatherConsole.InfoColor) }
+            if total == 0 { Console.AddLine("No matching items", HellfeatherConsole.ErrorColor) }
+            else if total > shown { Console.AddLine("... " + QuaxelUi.FormatInt(total - shown) + " more (pass a filter, e.g. items rune)", HellfeatherConsole.InfoColor) }
+            return true
+        }
+        if (cmd == "give" || cmd == "testmode") && PlaysOnline() {
+            Console.AddLine("Cheats work only offline", HellfeatherConsole.ErrorColor)
+            return false
+        }
+        if cmd == "give" {
+            return ExecuteGiveCommand(world, tokens)
+        }
+        if cmd == "testmode" {
+            return ExecuteTestModeCommand(tokens)
+        }
+        Console.AddLine("Unknown command: " + tokens[0] + " (type help)", HellfeatherConsole.ErrorColor)
+        return false
+    }
+
+    // point: where she stands and the ground under the mouse, written as
+    // movie-script targets (point <x> <z>), for scripts such as
+    // Tests/Online/e2e.qshot. Also printed to the game's output.
+    -bool ExecutePointCommand(QuaxelWorld& world)
+    {
+        vec3 feet = PlayerPlace.Position
+        string realm = (string)Terrain.Realm.Name
+        string here = "point " + HellfeatherConsole.FormatTenths(feet.X) + " " + HellfeatherConsole.FormatTenths(feet.Z)
+        Console.AddLine("Her feet:  " + here + "   (" + realm + ")", HellfeatherConsole.InfoColor)
+        Print("POINT player " + here + " realm=" + realm)
+        int width = 0
+        int height = 0
+        int mouseX = 0
+        int mouseY = 0
+        vec3 ground = vec3(0.0, 0.0, 0.0)
+        if QuaxelPlatform.GetWindowSize(width, height) {
+            QuaxelPlatform.GetMousePosition(mouseX, mouseY)
+            if MouseGroundPoint(world, mouseX, mouseY, width, height, ground) {
+                string under = "point " + HellfeatherConsole.FormatTenths(ground.X) + " " + HellfeatherConsole.FormatTenths(ground.Z)
+                Console.AddLine("The mouse: " + under, HellfeatherConsole.InfoColor)
+                Print("POINT mouse " + under + " realm=" + realm)
+                return true
+            }
+        }
+        Console.AddLine("The mouse is not over the ground", HellfeatherConsole.ErrorColor)
+        return true
+    }
+
+    // The ground under a window pixel: the camera's ray through it, meeting the
+    // terrain (found from the plane at her height, then the ground there).
+    bool MouseGroundPoint(QuaxelWorld& world, int mouseX, int mouseY, int width, int height, vec3& outPoint)
+    {
+        if width <= 0 || height <= 0 || CameraNode == 0 || !world.Has(CameraNode, QuaxelComponents.Camera) { return false }
+        QuaxelCamera camera = world.GetCamera(CameraNode)
+        camera.UpdateBounds(width, height)
+        mat4 screen = camera.ViewProjection(world.WorldPosition(CameraNode))
+        if screen.Determinant() (0.0)== 0.0 { return false }
+        mat4 inv = screen.Inverse()
+        float ndcX = (float)mouseX / (float)width * 2.0 - 1.0
+        float ndcY = (float)mouseY / (float)height * 2.0 - 1.0
+        vec4 nearW = inv * vec4(ndcX, ndcY, 0.0, 1.0)
+        vec4 farW = inv * vec4(ndcX, ndcY, 1.0, 1.0)
+        vec3 ray = vec3(farW.X - nearW.X, farW.Y - nearW.Y, farW.Z - nearW.Z)
+        if Math.Abs(ray.Y) < 0.0001 { return false }
+        // Twice: the plane at her feet, then at the ground found there.
+        vec3 feet = PlayerPlace.Position
+        float planeY = feet.Y
+        vec3 hit = vec3(0.0, 0.0, 0.0)
+        for pass : 0; pass < 2; pass++ {
+            float t = (planeY - nearW.Y) / ray.Y
+            hit = vec3(nearW.X + ray.X * t, planeY, nearW.Z + ray.Z * t)
+            planeY = Terrain.GroundY(hit.X, hit.Z)
+        }
+        outPoint = vec3(hit.X, planeY, hit.Z)
+        return true
+    }
+
+    #if CHEATS_ENABLED != 0
+    {
+        -bool ExecuteGiveCommand(QuaxelWorld& world, string []& tokens)
+        {
+            if tokens.Len < (long)2 || tokens.Len > (long)3 {
+                Console.AddLine("Usage: give <item_name> [count]", HellfeatherConsole.ErrorColor)
+                return false
+            }
+            HellfeatherItems item = HellfeatherItems.None
+            if !HellfeatherConsole.FindItem(tokens[1], item) {
+                Console.AddLine("Unknown item: " + tokens[1] + " (try: items)", HellfeatherConsole.ErrorColor)
+                return false
+            }
+            int count = 1
+            if tokens.Len == (long)3 {
+                if !HellfeatherConsole.ParsePositiveInt(tokens[2], count) {
+                    Console.AddLine("Invalid count: " + tokens[2], HellfeatherConsole.ErrorColor)
+                    return false
+                }
+            }
+            vec3 player = PlayerPlace.Position
+            int spawned = 0
+            if item == HellfeatherItems.Gold {
+                if Ground.PlaceGold(world, count, DropSpotAround(player)) { spawned = count }
+            } else if item == HellfeatherItems.BlackFeather {
+                if Ground.PlaceFeathers(world, count, DropSpotAround(player)) { spawned = count }
+            } else {
+                int toSpawn = Math.Min(count, HellfeatherConsole.MaxGiveBurst)
+                for n : 0; n < toSpawn; n++ {
+                    if Ground.Place(world, item, DropSpotAround(player)) { spawned++ }
+                }
+            }
+            if spawned <= 0 {
+                Console.AddLine("Failed to spawn item on ground", HellfeatherConsole.ErrorColor)
+                return false
+            }
+            HellfeatherItemKind kind = HellfeatherItems.Get(item)
+            Console.AddLine("Spawned " + QuaxelUi.FormatInt(spawned) + "x " + kind.Name + " on the ground", HellfeatherConsole.OkColor)
+            return true
+        }
+
+        // `testmode` toggles; `testmode on` / `testmode off` set it.
+        -bool ExecuteTestModeCommand(string []& tokens)
+        {
+            bool enable = !TestMode
+            if tokens.Len == (long)2 {
+                string arg = HellfeatherConsole.NormalizeName(tokens[1])
+                if arg == "on" || arg == "1" { enable = true }
+                else if arg == "off" || arg == "0" { enable = false }
+                else {
+                    Console.AddLine("Usage: testmode [on|off]", HellfeatherConsole.ErrorColor)
+                    return false
+                }
+            } else if tokens.Len > (long)2 {
+                Console.AddLine("Usage: testmode [on|off]", HellfeatherConsole.ErrorColor)
+                return false
+            }
+            SetTestMode(enable)
+            if enable { Console.AddLine("Test mode ON: all abilities known, no mana costs", HellfeatherConsole.OkColor) }
+            else { Console.AddLine("Test mode OFF: abilities follow the rune board again", HellfeatherConsole.OkColor) }
+            return true
+        }
+
+        SetTestMode(bool enable)
+        {
+            TestMode = enable
+            Actions.Slots.KeepAll = enable
+            if enable {
+                for action : HellfeatherAction {
+                    if HellfeatherRunes.IsRuneSkill(action) { Actions.Slots.SetKnown(action, true) }
+                }
+                Actions.Slots.LearnedSeconds = 0.0
+            } else {
+                // Forget what the board does not grant; slots keep their actions.
+                for action : HellfeatherAction {
+                    if HellfeatherRunes.IsRuneSkill(action) { Actions.Slots.SetKnown(action, Runes.Board.PowerOf(action) > 0) }
+                }
+            }
+        }
+    }
+    #else
+    {
+        -bool ExecuteGiveCommand(QuaxelWorld& world, string []& tokens)
+        {
+            Console.AddLine("Cheats are disabled (CHEATS_ENABLED is 0)", HellfeatherConsole.ErrorColor)
+            return false
+        }
+
+        -bool ExecuteTestModeCommand(string []& tokens)
+        {
+            Console.AddLine("Cheats are disabled (CHEATS_ENABLED is 0)", HellfeatherConsole.ErrorColor)
+            return false
+        }
+
+        SetTestMode(bool enable) { }
+    }
+}
+T{
+    ConsoleOpensWithTildeAndGiveSpawnsItemsOnGround()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.IsFalse(game.Console.Open)
+        QuaxelInputState input
+        // Pressing `~` opens the command line and pauses the world.
+        input.Down[HellfeatherKeys.Tilde] = true
+        game.Simulate(world, input, 1)
+        T.IsTrue(game.Console.Open)
+        T.IsTrue(game.WorldPaused())
+        input.Down[HellfeatherKeys.Tilde] = false
+        game.Simulate(world, input, 1)
+        // `give health_potion` defaults to 1 item spawned on the ground near the player.
+        long groundBefore = game.Ground.Entries.Len
+        T.IsTrue(game.ExecuteConsoleCommand(world, "give health_potion"))
+        T.AreEqual(game.Ground.Entries.Len, groundBefore + (long)1)
+        T.AreEqual(game.Ground.Entries[(int)groundBefore].Item, HellfeatherItems.HealthPotion)
+        // `give fireball_rune 3` spawns 3 runes on the ground.
+        T.IsTrue(game.ExecuteConsoleCommand(world, "give fireball_rune 3"))
+        T.AreEqual(game.Ground.Entries.Len, groundBefore + (long)4)
+        for n : 1; n <= 3; n++ {
+            T.AreEqual(game.Ground.Entries[(int)groundBefore + n].Item, HellfeatherItems.RuneFireball)
+        }
+        // `give black_feather 7` spawns a stack of 7 feathers on the ground.
+        T.IsTrue(game.ExecuteConsoleCommand(world, "give black_feather 7"))
+        T.AreEqual(game.Ground.Entries.Len, groundBefore + (long)5)
+        T.AreEqual(game.Ground.Entries[(int)groundBefore + 4].Item, HellfeatherItems.BlackFeather)
+        T.AreEqual(game.Ground.Entries[(int)groundBefore + 4].Amount, 7)
+        // Also accepts enum snake_case and case-insensitive names.
+        HellfeatherItems found = HellfeatherItems.None
+        T.IsTrue(HellfeatherConsole.FindItem("Rune_Cleave", found))
+        T.AreEqual(found, HellfeatherItems.RuneCleave)
+        T.IsTrue(HellfeatherConsole.FindItem("eddas_quill_charm", found))
+        T.AreEqual(found, HellfeatherItems.EddasQuillCharm)
+        // Unknown item or invalid count fails cleanly without spawning.
+        long beforeBad = game.Ground.Entries.Len
+        T.IsFalse(game.ExecuteConsoleCommand(world, "give not_a_real_item"))
+        T.IsFalse(game.ExecuteConsoleCommand(world, "give health_potion 0"))
+        T.AreEqual(game.Ground.Entries.Len, beforeBad)
+        // Typing `give gold 5` via key events and pressing Enter spawns gold.
+        input.Down[HellfeatherKeys.A + 6] = true // g
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.A + 8] = true // i
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.A + 21] = true // v
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.A + 4] = true // e
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.Space] = true
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.A + 6] = true // g
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.A + 14] = true // o
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.A + 11] = true // l
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.A + 3] = true // d
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.Space] = true
+        game.Simulate(world, input, 1)
+        input.Clear()
+        input.Down[HellfeatherKeys.Zero + 5] = true // 5
+        game.Simulate(world, input, 1)
+        input.Clear()
+        T.AreEqual(game.Console.Buffer, "give gold 5")
+        input.Down[HellfeatherKeys.Enter] = true
+        game.Simulate(world, input, 1)
+        input.Clear()
+        T.AreEqual(game.Console.Buffer, "")
+        T.AreEqual(game.Ground.Entries.Len, beforeBad + (long)1)
+        T.AreEqual(game.Ground.Entries[(int)beforeBad].Item, HellfeatherItems.Gold)
+        T.AreEqual(game.Ground.Entries[(int)beforeBad].Amount, 5)
+        // `testmode` teaches every rune skill and spends no mana; `testmode off` undoes it.
+        T.IsFalse(game.Actions.Slots.Known[HellfeatherAction.Fireball])
+        T.IsTrue(game.ExecuteConsoleCommand(world, "testmode on"))
+        T.IsTrue(game.TestMode)
+        for action : HellfeatherAction {
+            if HellfeatherRunes.IsRuneSkill(action) { T.IsTrue(game.Actions.Slots.Known[action]) }
+        }
+        game.SyncRuneSkills()
+        T.IsTrue(game.Actions.Slots.Known[HellfeatherAction.Fireball])
+        game.PlayerMana = 0
+        T.IsTrue(game.Perform(HellfeatherAction.Fireball))
+        T.AreEqual(game.PlayerMana, 0)
+        T.IsTrue(game.ExecuteConsoleCommand(world, "testmode off"))
+        T.IsFalse(game.TestMode)
+        T.IsFalse(game.Actions.Slots.Known[HellfeatherAction.Fireball])
+        T.IsFalse(game.ExecuteConsoleCommand(world, "testmode maybe"))
+        // Escape closes the console without pausing the game.
+        input.Down[HellfeatherKeys.Escape] = true
+        game.Simulate(world, input, 1)
+        T.IsFalse(game.Console.Open)
+        T.AreEqual(game.Screen, HellfeatherScreen.Playing)
+    }
+
+    // Online the server decides what she has: no give, no test mode, and a
+    // test mode left on from offline play switches off.
+    CheatsWorkOnlyOffline()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.IsFalse(game.PlaysOnline())
+        T.IsTrue(game.ExecuteConsoleCommand(world, "testmode on"))
+        T.IsTrue(game.TestMode)
+        game.GameNetRole = QuaxelNetRole.Client
+        T.IsTrue(game.PlaysOnline())
+        long before = game.Ground.Entries.Len
+        T.IsFalse(game.ExecuteConsoleCommand(world, "give gold 500"))
+        T.AreEqual(game.Ground.Entries.Len, before)
+        T.IsFalse(game.ExecuteConsoleCommand(world, "testmode on"))
+        // The next step with the console takes test mode away.
+        QuaxelInputState input
+        input.Down[HellfeatherKeys.Tilde] = true
+        game.StepConsoleForTest(world, input)
+        T.IsFalse(game.TestMode)
+        T.IsTrue(game.Console.Online)
+        T.IsFalse(game.Console.CheatsOn())
+        T.IsFalse(game.Actions.Slots.Known[HellfeatherAction.Fireball])
+        // Commands that change nothing still work.
+        T.IsTrue(game.ExecuteConsoleCommand(world, "help"))
+        T.IsTrue(game.ExecuteConsoleCommand(world, "items rune"))
+    }
+
+    // The command-line shortcuts that give or move her are dropped online,
+    // and kept offline.
+    StartFlagsWorkOnlyOffline()
+    {
+        HellfeatherGame offline()
+        offline.HoardOnStart = true
+        offline.ElementsOnStart = true
+        offline.StartAt = "edda"
+        T.IsFalse(offline.DropOfflineOnlyFlags())
+        T.IsTrue(offline.HoardOnStart)
+        T.AreEqual(offline.StartAt, "edda")
+        HellfeatherGame online()
+        online.GameNetRole = QuaxelNetRole.Client
+        online.HoardOnStart = true
+        online.ElementsOnStart = true
+        online.StartAt = "edda"
+        online.Featherfall.Timer = 4.0
+        T.IsTrue(online.DropOfflineOnlyFlags())
+        T.IsFalse(online.HoardOnStart)
+        T.IsFalse(online.ElementsOnStart)
+        T.AreEqual(online.StartAt, "")
+        T.IsTrue(online.Featherfall.Timer > 4.0)
+    }
+
+    // A movie script's commands give items, levels and god mode: refused
+    // online, before they change anything.
+    MovieScriptsRunOnlyOffline()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelShotArgs give
+        give.Words += "give"
+        give.Words += "ring"
+        long before = game.Ground.Entries.Len
+        T.IsTrue(game.ShotCommand(world, give))
+        T.AreEqual(game.Ground.Entries.Len, before + (long)1)
+        game.GameNetRole = QuaxelNetRole.Client
+        QuaxelShotArgs again
+        again.Words += "give"
+        again.Words += "ring"
+        T.IsFalse(game.ShotCommand(world, again))
+        T.IsTrue(Length(again.Error) > 0)
+        T.AreEqual(game.Ground.Entries.Len, before + (long)1)
+        QuaxelShotArgs level
+        level.Words += "level"
+        level.Words += "30"
+        T.IsFalse(game.ShotSetup(level))
+        T.IsTrue(game.Passives.Level.Level < 30)
+        game.ShotGod = true
+        T.IsFalse(game.PlayerInvulnerable())
+    }
+}

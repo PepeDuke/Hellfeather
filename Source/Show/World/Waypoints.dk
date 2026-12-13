@@ -1,0 +1,256 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    // The hum's clip, 0 for silence.
+    int WaypointHum
+
+    // Starts whatever of the blue fire is not playing on its standing
+    // fireplace; slots may have been busy, as for the town's fires.
+    -BurnWaypoint(QuaxelWorld& world, int i)
+    {
+        // The logs sit three voxels up; the Feather Fire burns in its basket,
+        // high on the plinth; Orra's Crossing's hearth lifts a tall blue flame plume.
+        bool feathers = IsFeatherFire(i)
+        bool crossingHearth = IsCrossingHearth(i)
+        float rise = crossingHearth ? 21.0 * HellfeatherArt.FineVoxel | (feathers ? (float)ActTwoPieces.Tall[HellfeatherActTwoPiece.FeatherFire] * 2.0 * HellfeatherArt.FineVoxel * 0.8 | 3.0 * HellfeatherArt.FineVoxel)
+        vec3 point = Waypoints[i].Feet + vec3(0.0, rise, 0.0)
+        vec3 up = vec3(0.0, 1.0, 0.0)
+        // The fire moved since it was lit, as when the ground settled under it:
+        // start it again where it is, since effects collide where they began.
+        if world.IsEffectPlaying(Waypoints[i].Flame) && !(Waypoints[i].FireAt (0.05)== point) {
+            world.EndEffect(Waypoints[i].Flame)
+            world.EndEffect(Waypoints[i].Smoke)
+            Waypoints[i].Flame = -1
+            Waypoints[i].Smoke = -1
+        }
+        vec3 tint = crossingHearth ? vec3(0.24, 0.68, 1.0) | (feathers ? vec3(0.62, 0.30, 1.0) | vec3(0.25, 0.55, 1.0))
+        bool flameOut = !world.IsEffectPlaying(Waypoints[i].Flame)
+        bool smokeOut = !world.IsEffectPlaying(Waypoints[i].Smoke)
+        if flameOut || smokeOut {
+            Waypoints[i].FireAt = point
+            vec3 free = FreeFirePoint(world, point)
+            if flameOut { Waypoints[i].Flame = ShowEffect(world, crossingHearth ? HellfeatherWaypoints.CrossingBlueFlame() | (feathers ? HellfeatherWaypoints.FeatherFlame() | HellfeatherWaypoints.Flame()), free, up) }
+            if smokeOut { Waypoints[i].Smoke = ShowEffect(world, HellfeatherWaypoints.Smoke(), free + vec3(0.0, 0.5, 0.0), up) }
+        }
+        // A low hum around the fire, heard as she comes near.
+        if WaypointHum > 0 && Waypoints[i].HumNode == 0 {
+            int hum = world.CreateNode()
+            world.AttachTransform(hum, QuaxelTransform.Make(point, vec3(1.0, 1.0, 1.0)))
+            if world.SetAudioSource(hum, HellfeatherSounds.AreaSource()) { Waypoints[i].Hum = world.PlaySound(WaypointHum, hum, 0.35, true) }
+            Waypoints[i].HumNode = hum
+        }
+        // The light sits on the fireplace's own node and goes with it.
+        if Waypoints[i].LightNode != Waypoints[i].Node && Fires.EmitPointLights {
+            QuaxelPointLight light
+            // In the fireplace's voxels, from the middle of its box.
+            light.Offset = crossingHearth ? vec3(0.0, 18.0, 0.0) | vec3(0.0, 4.0, 0.0)
+            light.CastShadows = true
+            light.Radius = crossingHearth ? 11.5 | 7.0
+            light.Intensity = crossingHearth ? 44.0 | 26.0
+            light.Color = tint
+            world.SetPointLight(Waypoints[i].Node, light)
+            Waypoints[i].LightNode = Waypoints[i].Node
+        }
+    }
+}
+T{
+    // Ground streaming in far off as she walks does not put out a lit fire: a
+    // chunk mid-build elsewhere used to quench it every step, so its quick
+    // flame never showed while its slow smoke lingered.
+    ALitFireKeepsBurningWhileFarGroundStreams()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int hill = -1
+        for i : 0; i < game.Waypoints.Len; i++ {
+            if game.Waypoints[i].Name == "Orra's Hill" { hill = (int)i }
+        }
+        T.IsTrue(hill >= 0)
+        vec3 fire = game.Waypoints[hill].Feet
+        int calls = 0
+        while !game.Terrain.IsReadyWithin(fire, 1) && calls < 4000 {
+            T.IsTrue(game.Terrain.Stream(world, fire, 100000))
+            calls++
+        }
+        game.LightWaypoint(hill)
+        game.StepWaypoints(world, fire)
+        int flame = game.Waypoints[hill].Flame
+        T.IsTrue(world.IsEffectPlaying(flame))
+        // Start a chunk far away and leave it half built.
+        vec3 far = fire + vec3(60.0, 0.0, 0.0)
+        steps : 0
+        while game.Terrain.IsReadyWithin(fire, 1) && steps < 200 {
+            T.IsTrue(game.Terrain.Stream(world, far, 50))
+            steps++
+        }
+        T.IsFalse(game.Terrain.IsReadyWithin(fire, 1))
+        game.StepWaypoints(world, fire)
+        T.AreEqual(game.Waypoints[hill].Flame, flame)
+        T.IsTrue(world.IsEffectPlaying(flame))
+    }
+
+    // Ravenford's fireplace is the terrain's, laid out at its fixed point: its
+    // fire burns on the fireplace's node, goes out when that chunk is evicted
+    // and burns again when it is built once more.
+    TheTownFireLivesAndDiesWithItsChunk()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        vec3 town = game.Waypoints[0].Feet
+        game.StepWaypoints(world, town)
+        int placement = game.Waypoints[0].Placement
+        T.IsTrue(placement >= 0)
+        T.AreEqual(game.Terrain.Placements[placement].Site, -1)
+        T.AreEqual(game.Terrain.Placements[placement].Volume, game.Landmarks.Fireplace)
+        int node = game.Waypoints[0].Node
+        T.IsTrue(node != 0)
+        T.AreEqual(node, game.Terrain.PlacementNodeOf(placement))
+        int flame = game.Waypoints[0].Flame
+        T.IsTrue(world.IsEffectPlaying(flame))
+        // Far off, the town's chunk goes and its fire with it.
+        vec3 far = town + vec3(200.0, 0.0, 0.0)
+        int calls = 0
+        while !game.Terrain.IsReady(far) && calls < 4000 {
+            T.IsTrue(game.Terrain.Stream(world, far, 100000))
+            calls++
+        }
+        game.StepWaypoints(world, far)
+        T.AreEqual(game.Waypoints[0].Node, 0)
+        // Put out: it stops making flame, and what is in the air fades.
+        T.AreEqual(game.Waypoints[0].Flame, -1)
+        // Back in town it stands and burns again, on its new node.
+        calls = 0
+        while !game.Terrain.IsReady(town) && calls < 4000 {
+            T.IsTrue(game.Terrain.Stream(world, town, 100000))
+            calls++
+        }
+        game.StepWaypoints(world, town)
+        T.AreEqual(game.Waypoints[0].Node, game.Terrain.PlacementNodeOf(placement))
+        T.IsTrue(game.Waypoints[0].Node != 0)
+        T.IsTrue(world.IsEffectPlaying(game.Waypoints[0].Flame))
+    }
+
+    TheFenmarchFiresArePlacedWithTheTerrainClearOfItsBuildings()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int generated = 0
+        for waypoint : game.Waypoints {
+            if waypoint.Realm != HellfeatherRealm.Fenmarch || waypoint.Name == "Ravenford" { continue }
+            T.IsTrue(waypoint.Zone >= 0)
+            int site = game.Terrain.WaypointSiteOf(waypoint.Zone)
+            T.IsTrue(site >= 0 && game.Terrain.WaypointPlacement(site) >= 0)
+            generated++
+        }
+        T.AreEqual(generated, 5)
+        // Each fireplace keeps its clearance from every other model in its clearing.
+        for i : 0; i < game.Terrain.Placements.Len; i++ {
+            if game.Terrain.Placements[i].Volume != game.Terrain.WaypointFire { continue }
+            for j : 0; j < game.Terrain.Placements.Len; j++ {
+                if j == i || game.Terrain.Placements[j].Site != game.Terrain.Placements[i].Site { continue }
+                int dx = Math.Abs(game.Terrain.Placements[j].Column - game.Terrain.Placements[i].Column)
+                int dz = Math.Abs(game.Terrain.Placements[j].Row - game.Terrain.Placements[i].Row)
+                T.IsTrue(dx >= HellfeatherTerrain.WaypointHalf || dz >= HellfeatherTerrain.WaypointHalf)
+            }
+        }
+    }
+
+    // Ravenford's fire, Orra's Crossing's Blue Fire Waypoint, and her Home fire burn
+    // from the start; the rest are cold until she comes near one.
+    EveryKeyPlaceHasAFireAndOnlyTownsBurns()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.AreEqual(game.Waypoints.Len, (long)13)
+        T.IsTrue(game.Waypoints[0].Lit)
+        // Orra's Crossing's sanctuary hub fire and her Home fire burn from the start too.
+        int home = game.HomeWaypoint()
+        T.IsTrue(game.Waypoints[home].Lit)
+        int crossing = -1
+        for i : 0; i < game.Waypoints.Len; i++ {
+            if game.Waypoints[i].Name == OrrasCrossing.WaypointName { crossing = (int)i }
+        }
+        T.IsTrue(crossing >= 0)
+        T.IsTrue(game.Waypoints[crossing].Lit)
+        for i : 1; i < game.Waypoints.Len; i++ {
+            if i != home && i != crossing { T.IsFalse(game.Waypoints[i].Lit) }
+        }
+    }
+
+    // The list runs in the order the road reaches the fires: Ravenford first,
+    // then the Fenmarch's places by passes from town.
+    TheWaypointsRunInTheOrderTheRoadReachesThem()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.AreEqual(game.Waypoints[0].Name, "Ravenford")
+        int last = -1
+        for waypoint : game.Waypoints {
+            if waypoint.Realm != HellfeatherRealm.Fenmarch || waypoint.Name == "Ravenford" { continue }
+            int depth = -1
+            for zone : HellfeatherZone {
+                if HellfeatherZoneNames.Name(zone) != waypoint.Name { continue }
+                int site = game.Terrain.WaypointSiteOf(zone)
+                if site >= 0 { depth = game.Terrain.Layout.Sites[site].Depth }
+            }
+            T.IsTrue(depth >= last)
+            last = depth
+        }
+    }
+
+    // Walking up to a cold fire lights it, and from town she can then travel
+    // to it and arrive beside it.
+    WalkingUpLightsAFireAndTownCanTravelThere()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int ford = -1
+        for i : 0; i < game.Waypoints.Len; i++ {
+            if game.Waypoints[i].Name == "The Ford Road" { ford = (int)i }
+        }
+        T.IsTrue(ford >= 0)
+        vec3 near = game.Waypoints[ford].Feet
+        int calls = 0
+        while !game.Terrain.IsReady(near) && calls < 2000 {
+            T.IsTrue(game.Terrain.Stream(world, near, 100000))
+            calls++
+        }
+        HellfeatherActOne.Stand(game, world, near.X, near.Z, 2)
+        // Placed with the terrain, it stands on open ground: walkable all round
+        // its fireplace, which itself blocks its own few columns.
+        T.IsTrue(game.Waypoints[ford].Placement >= 0)
+        vec3 fire = game.Waypoints[ford].Feet
+        int open = 0
+        for step : 0; step < 8; step++ {
+            float angle = (float)step * 0.7853982
+            if !game.Terrain.CircleBlocked(fire.X + Math.Cos(angle) * 1.5, fire.Z + Math.Sin(angle) * 1.5, 0.3) { open++ }
+        }
+        T.IsTrue(open >= 6)
+        HellfeatherActOne.Stand(game, world, fire.X + 1.0, fire.Z + 1.0, 2)
+        T.IsTrue(game.Waypoints[ford].Lit)
+        // Back in town, the town's fire offers the Ford Road.
+        T.IsTrue(game.TravelToWaypoint(world, 0))
+        T.IsTrue(game.InTown(game.PlayerPlace.Position))
+        game.StepWaypoints(world, game.PlayerPlace.Position)
+        int townSpot = game.SpotOfWaypoint(0)
+        T.IsTrue(townSpot >= 0)
+        game.UseWaypoint(townSpot)
+        T.IsTrue(game.WaypointWindow.Open)
+        T.AreEqual(game.WaypointWindow.Tab, 0)
+        T.IsTrue(game.WaypointWindow.CountOn(0) >= 2)
+        game.WaypointWindow.Chosen = ford
+        game.ApplyWaypointChoice(world)
+        T.IsFalse(game.WaypointWindow.Open)
+        // The journey waits for the loading screen to be drawn.
+        T.IsTrue(game.TravelPending())
+        game.RunPendingTravel(world)
+        T.IsFalse(game.TravelPending())
+        vec3 there = game.PlayerPlace.Position
+        T.IsTrue(Math.Hypot(there.X - fire.X, there.Z - fire.Z) < 4.0)
+    }
+}

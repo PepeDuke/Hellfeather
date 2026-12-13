@@ -1,0 +1,1814 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    int CameraNode
+    HellfeatherBenchmark Benchmark
+    -bool MouseHeld
+    -bool RightMouseHeld
+    -bool [9] SlotKeysHeld
+    -bool InventoryKeyHeld
+    -bool StatsKeyHeld
+    -bool PassivesKeyHeld
+    -bool RunesKeyHeld
+    -bool QuestKeyHeld
+    -bool LabelKeyHeld
+    bool ShiftHeld
+    HellfeatherStatsScreen StatsScreen
+    HellfeatherQuestLog QuestLog
+    HellfeatherFpsCounter Fps
+    HellfeatherGlobes Globes
+    HellfeatherHudVoxels HudVoxels
+    HellfeatherFires Fires
+    HellfeatherSounds Sfx
+
+    // Window size in pixels asked for with --res; 0 keeps the default.
+    int RequestedWidth = 0
+    int RequestedHeight = 0
+
+    // The window opens at --res, else the benchmark's size, else the
+    // resolution saved in Options, else 960 x 540. Prepare loads the options
+    // before the window opens, so the saved size is known by then.
+    int WindowWidth()
+    {
+        if RequestedWidth > 0 { return RequestedWidth }
+        if Benchmark.Enabled { return 1920 }
+        int width = 960
+        int height = 540
+        if !Capture.Enabled { Options.Settings.SavedSize(width, height) }
+        return width
+    }
+    int WindowHeight()
+    {
+        if RequestedHeight > 0 { return RequestedHeight }
+        if Benchmark.Enabled { return 1080 }
+        int width = 960
+        int height = 540
+        if !Capture.Enabled { Options.Settings.SavedSize(width, height) }
+        return height
+    }
+
+    string WindowTitle() { return "Hellfeather" }
+
+    // The logo, written by Tools/Models/logo.py --icon.
+    string WindowIcon() { return "Assets/Hellfeather.ico" }
+
+    // The benchmark measures drawn frames, so minimizing must not pause it.
+    bool IsBenchmarkEnabled() { return Benchmark.Enabled }
+
+    // Experimental DDGI can briefly brighten shadows around moving characters.
+    -bool ProbeWeightsKeyHeld
+    -bool ProbeKeyHeld
+    bool DebugProbePositions
+    bool UseDdgi = false
+    bool UniformProbeUpdates
+
+    bool Prepare(QuaxelWorld& world) { return PrepareSim(world) }
+
+    -PrepareView(QuaxelWorld& world)
+    {
+        world.DebugProbePositions = DebugProbePositions
+        world.Ddgi = UseDdgi
+        world.UniformProbeUpdates = UniformProbeUpdates
+    }
+
+    -SeedShownFeathers(uint seed) { FallingFeathers.SeedWith(seed) }
+
+    // Sounds, saved options, the fire and waypoint loops and the music.
+    -PrepareFront(QuaxelWorld& world)
+    {
+        if Presents() { Sfx.Load(world) }
+        PrepareMark("sounds")
+        // Saved loudness and resolution, from the menu's Options. The window
+        // opens at the saved resolution (WindowWidth); a restart (Online Play,
+        // picking a character, logging out) keeps the window as it is.
+        if Presents() {
+            Options.Settings.Load()
+            Options.Settings.Apply(world)
+            if !Benchmark.Enabled { Options.Settings.ApplyFrameRate() }
+        }
+        PrepareMark("options")
+        if Presents() {
+            Fires.Crackle = world.LoadSound(HellfeatherSounds.FireLoop)
+            WaypointHum = world.LoadSound(HellfeatherSounds.WaypointLoop)
+        }
+        PrepareMark("loops")
+        if Presents() { StartMusic(world) }
+        PrepareMark("music")
+    }
+
+    // Online, she logs in while the world is built behind the form.
+    -bool StagesOnline() { return GameNetRole == QuaxelNetRole.Client && Screen == HellfeatherScreen.MainMenu && Length(ConnectHost) > 0 && HasOnlineClientSupport() }
+
+    -bool SpawnView(QuaxelWorld& world) { return SpawnCamera(world) && (!Presents() || SpawnGlobes(world)) }
+
+    // What follows a world built ready: the screen she starts on, the
+    // benchmark's lights and the connection online.
+    -bool FinishPrepare(QuaxelWorld& world)
+    {
+        bool ready = true
+        // A game started straight into play, as after picking a character, has begun.
+        if ready && Screen == HellfeatherScreen.Playing {
+            Started = true
+            // A new character is listed from the start.
+            if ActiveSlot > 0 && LoadSlot == 0 { SaveCharacter() }
+        }
+        if ready && Screen == HellfeatherScreen.MainMenu { ready = EnterMainMenu(world) }
+        if ready && Benchmark.Enabled && Benchmark.LightCount >= 0 {
+            Fires.EmitPointLights = false
+            Benchmark.PlaceLights(world, world.WorldPosition(PlayerNode))
+        }
+        if ready && Length(ConnectHost) > 0 && HasOnlineClientSupport() {
+            OnlineClientConnect(world)
+        }
+        return ready
+    }
+
+    // Sells the item a Shift-click in the bag put on the cursor, as if it had
+    // been carried over to the shop.
+    ApplyQuickSell()
+    {
+        if !Inventory.QuickSellRequest { return }
+        Inventory.QuickSellRequest = false
+        Shop.SellRequest = true
+        ApplyShopRequests()
+    }
+
+    // Carries out the buy or sell the shop window asked for this frame.
+    ApplyShopRequests()
+    {
+        int index = Shop.BuyRequest
+        bool sell = Shop.SellRequest
+        bool reroll = Shop.RerollRequest
+        Shop.BuyRequest = -1
+        Shop.SellRequest = false
+        Shop.RerollRequest = false
+        if reroll && Shop.Shop.ForFeathers {
+            if Purse() < HellfeatherShop.RerollPrice { Shop.Say("Not enough feathers") }
+            else {
+                grant : SettleAmount(HellfeatherGrantKind.HoardReroll, 0)
+                Shop.Shop.RerollHoardSeeded(grant.Seed)
+                Sfx.Queue(HellfeatherSound.UiPanel)
+                Banner.Show("The ravens bring new bundles", 2.0)
+            }
+        }
+        if index >= 0 {
+            HellfeatherShopResult quote = Shop.Shop.Quote(index, Purse())
+            if quote == HellfeatherShopResult.TooPoor { Shop.Say(Shop.Shop.ForFeathers ? "Not enough feathers" | "Not enough gold") }
+            else if quote == HellfeatherShopResult.Done && Shop.Shop.ForFeathers { BuyFromHoard(index) }
+            else if quote == HellfeatherShopResult.Done {
+                item : Shop.Shop.Stock[index].Item
+                mods : Shop.Shop.Stock[index].Mods
+                // Portals go to their count, not the bag.
+                if item == HellfeatherItems.RavenPortal {
+                    if Inventory.Items.AddPortals(1) {
+                        Settle(HellfeatherGrantKind.ShopBuy, item, mods, 0)
+                        Shop.Shop.Take(index)
+                    } else {
+                        Shop.Say("You carry all the portals you can")
+                    }
+                } else if Inventory.Items.AddWith(item, mods) {
+                    Settle(HellfeatherGrantKind.ShopBuy, item, mods, 0)
+                    Shop.Shop.Take(index)
+                    TradeSound()
+                } else {
+                    Shop.Say("No room in your bag")
+                }
+            }
+        }
+        if sell && Shop.Shop.ForFeathers { SellAtHoard() }
+        else if sell && Inventory.Items.Held == HellfeatherItems.BlackFeather && BuysFeathers() { SellFeathers() }
+        else if sell {
+            // The shelf takes it; what she is paid is the rules' price.
+            int paid = Shop.Shop.ReceiveWith(Inventory.Items.Held, Inventory.Items.HeldMods)
+            if paid > 0 {
+                Settle(HellfeatherGrantKind.ShopSell, Inventory.Items.Held, Inventory.Items.HeldMods, 0)
+                Inventory.Items.ClearHeld()
+                TradeSound()
+            }
+        }
+    }
+
+    // A child of the player, so it follows the player and keeps it centered.
+    // Equal offsets give a 45-degree yaw and about 35.3 degrees of elevation.
+    -bool SpawnCamera(QuaxelWorld& world)
+    {
+        if PlayerNode == 0 && CameraAnchor == 0 {
+            CameraAnchor = world.CreateNode()
+            world.AttachTransform(CameraAnchor, PlayerPlace)
+        }
+        CameraNode = world.CreateChild(CameraParent())
+        world.AttachTransform(CameraNode, QuaxelTransform.Make(vec3(20.0, 20.0, 20.0), vec3(1.0, 1.0, 1.0)))
+        float extent = ViewHalfExtent()
+        float playerTop = HellfeatherWarrior.Height * HellfeatherWarrior.VoxelSize
+        float margin = 1.05
+        QuaxelCamera camera
+        camera.Direction = vec3(-1.0, -1.0, -1.0)
+        camera.Up = vec3(0.0, 1.0, 0.0)
+        // Shows a square of ground centered on the player.
+        camera.FrameHalfWidth = extent * Math.Sqrt(2.0) * margin
+        camera.FrameHalfHeight = (extent + playerTop) * 2.0 / Math.Sqrt(6.0) * margin
+        // Well behind the eye, to leave room for the globes in front of the world.
+        camera.Near = -40.0
+        camera.Far = 80.0
+        world.AttachCamera(CameraNode, camera)
+        return world.SetActiveCamera(CameraNode)
+    }
+
+    -bool SpawnGlobes(QuaxelWorld& world)
+    {
+        if !Globes.Spawn(world, CameraNode) || !HudVoxels.Spawn(world, CameraNode) { return false }
+        Globes.Anchor(world, WindowWidth(), WindowHeight(), WindowWidth())
+        return true
+    }
+
+    FixedStep(QuaxelWorld& world, QuaxelInputState& input, float deltaSeconds)
+    {
+        StepsSimulated++
+        if Benchmark.Enabled { Benchmark.Step(input) }
+        // Typed keys wait only for a text field; with none open they go.
+        if !TextFieldOpen() { QuaxelPlatform.ClearTextEvents() }
+        if Building {
+            StepWhileBuilding(world, input, deltaSeconds)
+            return
+        }
+        // Online, a trip's new ground is built a piece a step behind the
+        // loading screen, so her connection keeps going while it builds.
+        if TripPending && GameNetRole == QuaxelNetRole.Client {
+            StepClientTrip(world)
+            OnlineClientAfterTick(world, deltaSeconds)
+            return
+        }
+        // The main menu and the pause menu hold the game still.
+        if Presents() { StepMusicPalette(world) }
+        if StepScreens(world, input, deltaSeconds) { return }
+        // A cutscene holds the game still and has every key to itself.
+        if Cutscene.Playing {
+            StepCutscene(world, input, deltaSeconds)
+            ViewTerrainFromCamera(world)
+            return
+        }
+        int activeCamera = world.ActiveCamera
+        if activeCamera == 0 { return }
+        if StepConsole(world, input, deltaSeconds) { return }
+        bool probeKey = input.Down[HellfeatherKeys.F8]
+        if world.Ddgi && probeKey && !ProbeKeyHeld { world.DebugProbePositions = !world.DebugProbePositions }
+        ProbeKeyHeld = probeKey
+        bool weightsKey = input.Down[HellfeatherKeys.F9]
+        if world.Ddgi && weightsKey && !ProbeWeightsKeyHeld { world.DebugProbeWeights = !world.DebugProbeWeights }
+        ProbeWeightsKeyHeld = weightsKey
+        bool netOverlayKey = input.Down[HellfeatherKeys.F10]
+        if netOverlayKey && !NetOverlayKeyHeld { ShowNetOverlay = !ShowNetOverlay }
+        NetOverlayKeyHeld = netOverlayKey
+        if GameNetRole == QuaxelNetRole.Client { OnlineClientPump(world) }
+        // Puts on whatever she equipped since the last step.
+        for controller : Controllers {
+            DressPlayer(world, controller.VisualNode)
+            controller.UpperVisualNode = Wardrobe.UpperNode
+        }
+        // A close-up conversation takes the keys and holds her still.
+        bool talking = InCloseUp()
+        // Before the step, which a reply chosen with a digit may end.
+        bool conversing = Talk.Open
+        StepTalk(input, deltaSeconds)
+        bool inventoryKey = input.IsDown(QuaxelKey.I)
+        if inventoryKey && !InventoryKeyHeld && !talking { ToggleHudPanel(HellfeatherHudPanel.Inventory) }
+        InventoryKeyHeld = inventoryKey
+        bool statsKey = input.IsDown(QuaxelKey.C)
+        if statsKey && !StatsKeyHeld && !talking { ToggleHudPanel(HellfeatherHudPanel.Stats) }
+        StatsKeyHeld = statsKey
+        bool passivesKey = input.IsDown(QuaxelKey.P)
+        if passivesKey && !PassivesKeyHeld && !talking { ToggleHudPanel(HellfeatherHudPanel.Passives) }
+        PassivesKeyHeld = passivesKey
+        bool runesKey = input.IsDown(QuaxelKey.R)
+        if runesKey && !RunesKeyHeld && !talking { ToggleHudPanel(HellfeatherHudPanel.Runes) }
+        RunesKeyHeld = runesKey
+        bool questKey = input.IsDown(QuaxelKey.L)
+        if questKey && !QuestKeyHeld && !talking { ToggleHudPanel(HellfeatherHudPanel.Quests) }
+        QuestKeyHeld = questKey
+        // Alt shows or hides the titles of items on the ground.
+        bool labelKey = input.IsDown(QuaxelKey.Alt)
+        if labelKey && !LabelKeyHeld && !talking { Ground.ShowLabels = !Ground.ShowLabels }
+        LabelKeyHeld = labelKey
+        // Shift sells from the bag and goes straight to a merchant's shop.
+        ShiftHeld = input.IsDown(QuaxelKey.Shift)
+        if !talking { StepMapKey(input) }
+        StepQuayBoardKeys(input, PlayerPlace.Position)
+        HellfeatherIntent intent = ReadIntent(world, input, talking, talking || conversing || Talk.Open)
+        if !SimStep(world, intent, deltaSeconds) { return }
+        if GameNetRole == QuaxelNetRole.Client { OnlineClientAfterTick(world, deltaSeconds) }
+        HellfeatherCpuSections.Mark(HellfeatherCpuSections.EnemiesCutscenesAndTerrainView)
+        CheckCutsceneVolumes(world)
+        PlayCutsceneOnStart(world)
+        ViewTerrainFromCamera(world)
+    }
+
+    // The terrain is drawn from the active camera's point of view: the play
+    // camera's in play, a cutscene's own around what it looks at while one
+    // plays. It changes only when the camera turns, as at a cut.
+    -ViewTerrainFromCamera(QuaxelWorld& world)
+    {
+        int camera = world.ActiveCamera
+        if camera == 0 { return }
+        QuaxelCamera view = world.GetCamera(camera)
+        vec3 focus = Cutscene.Playing ? Cutscene.Aim | PlayerPlace.Position
+        if !Terrain.ViewFrom(world, view.Forward(), focus) { Print("Terrain view failed") }
+    }
+
+    // Her models' `call` lines: footstep from lower body, and swing_start /
+    // swing_whoosh from upper body through her attack and cleave.
+    AnimationCall(QuaxelWorld& world, QuaxelAnimationCall call)
+    {
+        for controller : Controllers {
+            if controller.VisualNode != call.Node && controller.UpperVisualNode != call.Node { continue }
+            Sfx.SetSpace(world, HellfeatherSounds.SpaceOf(Terrain.Realm))
+            if call.Name == "footstep" {
+                vec3 feet = PlayerPlace.Position
+                ShowFootstep(world, HellfeatherSounds.Footing(Terrain.SurfaceAt(feet.X, feet.Z), HellfeatherRealm.IsBelow(Terrain.Realm)))
+            }
+            else if call.Name == "swing_start" {
+                ShowSwing(world, HellfeatherSwing.Start, WeaponCategory())
+            }
+            else if call.Name == "swing_whoosh" {
+                ShowSwing(world, HellfeatherSwing.Whoosh, WeaponCategory())
+            }
+            return
+        }
+        // An enemy's `call attack` just before its blow, `call death` as it falls.
+        bool death = call.Name == "death"
+        if !death && call.Name != "attack" { return }
+        for enemy : Enemies {
+            if enemy.VisualNode != call.Node || enemy.Node == 0 { continue }
+            kind : Spawner.Table.Kinds[enemy.Kind]
+            ShowEnemyVoice(world, enemy.Node, kind.Voice, kind.VoicePitch, death)
+            return
+        }
+    }
+
+    markup BuildUi() { return HellfeatherHud.Build() }
+
+    ConfigureUi(QuaxelUi& ui) { ui.FitPixels(HellfeatherHud.GridWidth, HellfeatherHud.GridHeight) }
+
+    // The left button uses the Left slot, unless the click belongs to a panel or an item.
+    SampleAttack(int mouseX, int mouseY, bool held)
+    {
+        if held && !MouseHeld && !ClickTaken(mouseX, mouseY) { RequestSlot(HellfeatherActionSlot.Left) }
+        MouseHeld = held
+    }
+
+    SampleRightClick(int mouseX, int mouseY, bool held)
+    {
+        if held && !RightMouseHeld && !ClickTaken(mouseX, mouseY) { RequestSlot(HellfeatherActionSlot.Right) }
+        RightMouseHeld = held
+    }
+
+    // Items on the ground do not count: only a left click picks one up, and
+    // ClickWorld decides whether it does.
+    -bool ClickTaken(int mouseX, int mouseY)
+    {
+        return Inventory.Captures(mouseX, mouseY) || StatsScreen.Captures(mouseX, mouseY) || Passives.Captures(mouseX, mouseY) || Runes.Captures(mouseX, mouseY) || QuestLog.Captures(mouseX, mouseY) || Shop.Captures(mouseX, mouseY) || Stash.Captures(mouseX, mouseY) || Actions.Captures(mouseX, mouseY) || People.Hovered >= 0 || Talk.Captures(mouseX, mouseY) || WaypointWindow.Captures(mouseX, mouseY)
+    }
+
+    // Decides what a click on the world means. Holding an item drops it, and a
+    // click on an item takes it, so neither of them also swings the axe.
+    ClickWorld(QuaxelWorld& world, int mouseX, int mouseY, bool held)
+    {
+        bool pressed = held && !MouseHeld
+        if pressed && ClickTaken(mouseX, mouseY) { ShowSound(world, HellfeatherSound.UiClick) }
+        // An item in reach takes the click. One out of reach does not, so the
+        // click still swings rather than being lost.
+        bool taking = Ground.Hovered >= 0 && Ground.InReach(Ground.Hovered, PlayerPlace.Position)
+        if taking { MouseHeld = held }
+        else { SampleAttack(mouseX, mouseY, held) }
+        if !pressed || PlayerHealth <= 0 { return }
+        if Inventory.Items.Held != HellfeatherItems.None {
+            if !Inventory.OverPanel(mouseX, mouseY) && !StatsScreen.OverPanel(mouseX, mouseY) && !Passives.OverPanel(mouseX, mouseY) && !Runes.OverPanel(mouseX, mouseY) && !QuestLog.OverPanel(mouseX, mouseY) && !Shop.OverPanel(mouseX, mouseY) && !Stash.OverPanel(mouseX, mouseY) && !RewardWindow.OverPanel(mouseX, mouseY) && !Actions.OverBar(mouseX, mouseY) { DropHeld(world) }
+            return
+        }
+        if Talk.Captures(mouseX, mouseY) { return }
+        if Ground.Hovered >= 0 { TakeFromGround(world, Ground.Hovered) }
+        else if People.Hovered >= 0 && People.InReach(People.Hovered, PlayerPlace.Position) { UseOrTrade(world, People.Hovered) }
+    }
+
+    // A click on a spot in reach. With Shift, a merchant who trades with her
+    // opens their shop at once instead of the conversation.
+    UseOrTrade(QuaxelWorld& world, int spot)
+    {
+        HellfeatherPerson person = People.Spots[spot].Person
+        if ShiftHeld && People.Spots[spot].Kind == HellfeatherSpotKind.Person && Sells(person) {
+            if person == HellfeatherPerson.Edda { TendWounds(world) }
+            OpenShop(HellfeatherMerchants.Of(person))
+            return
+        }
+        // A way to another level waits until the loading screen is up.
+        if SpotTravels(spot) {
+            PendingTravelSpot = spot
+            BeginPendingTravel()
+            return
+        }
+        Use(world, spot)
+    }
+
+    ToggleHudPanel(HellfeatherHudPanel panel)
+    {
+        Sfx.Queue(HellfeatherSound.UiPanel)
+        if panel == HellfeatherHudPanel.Inventory {
+            Inventory.Toggle()
+            return
+        }
+        if Shop.Open || Stash.Open { return }
+        if panel == HellfeatherHudPanel.Stats {
+            StatsScreen.Toggle()
+            if StatsScreen.Open {
+                Passives.Open = false
+                Runes.Open = false
+                QuestLog.Open = false
+            }
+        }
+        if panel == HellfeatherHudPanel.Passives {
+            Passives.Toggle()
+            if Passives.Open {
+                StatsScreen.Open = false
+                Runes.Open = false
+                QuestLog.Open = false
+            }
+        }
+        if panel == HellfeatherHudPanel.Runes {
+            // Until the Tithe-mark takes, the board is sealed: she has her Cleave
+            // rune, but can neither see the board nor change it.
+            if !RunesUnlocked() {
+                Runes.Open = false
+                Banner.Show("The rune board is sealed. It wants a mark", 2.5)
+                return
+            }
+            Runes.Toggle()
+            if Runes.Open {
+                StatsScreen.Open = false
+                Passives.Open = false
+                QuestLog.Open = false
+                if !Inventory.Open { Inventory.Toggle() }
+            }
+        }
+        if panel == HellfeatherHudPanel.Quests {
+            QuestLog.Toggle()
+            if QuestLog.Open {
+                StatsScreen.Open = false
+                Passives.Open = false
+                Runes.Open = false
+            }
+        }
+    }
+
+    // The voxel bar and globes on screen, in UI pixels, as they were anchored
+    // last frame. Empty before the HUD has been anchored once.
+    HellfeatherHudMask HudMask(QuaxelUi& ui, int width, int height)
+    {
+        HellfeatherHudMask mask
+        int scale = ui.ScaleFor(width, height)
+        if Actions.BarScale > 0 && HudVoxels.Volume >= 0 {
+            // The plate, and the ravens perched at either end above it.
+            mask.Add(Actions.BarLeft, Actions.BarTop, HellfeatherActionArt.BarWidth, HellfeatherActionArt.BarHeight + 8)
+            mask.Add(Actions.BarLeft - 4, Actions.BarTop - 24, HellfeatherActionArt.BodyLeft + 8, 24)
+            mask.Add(Actions.BarLeft + HellfeatherActionArt.BodyRight - 4, Actions.BarTop - 24, HellfeatherActionArt.BarWidth - HellfeatherActionArt.BodyRight + 8, 24)
+        }
+        if Globes.FrameTop > 0 && HudVoxels.Volume >= 0 {
+            int top = Globes.FrameTop / scale
+            mask.Add(Globes.HealthLeft / scale, top, (Globes.HealthRight - Globes.HealthLeft) / scale + 1, height / scale - top)
+            mask.Add(Globes.ManaLeft / scale, top, (Globes.ManaRight - Globes.ManaLeft) / scale + 1, height / scale - top)
+        }
+        return mask
+    }
+
+    UpdateUi(QuaxelUi& ui, QuaxelWorld& world)
+    {
+        int mouseX = 0
+        int mouseY = 0
+        QuaxelPlatform.GetMousePosition(mouseX, mouseY)
+        bool mouseDown = QuaxelPlatform.IsMouseButtonDown()
+        bool rightDown = QuaxelPlatform.IsRightMouseButtonDown()
+        // Panels opened since the last frame, by key or by button.
+        Sfx.Flush(world)
+        // Taken every frame, so turns made while the map is shut do not pile up.
+        int wheel = QuaxelPlatform.TakeWheelNotches()
+        if AutoMap.Open { AutoMap.Zoom(wheel) }
+        int windowWidth = 0
+        int windowHeight = 0
+        bool hasWindow = QuaxelPlatform.GetWindowSize(windowWidth, windowHeight) && windowWidth > 0 && windowHeight > 0
+        if Benchmark.Enabled { Benchmark.Frame(StepsSimulated, PlayerPlace.Position, windowWidth, windowHeight) }
+        ui.ClearOverlay()
+        if hasWindow { ShotUiScaleSeen = ui.ScaleFor(windowWidth, windowHeight) }
+        // A menu has the screen and every click to itself.
+        if Screen != HellfeatherScreen.Playing {
+            UpdateMenuUi(ui, world, windowWidth, windowHeight, hasWindow, mouseX, mouseY, mouseDown, rightDown)
+            return
+        }
+        // A cutscene hides the HUD too, leaving only its bars and skip hint.
+        if Cutscene.Playing {
+            if hasWindow { UpdateCutsceneUi(ui, world, windowWidth, windowHeight, mouseDown, rightDown) }
+            return
+        }
+        // A close-up conversation hides the HUD and has the screen to itself.
+        if hasWindow && InCloseUp() {
+            UpdateCloseUpUi(ui, world, windowWidth, windowHeight, mouseX, mouseY, mouseDown, rightDown)
+            return
+        }
+        CloseUp.Hide(world)
+        // The loading screen has the frame while a level change waits to run.
+        if hasWindow && UpdatePendingTravel(ui, world, windowWidth, windowHeight) {
+            MouseHeld = mouseDown
+            RightMouseHeld = rightDown
+            return
+        }
+        // Whether the conversation has this click, taken before it handles the
+        // click: a reply that ends it would otherwise leave the click to swing.
+        bool talkHasClick = Talk.Captures(mouseX, mouseY) || WaypointWindow.Captures(mouseX, mouseY) || RewardWindow.Captures(mouseX, mouseY) || QuayBoard.Captures(mouseX, mouseY)
+        // Drawn first, so that the inventory panel covers the titles.
+        if hasWindow {
+            bool panelsFree = !Inventory.Captures(mouseX, mouseY) && !StatsScreen.Captures(mouseX, mouseY) && !Passives.Captures(mouseX, mouseY) && !Runes.Captures(mouseX, mouseY) && !QuestLog.Captures(mouseX, mouseY) && !Shop.Captures(mouseX, mouseY) && !Stash.Captures(mouseX, mouseY) && !Actions.Captures(mouseX, mouseY) && !RewardWindow.Captures(mouseX, mouseY) && !QuayBoard.Captures(mouseX, mouseY)
+            HellfeatherHudMask mask = HudMask(ui, windowWidth, windowHeight)
+            People.Mask = mask
+            Ground.Mask = mask
+            DrawPeople(ui, world, windowWidth, windowHeight, mouseX, mouseY, panelsFree && !Talk.Captures(mouseX, mouseY) && !WaypointWindow.Captures(mouseX, mouseY))
+            // Other players' names over their heads, under every panel.
+            if GameNetRole == QuaxelNetRole.Client { OnlineClientDrawNamePlates(ui, world, windowWidth, windowHeight) }
+            DrawChalkYardUi(ui, world, windowWidth, windowHeight)
+            Ground.DrawLabels(ui, world, CameraNode, PlayerPlace.Position, windowWidth, windowHeight, mouseX, mouseY, panelsFree)
+            // An item's title wins over the person behind it.
+            if Ground.Hovered >= 0 { People.Hovered = -1 }
+            DrawAimLines(ui, world, windowWidth, windowHeight)
+            DrawAutoMap(ui, world, windowWidth, windowHeight)
+            DrawEnemyPlate(ui, world, windowWidth, windowHeight, mouseX, mouseY, panelsFree && Ground.Hovered < 0 && People.Hovered < 0)
+            Talk.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown)
+            if Talk.Chosen != HellfeatherReply.None { Answer(world, Talk.Chosen) }
+            if QuayBoard.Open {
+                QuayBoard.BottomLimit = Actions.BarTop
+                QuayBoard.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown)
+                if QuayBoard.ChosenAct >= 0 { JoinActCircleFromBoard(world, QuayBoard.ChosenAct) }
+            }
+            DrawTutorial(ui, world, windowWidth, windowHeight)
+            Banner.Draw(ui, windowWidth, windowHeight)
+            Fanfare.Draw(ui, windowWidth, windowHeight)
+            // A copy, since the game's own fields cannot be lent by reference.
+            HellfeatherQuests quests = Quests
+            QuestLog.Notice(quests)
+            // Where she is, in the corner the open panels on the left would cover.
+            if !StatsScreen.Open && !Passives.Open && !Runes.Open && !QuestLog.Open && !Shop.Open && !Stash.Open { HellfeatherZoneNames.Draw(ui, ZoneName()) }
+        }
+        // A click the conversation took never reaches the world.
+        if talkHasClick {
+            MouseHeld = mouseDown
+            RightMouseHeld = rightDown
+        }
+        if Console.Open {
+            MouseHeld = mouseDown
+            RightMouseHeld = rightDown
+        } else {
+            // Before the panels handle this click, so closing one cannot also swing the axe.
+            ClickWorld(world, mouseX, mouseY, mouseDown)
+            SampleRightClick(mouseX, mouseY, rightDown)
+        }
+        if hasWindow {
+            // Under the inventory, which covers it when the window is too narrow for both.
+            int clearWidth = Inventory.Open ? Inventory.PanelLeft * Inventory.PanelScale | windowWidth
+            // Worked out here, since the stats panel places itself after the bar.
+            int coveredLeft = StatsScreen.Open || Passives.Open || Runes.Open || QuestLog.Open || Shop.Open || Stash.Open ? (HellfeatherStatsScreen.Margin + HellfeatherInventoryArt.PanelWidth) * ui.ScaleFor(windowWidth, windowHeight) | 0
+            Actions.CoveredLeft = coveredLeft
+            Actions.ExperienceShare = Passives.Level.Share()
+            Actions.UnspentPoints = Passives.Open ? 0 | Passives.Points()
+            Actions.Clock = (float)((double)StepsSimulated * Quaxel.FixedDeltaSeconds())
+            Actions.ComboSkill = Combo.LastSkill
+            Actions.ComboRhythm = Combo.Rhythm
+            Actions.ComboStacks = Combo.Stacks
+            Actions.Trading = Shop.Open
+            Actions.RunesLocked = !RunesUnlocked()
+            Actions.PanelOpen[HellfeatherHudPanel.Inventory] = Inventory.Open
+            Actions.PanelOpen[HellfeatherHudPanel.Runes] = Runes.Open
+            Actions.PanelOpen[HellfeatherHudPanel.Quests] = QuestLog.Open
+            Actions.PanelOpen[HellfeatherHudPanel.Stats] = StatsScreen.Open
+            Actions.PanelOpen[HellfeatherHudPanel.Passives] = Passives.Open
+            Actions.Portals = Inventory.Items.Portals
+            Globes.CoveredLeft = coveredLeft
+            Actions.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown, clearWidth, Inventory.OverPanel(mouseX, mouseY) || StatsScreen.OverPanel(mouseX, mouseY) || Passives.OverPanel(mouseX, mouseY) || Runes.OverPanel(mouseX, mouseY) || QuestLog.OverPanel(mouseX, mouseY) || Shop.OverPanel(mouseX, mouseY) || Stash.OverPanel(mouseX, mouseY), Means())
+            if Actions.PortalRequest {
+                Actions.PortalRequest = false
+                OpenPortal(world)
+            }
+            // Before the inventory, which draws the item on the cursor over every panel.
+            UpdateRewardWindow(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown)
+            Shop.HeldMods = Inventory.Items.HeldMods
+            Shop.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown, Purse(), Inventory.Items.Held)
+            ApplyShopRequests()
+            Stash.ShiftHeld = ShiftHeld
+            Stash.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown, Inventory.Items.Held)
+            ApplyChestRequest()
+            stats : Stats()
+            StatsScreen.Level = Passives.Level.Level
+            StatsScreen.Experience = Passives.Level.Experience
+            StatsScreen.ToNext = Passives.Level.ToNext()
+            StatsScreen.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown, stats, PlayerHealth, PlayerMana)
+            Passives.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown, rightDown)
+            Quests.FeathersHeld = Inventory.Items.FeatherCount()
+            HellfeatherQuests progress = Quests
+            QuestLog.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown, progress)
+            // The board and the bag share the cursor's item.
+            Runes.Level = Passives.Level.Level
+            Runes.Held = Inventory.Items.Held
+            Runes.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown)
+            Inventory.Items.ReplaceHeld(Runes.Held)
+            Inventory.Trading = Shop.Open
+            Inventory.CanSell = Shop.Open
+            Inventory.BuysFeathers = BuysFeathers()
+            Shop.BuysFeathers = BuysFeathers()
+            Inventory.ShiftHeld = ShiftHeld
+            Inventory.CanStore = Stash.Open
+            Inventory.RightDown = rightDown
+            Inventory.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown)
+            TakePanelItemLogs()
+            if Inventory.IdentifiedRequest {
+                Inventory.IdentifiedRequest = false
+                RevealIdentified(Inventory.IdentifiedTarget)
+                ShowSound(world, HellfeatherSound.Identify)
+            }
+            ApplyQuickSell()
+            ApplyQuickStore()
+            if Actions.PanelRequest >= 0 {
+                ToggleHudPanel((HellfeatherHudPanel)Actions.PanelRequest)
+                Actions.PanelRequest = -1
+            }
+            // Without the bag beside it the board has nowhere to put a lifted rune.
+            if !Inventory.Open { Runes.Open = false }
+            SyncShop(world)
+            SyncChest(world)
+            // An item the bag had no room for when the panel closed goes on the ground.
+            if !Inventory.Open { DropHeld(world) }
+            // Last of the windows, so the action bar and the panels never draw over it.
+            WaypointWindow.BottomLimit = Actions.BarTop
+            WaypointWindow.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown)
+            ApplyWaypointChoice(world)
+            CursorSound()
+            Globes.Anchor(world, windowWidth, windowHeight, clearWidth)
+            DrawStatusColumn(ui, world, windowWidth, windowHeight, mouseX, mouseY)
+            DrawSummonColumn(ui, windowWidth, windowHeight, mouseX, mouseY)
+            HudVoxels.Anchor(world, windowWidth, windowHeight, Actions.BarLeft, Actions.BarTop, Actions.BarScale)
+            Console.Draw(ui, windowWidth, windowHeight)
+            if ShowNetOverlay && (GameNetRole == QuaxelNetRole.Client || ForceShowNetOverlay) {
+                OnlineClientDrawOverlay(ui, windowWidth, windowHeight)
+            }
+        }
+        // The open panel or command line covers the corner the counter sits in.
+        ui.SetVisible("fps", !Inventory.Open && !Console.Open)
+        long frequency = 0
+        long now = 0
+        if QuaxelPlatform.GetClockFrequency(frequency) && QuaxelPlatform.ReadClock(now) && Fps.Tick(now, frequency) {
+            HellfeatherHud.ShowFps(ui, Fps.Value)
+        }
+    }
+
+    // Advances the simulation as the engine does. Used by the headless tests.
+    vec3 Simulate(QuaxelWorld& world, QuaxelInputState& input, int steps)
+    {
+        for i : 0; i < steps; i++ {
+            world.BeginStep()
+            bool paused = WorldPaused()
+            if !paused {
+                world.AdvanceAnimations((float)Quaxel.FixedDeltaSeconds())
+                AdvanceKeptPoses(world, (float)Quaxel.FixedDeltaSeconds())
+            }
+            FixedStep(world, input, (float)Quaxel.FixedDeltaSeconds())
+            if !paused { world.AdvanceEffects((float)Quaxel.FixedDeltaSeconds()) }
+            world.UpdateSockets()
+            world.EndStep()
+        }
+        return PlayerPlace.Position
+    }
+
+    // Maps world points to the screen: X right and Y down, both -1..1 inside the window.
+    mat4 ScreenMatrix(QuaxelWorld& world)
+    {
+        QuaxelCamera camera = world.GetCamera(CameraNode)
+        camera.UpdateBounds(960, 540)
+        return camera.ViewProjection(world.WorldPosition(CameraNode))
+    }
+}
+T{
+    TerrainRoutesRiversAndHousesAwayFromTheSpawn()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int rivers = 0
+        int houses = 0
+        for i : 0; i < game.Terrain.Layout.Sites.Len; i++ {
+            if game.Terrain.Layout.Sites[i].Module == HellfeatherZone.FordRoad {
+                rivers++
+                T.IsTrue(game.Terrain.Layout.Sites[i].PortCount >= 2)
+            }
+            if game.Terrain.Layout.Sites[i].Module == HellfeatherZone.Croft { houses++ }
+        }
+        T.IsTrue(rivers > 0 && houses > 0)
+        T.AreEqual(game.Terrain.Layout.Sites[game.Terrain.SpawnSiteIndex].Module, HellfeatherZone.Ravenford)
+        int buildings = 0
+        for i : 0; i < game.Terrain.Placements.Len; i++ {
+            if !game.Terrain.Placements[i].Prop { buildings++ }
+        }
+        // Ravenford's buildings, at most one cottage per house clearing, and at
+        // most the hospice and the mill.
+        T.IsTrue(buildings >= 15 && buildings <= houses + 17)
+    }
+
+    TheIKeyTogglesTheInventoryOncePerPress()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.IsFalse(game.Inventory.Open)
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.I, true)
+        game.Simulate(world, input, 10)
+        T.IsTrue(game.Inventory.Open)
+        input.SetDown(QuaxelKey.I, false)
+        game.Simulate(world, input, 2)
+        T.IsTrue(game.Inventory.Open)
+        input.SetDown(QuaxelKey.I, true)
+        game.Simulate(world, input, 2)
+        T.IsFalse(game.Inventory.Open)
+    }
+
+    TheCKeyTogglesTheStatsOncePerPressButNotWhileTrading()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.IsFalse(game.StatsScreen.Open)
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.C, true)
+        game.Simulate(world, input, 10)
+        T.IsTrue(game.StatsScreen.Open)
+        input.SetDown(QuaxelKey.C, false)
+        game.Simulate(world, input, 2)
+        T.IsTrue(game.StatsScreen.Open)
+        // Opening the shop gives the left side to the inventory.
+        game.OpenShop(HellfeatherMerchant.Edda)
+        T.IsFalse(game.StatsScreen.Open)
+        input.SetDown(QuaxelKey.C, true)
+        game.Simulate(world, input, 2)
+        T.IsFalse(game.StatsScreen.Open)
+    }
+
+    ThePKeyOpensThePassivesInPlaceOfTheStats()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.C, true)
+        game.Simulate(world, input, 2)
+        T.IsTrue(game.StatsScreen.Open)
+        input.Clear()
+        input.SetDown(QuaxelKey.P, true)
+        game.Simulate(world, input, 2)
+        T.IsTrue(game.Passives.Open)
+        T.IsFalse(game.StatsScreen.Open)
+        input.Clear()
+        game.Simulate(world, input, 1)
+        input.SetDown(QuaxelKey.P, true)
+        game.Simulate(world, input, 2)
+        T.IsFalse(game.Passives.Open)
+    }
+
+    TheLKeyOpensTheQuestLogInPlaceOfTheStats()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.C, true)
+        game.Simulate(world, input, 2)
+        T.IsTrue(game.StatsScreen.Open)
+        input.Clear()
+        input.SetDown(QuaxelKey.L, true)
+        game.Simulate(world, input, 2)
+        T.IsTrue(game.QuestLog.Open)
+        T.IsFalse(game.StatsScreen.Open)
+        input.Clear()
+        game.Simulate(world, input, 1)
+        input.SetDown(QuaxelKey.L, true)
+        game.Simulate(world, input, 2)
+        T.IsFalse(game.QuestLog.Open)
+    }
+
+    SlayingEnemiesLevelsTheWarriorUpAndRefillsHer()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.PlayerHealth = 10
+        game.GainExperience(30)
+        T.AreEqual(game.Passives.Level.Level, 1)
+        T.AreEqual(game.PlayerHealth, 10)
+        game.GainExperience(10)
+        T.AreEqual(game.Passives.Level.Level, 2)
+        T.AreEqual(game.Passives.Points(), 1)
+        T.AreEqual(game.PlayerHealth, game.PlayerMaxHealth())
+    }
+
+    TakenPassivesChangeTheLiveStats()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int before = game.PlayerMaxHealth()
+        game.GainExperience(40)
+        T.IsTrue(game.Passives.Tree.Allocate(1, game.Passives.Points()))
+        T.AreEqual(game.PlayerMaxHealth(), before + 8)
+        int strength = 1 + 3 * HellfeatherPassiveTree.PerQuadrant
+        game.GainExperience(80)
+        T.IsTrue(game.Passives.Tree.Allocate(strength, game.Passives.Points()))
+        swing : game.AxeDamage()
+        T.AreEqual(swing.Max, 14 + HellfeatherStats.BaseStrength + 2)
+    }
+
+    SwingsHitWithTheWeaponPlusStrength()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        axe : game.AxeDamage()
+        T.AreEqual(axe.Min, 10 + HellfeatherStats.BaseStrength)
+        T.AreEqual(axe.Max, 14 + HellfeatherStats.BaseStrength)
+        game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.ShortSword
+        sword : game.AxeDamage()
+        T.AreEqual(sword.Min, 9 + HellfeatherStats.BaseStrength)
+        T.AreEqual(sword.Max, 15 + HellfeatherStats.BaseStrength)
+    }
+
+    TheStatsPanelPushesTheBarAndHealthGlobeRight()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        mat4 matrix = game.ScreenMatrix(world)
+        game.Globes.Anchor(world, 960, 540, 960)
+        vec4 before = matrix * vec4(world.WorldPosition(game.Globes.Health.Root), 1.0)
+        int covered = (HellfeatherStatsScreen.Margin + HellfeatherInventoryArt.PanelWidth) * 2
+        game.Globes.CoveredLeft = covered
+        game.Globes.Anchor(world, 960, 540, 960)
+        vec4 placed = matrix * vec4(world.WorldPosition(game.Globes.Health.Root), 1.0)
+        float after = placed.X
+        T.IsTrue(after > before.X)
+        T.IsTrue((after + 1.0) * 480.0 > (float)covered)
+        QuaxelUi ui()
+        game.ConfigureUi(ui)
+        game.Actions.CoveredLeft = covered
+        game.Actions.Update(ui, 960, 540, 0, 0, false, 960, false, game.Means())
+        ui.Layout(960, 540, 0, 0, false)
+        QuaxelUiCommand bar = ui.GetCommand(0)
+        T.IsTrue(bar.X >= covered)
+    }
+
+    // The default world lays out every story zone, and so does whatever seed
+    // a run picks, while different runs get different layouts.
+    EachRunPicksAWorldWithEveryStoryZone()
+    {
+        HellfeatherGame fixed()
+        T.IsTrue(fixed.WorldSeedFits())
+        uint [] picked
+        for n : 0; n < 6; n++ {
+            HellfeatherGame game()
+            game.WorldSeed = game.PickWorldSeed((uint)(n * 104729 + 3))
+            T.IsTrue(game.WorldSeedFits())
+            picked += game.WorldSeed
+        }
+        int different = 0
+        for seed : picked {
+            if seed != picked[0] { different++ }
+        }
+        T.IsTrue(different > 0)
+        // A different seed moves the clearings, not only the noise on them.
+        HellfeatherGame one()
+        HellfeatherGame two()
+        two.WorldSeed = picked[1] != (uint)7 ? picked[1] | picked[2]
+        one.Terrain.Realm = HellfeatherRealm.Fenmarch
+        two.Terrain.Realm = HellfeatherRealm.Fenmarch
+        T.IsTrue(one.Terrain.Configure(one.FenmarchConfig()))
+        T.IsTrue(two.Terrain.Configure(two.FenmarchConfig()))
+        int millOne = one.NearestSiteOf(HellfeatherZone.HobbsMill)
+        int millTwo = two.NearestSiteOf(HellfeatherZone.HobbsMill)
+        vec3 a = one.Terrain.WorldPoint(one.Terrain.Layout.Sites[millOne].X, one.Terrain.Layout.Sites[millOne].Z)
+        vec3 b = two.Terrain.WorldPoint(two.Terrain.Layout.Sites[millTwo].X, two.Terrain.Layout.Sites[millTwo].Z)
+        T.IsTrue(Math.Hypot(a.X - b.X, a.Z - b.Z) > 1.0)
+    }
+
+    // A quest item, such as the tithe ledger, drops only while she has none,
+    // in the bag or the chest.
+    AQuestItemDropsOnlyWhileSheHasNone()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.IsTrue(game.MayDrop(HellfeatherItems.TitheLedger))
+        T.IsTrue(game.Inventory.Items.Add(HellfeatherItems.TitheLedger))
+        T.IsFalse(game.MayDrop(HellfeatherItems.TitheLedger))
+        // Moved to the chest, it still counts.
+        long last = game.Inventory.Items.Bag.Len - 1
+        T.IsTrue(game.Inventory.Items.PickUp(game.Inventory.Items.Bag[last].X, game.Inventory.Items.Bag[last].Y))
+        game.OpenChest()
+        game.Inventory.QuickStoreRequest = true
+        game.ApplyQuickStore()
+        T.AreEqual(game.Stash.Chest.AmountOf(HellfeatherItems.TitheLedger), 1)
+        T.AreEqual(game.Inventory.Items.AmountOf(HellfeatherItems.TitheLedger), 0)
+        T.IsFalse(game.MayDrop(HellfeatherItems.TitheLedger))
+        // Ordinary loot drops however much of it she has.
+        T.IsTrue(game.MayDrop(HellfeatherItems.HealthPotion))
+    }
+
+    TheWarriorStartsWithHerAxeEquipped()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.AreEqual(game.Inventory.Items.Equipped[HellfeatherSlot.MainHand], HellfeatherItems.HandAxe)
+        // Her bag holds only her two health potions and one mana potion.
+        T.AreEqual(game.Inventory.Items.Bag.Len, 3)
+        // Her Cleave rune starts socketed, so Cleave is known and on the right mouse button.
+        T.AreEqual(game.Runes.Board.Sockets.Len, 1)
+        T.AreEqual(game.Runes.Board.Sockets[0].Item, HellfeatherItems.RuneCleave)
+        T.IsTrue(game.Actions.Slots.Known[HellfeatherAction.Cleave])
+        T.AreEqual(game.Actions.Slots.Assigned[HellfeatherActionSlot.Right], HellfeatherAction.Cleave)
+        T.AreEqual(game.Actions.Slots.LearnedSeconds, 0.0)
+    }
+
+    ModsSurviveTheGroundAndDropsRollThem()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Inventory.Items.Held = HellfeatherItems.Boots
+        game.Inventory.Items.HeldMods.Rarity = HellfeatherRarity.Magic
+        game.Inventory.Items.HeldMods.Add(HellfeatherModKind.MoveSpeed, 8)
+        T.IsTrue(game.DropHeld(world))
+        T.AreEqual(game.Inventory.Items.HeldMods.Count, 0)
+        T.AreEqual(game.Ground.Entries[0].Mods.Rarity, HellfeatherRarity.Magic)
+        T.IsTrue(game.TakeFromGround(world, 0))
+        int boots = (int)game.Inventory.Items.Bag.Len - 1
+        T.AreEqual(game.Inventory.Items.Bag[boots].Item, HellfeatherItems.Boots)
+        T.AreEqual(game.Inventory.Items.Bag[boots].Mods.Values[0], 8)
+        // Rolled drops: gear sometimes comes magic or rare, potions never do.
+        int special = 0
+        for i : 0; i < 300; i++ {
+            gloves : game.Spawner.RollMods(HellfeatherItems.Gloves)
+            if gloves.Rarity != HellfeatherRarity.Common { special++ }
+            potion : game.Spawner.RollMods(HellfeatherItems.HealthPotion)
+            T.AreEqual(potion.Rarity, HellfeatherRarity.Common)
+        }
+        T.IsTrue(special > 30 && special < 180)
+    }
+
+    TheRuneBoardIsSealedUntilTheMarkTakes()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.R, true)
+        game.Simulate(world, input, 2)
+        T.IsFalse(game.Runes.Open)
+        // She still starts with Cleave socketed.
+        T.AreEqual(game.Runes.Board.Sockets[0].Item, HellfeatherItems.RuneCleave)
+        T.IsTrue(game.Actions.Slots.Known[HellfeatherAction.Cleave])
+    }
+
+    TheRKeyOpensTheRunesBesideTheBag()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Quests.TitheMark = true
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.R, true)
+        game.Simulate(world, input, 2)
+        T.IsTrue(game.Runes.Open)
+        T.IsTrue(game.Inventory.Open)
+        input.Clear()
+        input.SetDown(QuaxelKey.P, true)
+        game.Simulate(world, input, 2)
+        T.IsFalse(game.Runes.Open)
+        T.IsTrue(game.Passives.Open)
+    }
+
+    SocketingARuneTeachesItsSkillAndStackingStrengthensIt()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Runes.Board.Place(HellfeatherItems.RuneCleave, 4, 4)
+        game.Simulate(world, input, 1)
+        T.IsTrue(game.Actions.Slots.Known[HellfeatherAction.Cleave])
+        T.AreEqual(game.Actions.Slots.Assigned[HellfeatherActionSlot.Right], HellfeatherAction.Cleave)
+        single : game.CleaveDamage()
+        game.Runes.Board.Place(HellfeatherItems.RuneCleave, 4, 5)
+        stats : game.Stats()
+        base : stats.CleaveDamage()
+        stacked : game.CleaveDamage()
+        T.AreEqual(stacked.Max, base.Max * (100 + HellfeatherRuneBoard.PerRune) / 100)
+        T.IsTrue(stacked.Max > single.Max)
+        game.Runes.Board.Lift(4, 4)
+        game.Runes.Board.Lift(4, 5)
+        game.Simulate(world, input, 1)
+        T.IsFalse(game.Actions.Slots.Known[HellfeatherAction.Cleave])
+    }
+
+    WarCryRunesStretchTheCry()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        float base = game.WarCrySecondsTotal()
+        game.Runes.Board.Place(HellfeatherItems.RuneWarCry, 4, 4)
+        game.Runes.Board.Expand(3, 4, 1)
+        game.Runes.Board.Expand(2, 4, 1)
+        game.Runes.Board.Place(HellfeatherItems.RuneCleave, 2, 4)
+        T.AreEqual(game.WarCrySecondsTotal(), base * (float)(100 + HellfeatherRuneBoard.PerKin) / 100.0)
+    }
+
+    ClicksOnTheOpenInventoryDoNotSwingButClicksBesideItDo()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int upper = game.Controllers[0].UpperVisualNode
+        QuaxelUi ui()
+        ui.Content = game.BuildUi()
+        game.ConfigureUi(ui)
+        game.Inventory.Toggle()
+        game.Inventory.Update(ui, 960, 540, 0, 0, false)
+        ui.Layout(960, 540, 0, 0, false)
+        QuaxelInputState input
+        game.SampleAttack(700, 200, true)
+        game.Simulate(world, input, 1)
+        T.IsTrue(world.CurrentClipName(upper) != "attack")
+        game.SampleAttack(700, 200, false)
+        game.SampleAttack(300, 400, true)
+        game.Simulate(world, input, 1)
+        T.IsTrue(world.CurrentClipName(upper) == "attack")
+    }
+
+    RavenfordIsBuiltWholeAndLeavesTheSpawnClear()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.IsFalse(game.Terrain.CircleBlocked(0.0, 0.0, game.PlayerRadius()))
+        int spawn = game.Terrain.SpawnSiteIndex
+        int buildings = 0
+        int fixtures = 0
+        bool foundChurch = false
+        for i : 0; i < game.Terrain.Placements.Len; i++ {
+            if game.Terrain.Placements[i].Site != spawn { continue }
+            if game.Terrain.Placements[i].Half == 0 { fixtures++ }
+            if !game.Terrain.Placements[i].Prop {
+                buildings++
+                // The Rookery Tower stands on the church's corner.
+                if game.Terrain.Placements[i].Volume == game.Landmarks.RookeryTower { foundChurch = true }
+            }
+        }
+        T.IsTrue(foundChurch)
+        T.AreEqual(buildings, 13)
+        // Every wall run, the gatehouse, the four corners, the bridge rails and
+        // the stair up to the front wall's walk.
+        T.AreEqual(fixtures, 38)
+    }
+
+    RavenfordIsWalledExceptAtItsGate()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        for step : -22; step <= 22; step++ {
+            float along = (float)step
+            T.IsTrue(game.Terrain.IsBlocked(along, -Ravenford.Wall))
+            T.IsTrue(game.Terrain.IsBlocked(-Ravenford.Wall, along))
+            T.IsTrue(game.Terrain.IsBlocked(Ravenford.Wall, along))
+            if Math.Abs(along) > Ravenford.GateHalf { T.IsTrue(game.Terrain.IsBlocked(along, Ravenford.Wall)) }
+        }
+    }
+
+    TheRoadLeavesThroughTheGateAndOverTheBridge()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        for step : 0; step <= 76; step++ {
+            float z = (float)step * 0.5
+            T.IsFalse(game.Terrain.CircleBlocked(0.0, z, game.PlayerRadius()))
+        }
+        T.AreEqual(game.Terrain.ColumnKind(game.Terrain.ColumnAt(0.0), game.Terrain.ColumnAt(Ravenford.RiverZ)), QuaxelTerrainKind.Open)
+        T.AreEqual(game.Terrain.ColumnKind(game.Terrain.ColumnAt(8.0), game.Terrain.ColumnAt(Ravenford.RiverZ)), QuaxelTerrainKind.Water)
+    }
+
+    RavenfordStandsOnLevelGround()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        for step : -9; step <= 9; step++ {
+            float spot = (float)step
+            T.AreEqual(game.Terrain.GroundY(spot * 0.5, spot * 0.5), 0.0)
+        }
+    }
+
+    ARiverClearingCanBeCrossedOnItsBridge()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        for i : 0; i < game.Terrain.Layout.Sites.Len; i++ {
+            if game.Terrain.Layout.Sites[i].Module != HellfeatherZone.FordRoad { continue }
+            QuaxelTerrainSite site = game.Terrain.Layout.Sites[i]
+            vec3 center = game.Terrain.WorldPoint(site.X, site.Z)
+            int calls = 0
+            while !game.Terrain.IsReady(center) && calls < 2000 {
+                T.IsTrue(game.Terrain.Stream(world, center, 100000))
+                calls++
+            }
+            T.IsTrue(game.Terrain.IsReady(center))
+            // The center is on a reserved path, and water exists across the axis.
+            T.AreEqual(game.Terrain.ColumnKind(game.Terrain.ColumnAt(center.X), game.Terrain.ColumnAt(center.Z)), QuaxelTerrainKind.Open)
+            int water = 0
+            for step : -80; step <= 80; step++ {
+                vec3 point = game.Terrain.WorldPoint(site.X - site.AxisZ * (float)step * 0.125, site.Z + site.AxisX * (float)step * 0.125)
+                if game.Terrain.ColumnKind(game.Terrain.ColumnAt(point.X), game.Terrain.ColumnAt(point.Z)) == QuaxelTerrainKind.Water { water++ }
+            }
+            T.IsTrue(water > 0)
+            return
+        }
+        T.IsTrue(false)
+    }
+
+    WarriorStartsOnTheGround()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int mask = QuaxelComponents.Transform | QuaxelComponents.Voxels
+        int visual = game.Controllers[0].VisualNode
+        int upper = game.Controllers[0].UpperVisualNode
+        T.IsTrue(upper != 0 && world.Has(upper, QuaxelComponents.SocketFollower))
+        T.AreEqual(world.ParentOf(upper), visual)
+        int axe = world.NextWith(upper, mask)
+        T.IsTrue(axe != 0 && world.Has(axe, QuaxelComponents.SocketFollower))
+        T.AreEqual(world.ParentOf(axe), upper)
+        T.IsFalse(world.IsHidden(axe))
+        T.AreEqual(world.ParentOf(visual), game.PlayerNode)
+        T.AreEqual(world.MeshCount, 0)
+        mat4 warriorModel = world.VolumeModel(visual)
+        vec4 feet = warriorModel * vec4(0.5, -0.5, 0.5, 1.0)
+        T.IsTrue(Math.Abs(feet.Y - game.Terrain.GroundY(0.0, 0.0)) < 0.001)
+        T.AreEqual(world.ActiveCamera, game.CameraNode)
+        T.AreEqual(game.Controllers[0].Node, game.PlayerNode)
+        T.AreEqual(game.Controllers[0].Speed, game.PlayerSpeed())
+    }
+
+    EvilDuckStartsIdleOnTheGround()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        int visual = game.Enemies[0].VisualNode
+        T.AreEqual(world.ParentOf(visual), game.Enemies[0].Node)
+        T.IsTrue(game.EnemyClipName(world, 0) == "idle")
+        vec4 feet = world.VolumeModel(visual) * vec4(0.5, -0.5, 0.5, 1.0)
+        T.IsTrue(Math.Abs(feet.Y - game.Terrain.GroundY(3.0, -3.0)) < 0.001)
+    }
+
+    EvilDuckChasesThenPecksThenRests()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        int node = game.Enemies[0].Node
+        int visual = game.Enemies[0].VisualNode
+        QuaxelInputState input
+        vec3 player = game.PlayerPlace.Position
+        float start = (world.GetPosition(node) - player).Length()
+        game.Simulate(world, input, 2)
+        T.IsTrue(game.EnemyClipName(world, 0) == "walk")
+        game.Simulate(world, input, 58)
+        float closer = (world.GetPosition(node) - player).Length()
+        T.IsTrue(closer < start - 1.5)
+        mat4 model = world.ModelMatrix(visual)
+        vec3 front = Math.Normalize(vec3(model[2][0], model[2][1], model[2][2]))
+        T.IsTrue(front.Dot(Math.Normalize(player - world.GetPosition(node))) > 0.99)
+        // Reaches the warrior at about step 92. A peck lasts 0.58 seconds.
+        game.Simulate(world, input, 36)
+        T.IsTrue(game.EnemyClipName(world, 0) == "attack")
+        game.Simulate(world, input, 40)
+        T.IsTrue(game.EnemyClipName(world, 0) == "idle")
+        T.IsTrue((world.GetPosition(node) - player).Length() > game.Enemies[0].Reach - 0.05)
+        game.Simulate(world, input, 40)
+        T.IsTrue(game.EnemyClipName(world, 0) == "attack")
+    }
+
+    EvilDuckStaysOnOpenGround()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.D, true)
+        game.Simulate(world, input, 600)
+        vec3 duck = game.Enemies[0].Place.Position
+        T.IsFalse(game.Terrain.CircleBlocked(duck.X, duck.Z, game.Enemies[0].Radius))
+        T.IsTrue(Math.Abs(duck.Y - game.Enemies[0].Radius - game.Terrain.GroundY(duck.X, duck.Z)) < 0.25)
+    }
+
+    FourAxeHitsSlayTheDuckAndItReturns()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        int node = game.Enemies[0].Node
+        int visual = game.Enemies[0].VisualNode
+        QuaxelTransform placed = game.Enemies[0].Place
+        placed.Position = vec3(1.0, game.Enemies[0].Radius, 0.0)
+        game.PlaceEnemy(world, 0, placed)
+        QuaxelInputState input
+        // Even four of the weakest rolls slay it.
+        range : game.AxeDamage()
+        T.IsTrue(range.Min * 4 >= game.Enemies[0].MaxHealth)
+        int health = game.Enemies[0].MaxHealth
+        for swing : 1; swing <= 4; swing++ {
+            game.SampleAttack(480, 270, false)
+            game.SampleAttack(480, 270, true)
+            game.Simulate(world, input, 20)
+            int lost = health - game.Enemies[0].Health
+            T.IsTrue(game.Enemies[0].Health == 0 || (lost >= range.Min && lost <= range.Max))
+            health = game.Enemies[0].Health
+            game.Simulate(world, input, 12)
+        }
+        T.AreEqual(game.Enemies[0].Health, 0)
+        // Her upper body aims at the duck during the strikes.
+        vec3 front = game.PlayerAimFacing(world)
+        T.IsTrue(front.X > 0.99)
+        T.IsTrue(game.EnemyClipName(world, 0) == "death")
+        vec3 corpse = world.GetPosition(node)
+        game.Simulate(world, input, 60)
+        vec3 stillThere = world.GetPosition(node)
+        T.AreEqual(stillThere.X, corpse.X)
+        game.Simulate(world, input, 110)
+        T.AreEqual(game.Enemies[0].Health, game.Enemies[0].MaxHealth)
+        T.IsTrue(game.EnemyClipName(world, 0) != "death")
+    }
+
+    AxeHitsDrawBlood()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        int node = game.Enemies[0].Node
+        QuaxelTransform placed = game.Enemies[0].Place
+        placed.Position = vec3(1.0, game.Enemies[0].Radius, 0.0)
+        game.PlaceEnemy(world, 0, placed)
+        QuaxelInputState input
+        game.Simulate(world, input, 2)
+        int before = world.PlayingEffectCount()
+        game.SampleAttack(480, 270, false)
+        game.SampleAttack(480, 270, true)
+        game.Simulate(world, input, 20)
+        range : game.AxeDamage()
+        int lost = game.Enemies[0].MaxHealth - game.Enemies[0].Health
+        T.IsTrue(lost >= range.Min && lost <= range.Max)
+        T.IsTrue(world.PlayingEffectCount() > before)
+    }
+
+    BraziersBurnOnlyNearThePlayer()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Simulate(world, input, 2)
+        int already = game.Fires.Burning()
+        vec3 player = game.PlayerPlace.Position
+        int brazier = world.CreateNode()
+        float cell = HellfeatherArt.FineVoxel
+        world.AttachTransform(brazier, QuaxelTransform.Make(player + vec3(2.0, 0.75, 0.0), vec3(cell, cell, cell)))
+        world.AttachVoxels(brazier, game.Terrain.Valley.Props.Brazier)
+        game.Simulate(world, input, 20)
+        T.IsTrue(world.Has(brazier, QuaxelComponents.PointLight))
+        T.AreEqual(game.Fires.Burning(), already + 1)
+        world.SetTransform(brazier, QuaxelTransform.Make(player + vec3(60.0, 0.75, 0.0), vec3(cell, cell, cell)))
+        game.Simulate(world, input, 20)
+        T.IsFalse(world.Has(brazier, QuaxelComponents.PointLight))
+        T.AreEqual(game.Fires.Burning(), already)
+    }
+    // The camp's lit torch poles burn like braziers, with flames, smoke and a
+    // light of their own; the cold ones stay dark.
+    TorchPolesBurnButColdOnesDoNot()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Simulate(world, input, 2)
+        T.IsTrue(game.Fires.Torch >= 0)
+        int already = game.Fires.Burning()
+        vec3 player = game.PlayerPlace.Position
+        float cell = HellfeatherArt.FineVoxel
+        int torch = world.CreateNode()
+        world.AttachTransform(torch, QuaxelTransform.Make(player + vec3(2.0, 1.6, 0.0), vec3(cell, cell, cell)))
+        world.AttachVoxels(torch, game.Fires.Torch)
+        int cold = world.CreateNode()
+        world.AttachTransform(cold, QuaxelTransform.Make(player + vec3(-2.0, 1.5, 0.0), vec3(cell, cell, cell)))
+        world.AttachVoxels(cold, game.ActTwoPieces.Volume[HellfeatherActTwoPiece.TorchPoleCold])
+        game.Simulate(world, input, 20)
+        T.IsTrue(world.Has(torch, QuaxelComponents.PointLight))
+        T.IsFalse(world.Has(cold, QuaxelComponents.PointLight))
+        T.AreEqual(game.Fires.Burning(), already + 1)
+        T.AreEqual(game.Fires.Unlit(world), 0)
+    }
+
+    AxeMissesADuckOutOfReach()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.SampleAttack(480, 270, true)
+        game.Simulate(world, input, 20)
+        T.AreEqual(game.Enemies[0].Health, game.Enemies[0].MaxHealth)
+    }
+
+    PecksHurtTheWarrior()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Simulate(world, input, 88)
+        T.AreEqual(game.PlayerHealth, game.PlayerMaxHealth())
+        game.Simulate(world, input, 42)
+        T.AreEqual(game.PlayerHealth, game.PlayerMaxHealth() - game.Enemies[0].Damage)
+    }
+
+    WarriorOutrunsAPeckWithoutDamage()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        int node = game.Enemies[0].Node
+        QuaxelTransform placed = game.Enemies[0].Place
+        placed.Position = vec3(1.0, game.Enemies[0].Radius, 0.0)
+        game.PlaceEnemy(world, 0, placed)
+        QuaxelInputState input
+        // She walks away from the duck during its wind-up.
+        input.SetDown(QuaxelKey.A, true)
+        game.Simulate(world, input, 30)
+        T.AreEqual(game.PlayerHealth, game.PlayerMaxHealth())
+    }
+
+    FallenWarriorLiesStillThenEverythingResets()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        game.PlayerHealth = game.Enemies[0].Damage
+        QuaxelInputState input
+        game.Simulate(world, input, 130)
+        T.AreEqual(game.PlayerHealth, 0)
+        input.SetDown(QuaxelKey.W, true)
+        vec3 held = game.Simulate(world, input, 30)
+        T.AreEqual(held.X, 0.0)
+        T.AreEqual(held.Z, 0.0)
+        int visual = game.Controllers[0].VisualNode
+        mat4 flat = world.ModelMatrix(visual)
+        T.IsTrue(Math.Abs(flat[1][1]) < 0.0001)
+        // Her back is at depth 21 of the 60 lower cells, and the unit cube is centered.
+        vec4 back = world.VolumeModel(visual) * vec4(0.0, 0.0, 21.0 / 60.0 - 0.5, 1.0)
+        T.IsTrue(Math.Abs(back.Y - game.Terrain.GroundY(0.0, 0.0)) < 0.001)
+        input.Clear()
+        game.Simulate(world, input, 170)
+        T.AreEqual(game.PlayerHealth, game.PlayerMaxHealth())
+        mat4 upright = world.ModelMatrix(visual)
+        T.AreEqual(upright[1][1], HellfeatherWarrior.VoxelSize)
+        T.AreEqual(game.Enemies[0].Health, game.Enemies[0].MaxHealth)
+    }
+
+    TheAxeHangsHeadDownWithTheBladeBack()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        // Her hand axe is her first socket follower on UpperVisualNode. Its volume is 8 x 25 x 4
+        // cells (Tools/Models/gear.py): the grip at (4.5, 4.9, 1.5), the head on
+        // the haft around (4.5, 19.5, 1.5) and the blade's edge at (0.5, 16.5, 1.5).
+        int upper = game.Controllers[0].UpperVisualNode
+        int axe = world.NextWith(upper, QuaxelComponents.SocketFollower)
+        mat4 model = world.VolumeModel(axe)
+        vec4 grip = model * vec4(4.5 / 8.0 - 0.5, 4.9 / 25.0 - 0.5, 1.5 / 4.0 - 0.5, 1.0)
+        vec4 head = model * vec4(4.5 / 8.0 - 0.5, 19.5 / 25.0 - 0.5, 1.5 / 4.0 - 0.5, 1.0)
+        vec4 blade = model * vec4(0.5 / 8.0 - 0.5, 16.5 / 25.0 - 0.5, 1.5 / 4.0 - 0.5, 1.0)
+        T.IsTrue(head.Y < grip.Y - 0.2)
+        // She spawns facing (0.7071, 0.7071); the blade points away from that.
+        float back = (blade.X - head.X) * 0.70710678 + (blade.Z - head.Z) * 0.70710678
+        T.IsTrue(back < -0.05)
+    }
+
+    WhatSheEquipsShowsOnHer()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int visual = game.Controllers[0].VisualNode
+        int upper = game.Controllers[0].UpperVisualNode
+        // Gear nodes riding UpperVisualNode's sockets: weapon, shield and helmet.
+        func int() followers = @ int()
+        {
+            int count = 0
+            for id : world.NextWith(0, QuaxelComponents.SocketFollower); id != 0; id = world.NextWith(id, QuaxelComponents.SocketFollower) {
+                if world.ParentOf(id) == upper { count++ }
+            }
+            return count
+        }
+        // The axe and the Miner's Helmet ride her upper sockets, the armor is her lower + upper bodies.
+        T.AreEqual(followers(), 2)
+        QuaxelAnimator dressed = world.GetAnimator(visual)
+        int armored = dressed.Animation
+        QuaxelInputState input
+        game.Inventory.Items.Equipped[HellfeatherSlot.Body] = HellfeatherItems.None
+        game.Inventory.Items.Equipped[HellfeatherSlot.Head] = HellfeatherItems.None
+        game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.RoundShield
+        game.Simulate(world, input, 1)
+        QuaxelAnimator bare = world.GetAnimator(visual)
+        T.IsTrue(bare.Animation != armored)
+        T.IsTrue(world.CurrentClipName(visual) == "idle")
+        T.IsTrue(world.CurrentClipName(upper) == "idle")
+        T.AreEqual(followers(), 2)
+        game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.None
+        game.Simulate(world, input, 1)
+        T.AreEqual(followers(), 1)
+        // Putting the armor back on finds the model already read.
+        game.Inventory.Items.Equipped[HellfeatherSlot.Body] = HellfeatherItems.LeatherArmor
+        game.Simulate(world, input, 1)
+        QuaxelAnimator again = world.GetAnimator(visual)
+        T.AreEqual(again.Animation, armored)
+    }
+
+    WalkingAndClickingDriveTheArmedWarrior()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int lower = game.Controllers[0].VisualNode
+        int upper = game.Controllers[0].UpperVisualNode
+        int axe = world.NextWith(upper, QuaxelComponents.SocketFollower)
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.W, true)
+        game.Simulate(world, input, 20)
+        string moveClip = world.CurrentClipName(lower)
+        T.IsTrue(moveClip == "walk" || moveClip == "run")
+        int first = world.VolumeOf(lower)
+        game.Simulate(world, input, 6)
+        T.IsTrue(world.VolumeOf(lower) != first)
+        game.SampleAttack(480, 270, false)
+        game.SampleAttack(480, 270, true)
+        game.Simulate(world, input, 1)
+        // On the move, UpperVisual plays "attack" while LowerVisual keeps striding underneath.
+        T.AreEqual(world.CurrentClipName(upper), "attack")
+        string underSwing = world.CurrentClipName(lower)
+        T.IsTrue(underSwing == "walk" || underSwing == "run" || underSwing == "strafe_l" || underSwing == "strafe_r" || underSwing == "walk_back")
+        vec3 windup = world.GetPosition(axe)
+        game.Simulate(world, input, 12)
+        T.IsFalse(world.IsHidden(axe))
+        T.IsTrue((world.GetPosition(axe) - windup).Length() > 1.0)
+        game.Simulate(world, input, 30)
+        game.SampleAttack(480, 270, true)
+        game.Simulate(world, input, 2)
+        string afterSwing = world.CurrentClipName(upper)
+        T.IsTrue(afterSwing == "walk" || afterSwing == "run")
+        input.Clear()
+        game.Simulate(world, input, 20)
+        T.AreEqual(world.CurrentClipName(lower), "idle")
+        T.AreEqual(world.CurrentClipName(upper), "idle")
+    }
+
+    NoInputLeavesPlayerStill()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Prepare(world)
+        QuaxelInputState input
+        vec3 position = game.Simulate(world, input, 30)
+        T.AreEqual(position.X, 0.0)
+        T.IsTrue(Math.Abs(position.Y - game.PlayerRadius() - game.Terrain.GroundY(0.0, 0.0)) < 0.001)
+        T.AreEqual(position.Z, 0.0)
+    }
+
+    OppositeKeysCancel()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Prepare(world)
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.W, true)
+        input.SetDown(QuaxelKey.S, true)
+        input.SetDown(QuaxelKey.A, true)
+        input.SetDown(QuaxelKey.D, true)
+        vec3 position = game.Simulate(world, input, 30)
+        T.AreEqual(position.X, 0.0)
+        T.AreEqual(position.Z, 0.0)
+    }
+
+    KeysMoveInScreenDirections()
+    {
+        QuaxelKey [4] keys = {QuaxelKey.W, QuaxelKey.S, QuaxelKey.D, QuaxelKey.A}
+        // Screen Y grows downward, so W must reduce it.
+        float [4] screenX = {0.0, 0.0, 1.0, -1.0}
+        float [4] screenY = {-1.0, 1.0, 0.0, 0.0}
+        for i : 0; i < 4; i++ {
+            HellfeatherGame game()
+            QuaxelWorld world()
+            game.Prepare(world)
+            // The view from before the move, as the camera travels with the player.
+            mat4 screen = game.ScreenMatrix(world)
+            vec4 before = screen * vec4(game.PlayerPlace.Position, 1.0)
+            QuaxelInputState input
+            input.SetDown(keys[i], true)
+            vec4 after = screen * vec4(game.Simulate(world, input, 20), 1.0)
+            float movedX = after.X - before.X
+            float movedY = after.Y - before.Y
+            T.IsTrue(movedX * screenX[i] >= 0.0)
+            T.IsTrue(movedY * screenY[i] >= 0.0)
+            T.IsTrue(Math.Abs(movedX) + Math.Abs(movedY) > 0.01)
+            if screenX[i] == 0.0 { T.IsTrue(Math.Abs(movedX) < 0.0001) }
+            // Ground height shifts the screen vertically, by at most a few cells here.
+            if screenY[i] == 0.0 { T.IsTrue(Math.Abs(movedY) < 0.06) }
+        }
+    }
+
+    CameraFollowsPlayerAndKeepsItCentered()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Prepare(world)
+        T.AreEqual(world.ParentOf(game.CameraNode), game.PlayerNode)
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.W, true)
+        input.SetDown(QuaxelKey.D, true)
+        vec3 player = game.Simulate(world, input, 45)
+        T.IsTrue(Math.Abs(player.X) + Math.Abs(player.Z) > 0.5)
+        vec3 eye = world.WorldPosition(game.CameraNode)
+        T.AreEqual(eye.X, player.X + 20.0)
+        T.AreEqual(eye.Z, player.Z + 20.0)
+        mat4 screen = game.ScreenMatrix(world)
+        vec4 center = screen * vec4(player, 1.0)
+        T.IsTrue(Math.Abs(center.X) < 0.0001)
+        T.IsTrue(Math.Abs(center.Y) < 0.0001)
+    }
+
+    WarriorFacesTravelAndHoldsHeadingAtRest()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelKey [4] keys = {QuaxelKey.W, QuaxelKey.A, QuaxelKey.S, QuaxelKey.D}
+        for key : keys {
+            QuaxelInputState input
+            input.SetDown(key, true)
+            // Accelerate and turn smoothly into the new heading.
+            game.Simulate(world, input, 30)
+            vec3 before = game.PlayerPlace.Position
+            vec3 after = game.Simulate(world, input, 2)
+            vec3 travel = Math.Normalize(vec3(after.X - before.X, 0.0, after.Z - before.Z))
+            input.SetDown(key, false)
+            game.Simulate(world, input, 20)
+            mat4 model = world.ModelMatrix(game.Controllers[0].VisualNode)
+            vec3 front = Math.Normalize(vec3(model[2][0], model[2][1], model[2][2]))
+            T.IsTrue(front.Dot(travel) > 0.99)
+        }
+    }
+    DiagonalMatchesSingleKeySpeed()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Prepare(world)
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.W, true)
+        input.SetDown(QuaxelKey.D, true)
+        // Reach steady-state cruise speed first, then measure half a second of travel.
+        vec3 steady = game.Simulate(world, input, 20)
+        vec3 position = game.Simulate(world, input, 30)
+        float travelled = vec3(position.X - steady.X, 0.0, position.Z - steady.Z).Length()
+        T.IsTrue(Math.Abs(travelled - game.PlayerSpeed() * 0.5) < 0.05)
+    }
+
+    OneSecondCoversSpeedInWorldUnits()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Prepare(world)
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.W, true)
+        // Reach steady-state cruise speed, then measure one full second of travel.
+        vec3 steady = game.Simulate(world, input, 20)
+        vec3 position = game.Simulate(world, input, 60)
+        float travelled = vec3(position.X - steady.X, 0.0, position.Z - steady.Z).Length()
+        T.IsTrue(Math.Abs(travelled - game.PlayerSpeed()) < 0.05)
+    }
+
+    MountainsStopThePlayerOnWalkableGround()
+    {
+        QuaxelKey [4] keys = {QuaxelKey.W, QuaxelKey.S, QuaxelKey.D, QuaxelKey.A}
+        for i : 0; i < 4; i++ {
+            HellfeatherGame game()
+            QuaxelWorld world()
+            game.Prepare(world)
+            QuaxelInputState input
+            input.SetDown(keys[i], true)
+            vec3 position = game.Simulate(world, input, 600)
+            T.IsTrue(Math.Abs(position.X) + Math.Abs(position.Z) > 3.0)
+            T.IsFalse(game.Terrain.CircleBlocked(position.X, position.Z, game.PlayerRadius()))
+            T.IsTrue(Math.Abs(position.Y - game.PlayerRadius() - game.Terrain.GroundY(position.X, position.Z)) < 0.25)
+        }
+    }
+
+    GroundAroundThePlayerIsInFrameAtAnyWindowShape()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Prepare(world)
+        int [4] widths = {960, 500, 1800, 300}
+        int [4] heights = {540, 900, 300, 300}
+        float limit = game.ViewHalfExtent()
+        vec3 start = game.PlayerPlace.Position
+        float ground = start.Y - game.PlayerRadius()
+        for shape : 0; shape < 4; shape++ {
+            QuaxelCamera camera = world.GetCamera(game.CameraNode)
+            camera.UpdateBounds(widths[shape], heights[shape])
+            mat4 matrix = camera.ViewProjection(world.WorldPosition(game.CameraNode))
+            for corner : 0; corner < 8; corner++ {
+                float x = (corner & 1) != 0 ? limit | -limit
+                float z = (corner & 2) != 0 ? limit | -limit
+                float y = ground + ((corner & 4) != 0 ? game.PlayerRadius() * 2.0 | 0.0)
+                vec4 point = matrix * vec4(x, y, z, 1.0)
+                T.IsTrue(Math.Abs(point.X) <= 1.0)
+                T.IsTrue(Math.Abs(point.Y) <= 1.0)
+                T.IsTrue(point.Z >= 0.0 && point.Z <= 1.0)
+            }
+        }
+    }
+
+    RightClickCleavesWithTheActionInTheRightSlot()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        game.Actions.Slots.Known[HellfeatherAction.Cleave] = true
+        T.IsTrue(game.Actions.Slots.Assign(HellfeatherActionSlot.Right, HellfeatherAction.Cleave))
+        QuaxelTransform placed = game.Enemies[0].Place
+        placed.Position = vec3(1.0, game.Enemies[0].Radius, 0.0)
+        game.PlaceEnemy(world, 0, placed)
+        QuaxelInputState input
+        game.SampleRightClick(480, 270, true)
+        game.Simulate(world, input, 20)
+        range : game.CleaveDamage()
+        int lost = game.Enemies[0].MaxHealth - game.Enemies[0].Health
+        T.IsTrue(lost >= range.Min && lost <= range.Max)
+        T.AreEqual(game.PlayerMana, game.PlayerMaxMana() - 8)
+    }
+
+    AnEmptySlotDoesNothing()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int upper = game.Controllers[0].UpperVisualNode
+        game.Actions.Slots.Assign(HellfeatherActionSlot.Right, HellfeatherAction.None)
+        QuaxelInputState input
+        game.SampleRightClick(480, 270, true)
+        game.Simulate(world, input, 2)
+        T.IsTrue(world.CurrentClipName(upper) != "attack")
+    }
+
+    TheQKeyDrinksOneHealthPotionPerPress()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        // She starts with two.
+        T.AreEqual(game.Inventory.Items.CountOf(HellfeatherItems.HealthPotion), 2)
+        game.PlayerHealth = 20
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.Q, true)
+        game.Simulate(world, input, 1)
+        T.AreEqual(game.PlayerHealth, 20 + game.HealthPotionHeal())
+        game.Simulate(world, input, 90)
+        T.AreEqual(game.PlayerHealth, 20 + game.HealthPotionHeal())
+        T.AreEqual(game.Inventory.Items.CountOf(HellfeatherItems.HealthPotion), 1)
+        input.SetDown(QuaxelKey.Q, false)
+        game.Simulate(world, input, 1)
+        input.SetDown(QuaxelKey.Q, true)
+        game.Simulate(world, input, 1)
+        T.AreEqual(game.PlayerHealth, game.PlayerMaxHealth())
+        T.AreEqual(game.Inventory.Items.CountOf(HellfeatherItems.HealthPotion), 0)
+    }
+
+    ManaComesBackOverTime()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.PlayerMana = 10
+        QuaxelInputState input
+        game.Simulate(world, input, 60)
+        T.AreEqual(game.PlayerMana, 10 + (int)game.ManaPerSecond())
+    }
+
+    AWarCryDoublesTheNextSwing()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        game.Actions.Slots.Known[HellfeatherAction.WarCry] = true
+        T.IsTrue(game.Actions.Slots.Assign(HellfeatherActionSlot.F, HellfeatherAction.WarCry))
+        QuaxelTransform placed = game.Enemies[0].Place
+        placed.Position = vec3(1.0, game.Enemies[0].Radius, 0.0)
+        game.PlaceEnemy(world, 0, placed)
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.F, true)
+        game.Simulate(world, input, 1)
+        T.AreEqual(game.PlayerMana, game.PlayerMaxMana() - 15)
+        T.IsTrue(game.EnemyClipName(world, 0) == "hit")
+        // She yells, and the shockwave rolls out.
+        T.IsTrue(world.CurrentClipName(game.Controllers[0].UpperVisualNode) == "shout")
+        T.IsTrue(world.PlayingEffectCount() >= 2)
+        input.Clear()
+        game.SampleAttack(480, 270, true)
+        game.Simulate(world, input, 20)
+        range : game.AxeDamage()
+        int lost = game.Enemies[0].MaxHealth - game.Enemies[0].Health
+        T.IsTrue(lost >= range.Min * 2 && lost <= range.Max * 2)
+    }
+
+    ADashLeapsAheadAndCoolsDown()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        T.IsTrue(game.Actions.Slots.Assign(HellfeatherActionSlot.F, HellfeatherAction.Dash))
+        vec3 start = game.PlayerPlace.Position
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.F, true)
+        vec3 after = game.Simulate(world, input, 15)
+        float travelled = vec3(after.X - start.X, 0.0, after.Z - start.Z).Length()
+        T.IsTrue(Math.Abs(travelled - game.DashSpeed() * game.DashSecondsTotal()) < 0.05)
+        // She starts facing the camera, so the dash goes that way.
+        T.IsTrue(after.X > start.X && after.Z > start.Z)
+        T.IsTrue(game.Actions.Slots.Cooldowns[HellfeatherAction.Dash] > 0.0)
+    }
+
+    SlayingADuckCountsTowardAgilities()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        game.Enemies[0].Health = 1
+        QuaxelTransform placed = game.Enemies[0].Place
+        placed.Position = vec3(1.0, game.Enemies[0].Radius, 0.0)
+        game.PlaceEnemy(world, 0, placed)
+        QuaxelInputState input
+        game.SampleAttack(480, 270, true)
+        game.Simulate(world, input, 20)
+        T.AreEqual(game.Actions.Slots.Kills, 1)
+    }
+
+    ClicksOnTheActionBarDoNotSwing()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int upper = game.Controllers[0].UpperVisualNode
+        QuaxelUi ui()
+        ui.Content = game.BuildUi()
+        game.ConfigureUi(ui)
+        game.Actions.Update(ui, 960, 540, 0, 0, false, 960, false, game.Means())
+        int x = (game.Actions.BarLeft + 30) * 2
+        int y = (game.Actions.BarTop + 20) * 2
+        QuaxelInputState input
+        game.SampleAttack(x, y, true)
+        game.Simulate(world, input, 1)
+        T.IsTrue(world.CurrentClipName(upper) != "attack")
+    }
+}

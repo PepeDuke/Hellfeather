@@ -1,0 +1,215 @@
+
+// Tests of the whole game, kept beside it.
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+}
+T{
+    // Reeds are stalks with air between them, not a solid block: halfway up a
+    // clump most of its square is empty, and the cattails carry brown heads.
+    ReedsAreStalksNotABlock()
+    {
+        QuaxelWorld world()
+        for variant : 0; variant < 2; variant++ {
+            int volume = world.CreateVolume(FenmarchArt.ReedsWidth, FenmarchArt.ReedsHeight, FenmarchArt.ReedsWidth)
+            FenmarchArt.BuildReeds(world, volume, variant)
+            int filled = 0
+            int y = FenmarchArt.ReedsHeight / 3
+            for x : 0; x < FenmarchArt.ReedsWidth; x++ {
+                for z : 0; z < FenmarchArt.ReedsWidth; z++ {
+                    if world.GetVoxel(volume, x, y, z) >= 0 { filled++ }
+                }
+            }
+            T.IsTrue(filled > 10)
+            T.IsTrue(filled * 5 < FenmarchArt.ReedsWidth * FenmarchArt.ReedsWidth)
+        }
+    }
+
+    // The story's order: the Ford Road is just outside, the mill is farthest out,
+    // and the hill and the mill are each a single clearing.
+    ActOneZonesLieInStoryOrder()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int mills = 0
+        int hills = 0
+        int marshes = 0
+        int roads = 0
+        int millDepth = 0
+        int roadDepth = 1000
+        int deepest = 0
+        for site : game.Terrain.Layout.Sites {
+            deepest = Math.Max(deepest, site.Depth)
+            if site.Module == HellfeatherZone.HobbsMill {
+                mills++
+                millDepth = site.Depth
+            }
+            if site.Module == HellfeatherZone.OrrasHill { hills++ }
+            if site.Module == HellfeatherZone.FennickWater { marshes++ }
+            if site.Module == HellfeatherZone.FordRoad {
+                roads++
+                roadDepth = Math.Min(roadDepth, site.Depth)
+            }
+        }
+        T.AreEqual(mills, 1)
+        T.AreEqual(hills, 1)
+        T.IsTrue(marshes >= 2)
+        T.IsTrue(roads >= 1)
+        T.IsTrue(roadDepth <= 2)
+        T.IsTrue(millDepth >= 5)
+        T.AreEqual(game.Terrain.Layout.Sites[game.Terrain.SpawnSiteIndex].Module, HellfeatherZone.Ravenford)
+    }
+
+    // The mill blocks only the ground its own voxels cover, with no strip of
+    // hidden ground behind it, so the player can walk right up to every wall.
+    TheMillBlocksOnlyItsOwnFootprint()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int mill = -1
+        for i : 0; i < game.Terrain.Placements.Len; i++ {
+            if game.Terrain.Placements[i].Volume == game.Terrain.Mill.Mill { mill = (int)i }
+        }
+        T.IsTrue(mill >= 0)
+        vec3 at = game.Terrain.PlacementPosition(mill)
+        int calls = 0
+        while !game.Terrain.IsReady(at) && calls < 4000 {
+            T.IsTrue(game.Terrain.Stream(world, at, 100000))
+            calls++
+        }
+        T.IsTrue(game.Terrain.IsReady(at))
+        // No hidden strip, and a ground plan no bigger than the model.
+        T.AreEqual(game.Terrain.Placements[mill].Reach, 0)
+        ivec3 cells = world.VolumeCells(game.Terrain.Mill.Mill)
+        float voxel = game.Terrain.Placements[mill].VoxelSize
+        int wide = (int)Math.Ceil((float)cells.X * voxel / QuaxelTerrain.Cell) + 1
+        int deep = (int)Math.Ceil((float)cells.Z * voxel / QuaxelTerrain.Cell) + 1
+        T.IsTrue(game.Terrain.Placements[mill].FootWide <= wide)
+        T.IsTrue(game.Terrain.Placements[mill].FootDeep <= deep)
+        T.IsTrue(game.Terrain.Placements[mill].FootLeft >= -wide / 2 - 1)
+        T.IsTrue(game.Terrain.Placements[mill].FootTop >= -deep / 2 - 1)
+        // Solid in the middle; the player fits right against its back and its
+        // -X wall, where the hidden strip used to block.
+        float halfX = (float)cells.X * voxel * 0.5
+        float halfZ = (float)cells.Z * voxel * 0.5
+        float radius = game.PlayerRadius()
+        T.IsTrue(game.Terrain.IsBlocked(at.X, at.Z))
+        T.IsFalse(game.Terrain.CircleBlocked(at.X, at.Z - halfZ - radius - 0.15, radius))
+        T.IsFalse(game.Terrain.CircleBlocked(at.X - halfX - radius - 0.15, at.Z - 1.2, radius))
+        T.IsFalse(game.Terrain.CircleBlocked(at.X - 1.0, at.Z - halfZ - radius - 0.15, radius))
+    }
+
+    // The river runs past the mill's +X wall, under its wheel, and on past it
+    // both ways; the mill's door and its arrival spot stay on dry ground.
+    TheMillWheelTurnsInTheRiver()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int mill = -1
+        for i : 0; i < game.Terrain.Placements.Len; i++ {
+            if game.Terrain.Placements[i].Volume == game.Terrain.Mill.Mill { mill = (int)i }
+        }
+        T.IsTrue(mill >= 0)
+        T.AreEqual(game.Terrain.Mill.RiverSite, game.Terrain.Placements[mill].Site)
+        vec3 at = game.Terrain.PlacementPosition(mill)
+        int calls = 0
+        while !game.Terrain.IsReady(at) && calls < 4000 {
+            T.IsTrue(game.Terrain.Stream(world, at, 100000))
+            calls++
+        }
+        ivec3 cells = world.VolumeCells(game.Terrain.Mill.Mill)
+        float halfX = (float)cells.X * game.Terrain.Placements[mill].VoxelSize * 0.5
+        // Just past the wheel, beside it from back to front, is water.
+        for step : -3; step <= 1; step++ {
+            float z = at.Z + (float)step * 0.5
+            T.AreEqual(game.Terrain.ColumnKind(game.Terrain.ColumnAt(at.X + halfX + 0.4), game.Terrain.ColumnAt(z)), QuaxelTerrainKind.Water)
+        }
+        // And on past the mill both ways, upstream and downstream.
+        int upstream = 0
+        int downstream = 0
+        for step : 0; step < 40; step++ {
+            float x = at.X + HobbsMill.WheelSide - 2.0 + (float)(step % 8) * 0.5
+            float z = (float)(step / 8) * 0.5 + 3.0
+            if game.Terrain.ColumnKind(game.Terrain.ColumnAt(x), game.Terrain.ColumnAt(at.Z - z - 4.0)) == QuaxelTerrainKind.Water { upstream++ }
+            if game.Terrain.ColumnKind(game.Terrain.ColumnAt(x), game.Terrain.ColumnAt(at.Z + z)) == QuaxelTerrainKind.Water { downstream++ }
+        }
+        T.IsTrue(upstream > 5)
+        T.IsTrue(downstream > 5)
+        float radius = game.PlayerRadius()
+        T.IsFalse(game.Terrain.CircleBlocked(game.MillDoor.X, game.MillDoor.Z + 1.6, radius))
+        T.IsFalse(game.Terrain.IsBlocked(game.MillDoor.X, game.MillDoor.Z))
+    }
+
+    // Every road through the mill's clearing can be walked end to end, and
+    // where the river crosses one it does so on a bridge.
+    TheMillRiverIsBridgedWhereRoadsCrossIt()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int index = game.Terrain.Mill.RiverSite
+        T.IsTrue(index >= 0)
+        QuaxelTerrainSite site = game.Terrain.Layout.Sites[index]
+        vec3 center = game.Terrain.WorldPoint(site.X, site.Z)
+        int calls = 0
+        while !game.Terrain.IsReady(center) && calls < 4000 {
+            T.IsTrue(game.Terrain.Stream(world, center, 100000))
+            calls++
+        }
+        T.IsTrue(game.Terrain.IsReady(center))
+        float radius = game.PlayerRadius()
+        int bridged = 0
+        for port : 0; port < site.PortCount; port++ {
+            float px = site.PortX[port]
+            float pz = site.PortZ[port]
+            for step : 0; step <= (int)(site.Radius * 4.0); step++ {
+                float t = (float)step * 0.25
+                vec3 point = game.Terrain.WorldPoint(site.X + px * t, site.Z + pz * t)
+                T.IsFalse(game.Terrain.CircleBlocked(point.X, point.Z, radius))
+                // Where the river runs under the road, the road is a bridge:
+                // open to walk on, with the river's water just off it.
+                if !game.Terrain.Mill.IsWater(site, px * t, pz * t, 0.0) { continue }
+                T.AreEqual(game.Terrain.ColumnKind(game.Terrain.ColumnAt(point.X), game.Terrain.ColumnAt(point.Z)), QuaxelTerrainKind.Open)
+                bridged++
+                int water = 0
+                for a : -14; a <= 14; a++ {
+                    for b : -14; b <= 14; b++ {
+                        float x = point.X + (float)a * 0.25
+                        float z = point.Z + (float)b * 0.25
+                        if game.Terrain.ColumnKind(game.Terrain.ColumnAt(x), game.Terrain.ColumnAt(z)) == QuaxelTerrainKind.Water { water++ }
+                    }
+                }
+                T.IsTrue(water > 0)
+            }
+        }
+        // The river crosses at least one road, so there is a bridge to cross.
+        T.IsTrue(bridged > 0)
+    }
+
+    // No reed, tree or rock of the mill's clearing stands in its water.
+    NoPropStandsInTheMillRiver()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int index = game.Terrain.Mill.RiverSite
+        T.IsTrue(index >= 0)
+        QuaxelTerrainSite site = game.Terrain.Layout.Sites[index]
+        vec3 center = game.Terrain.WorldPoint(site.X, site.Z)
+        int calls = 0
+        while !game.Terrain.IsReady(center) && calls < 4000 {
+            T.IsTrue(game.Terrain.Stream(world, center, 100000))
+            calls++
+        }
+        int props = 0
+        for i : 0; i < game.Terrain.Placements.Len; i++ {
+            if !game.Terrain.Placements[i].Prop || game.Terrain.Placements[i].Site != index { continue }
+            props++
+            vec3 at = game.Terrain.PlacementPosition((int)i)
+            T.AreNotEqual(game.Terrain.ColumnKind(game.Terrain.ColumnAt(at.X), game.Terrain.ColumnAt(at.Z)), QuaxelTerrainKind.Water)
+        }
+        T.IsTrue(props > 0)
+    }
+}

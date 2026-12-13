@@ -112,6 +112,8 @@ HellfeatherWardrobe
     -HellfeatherItems OffHand
     -HellfeatherItems Head
     -int MainHandNode
+    // The model MainHandNode shows, or -1: for PoseBladeSegment.
+    -int MainHandVolume = -1
     -int OffHandNode
     -int HeadNode
     -bool Dressed
@@ -123,6 +125,12 @@ HellfeatherWardrobe
     -int BootLNode
     // Whether DressHandsAndFeet has dressed this visual.
     -bool Shod
+    // False when nothing shows her (a server's area, --no-present): Dress
+    // makes no nodes and keeps only her clocks and her weapon's model, which
+    // PoseBladeSegment reads.
+    bool MakesNodes = true
+    // Whether her upper body is dressed, without a node.
+    -bool UpperWorn
     // Each model is read once per world.
     -string [] Paths
     -int [] Loaded
@@ -140,46 +148,68 @@ HellfeatherWardrobe
             string lowerClip = Dressed ? world.ClipNameOf(lowerPose) | "idle"
             float lowerPhase = Dressed ? world.ClipPhaseOf(lowerPose) | 0.0
             float lowerSpeed = Dressed ? lowerPose.Speed | 1.0
-            if !world.AttachAnimator(lowerVisual, lowerAnim) { return false }
+            if MakesNodes && !world.AttachAnimator(lowerVisual, lowerAnim) { return false }
             QuaxelAnimator lower = world.StartAnimator(lowerAnim)
             if !world.PlayOnAtPhase(lower, lowerClip, lowerPhase) && !world.PlayOn(lower, "idle") { return false }
             lower.Speed = lowerSpeed
             lowerPose = lower
             lowerDressed = true
-            world.ShowAnimator(lowerVisual, lowerPose)
+            if MakesNodes { world.ShowAnimator(lowerVisual, lowerPose) }
         }
-        if !Dressed || body != Body || Marked != BodyMarked || UpperNode == 0 {
+        if !Dressed || body != Body || Marked != BodyMarked || !HasUpper() {
             int upperAnim = Load(world, HellfeatherWarrior.UpperModel(body, Marked), true)
             if upperAnim < 0 { return false }
-            bool hadUpper = UpperNode != 0 && world.Exists(UpperNode)
+            bool hadUpper = MakesNodes ? (UpperNode != 0 && world.Exists(UpperNode)) | UpperWorn
             string upperClip = hadUpper && Dressed ? world.ClipNameOf(upperPose) | "idle"
             float upperPhase = hadUpper && Dressed ? world.ClipPhaseOf(upperPose) | 0.0
             float upperSpeed = hadUpper && Dressed ? upperPose.Speed | 1.0
             quat savedTwist
-            if hadUpper { savedTwist = world.GetSocketRotation(UpperNode) }
-            if !hadUpper {
-                UpperNode = world.CreateNode()
-                world.SetCatchesEffects(UpperNode, false)
-            }
-            if !world.AttachAnimator(UpperNode, upperAnim) { return false }
-            if !hadUpper {
-                if !world.AttachToSocket(UpperNode, lowerVisual, "waist") { return false }
+            if MakesNodes {
+                if hadUpper { savedTwist = world.GetSocketRotation(UpperNode) }
+                if !hadUpper {
+                    UpperNode = world.CreateNode()
+                    world.SetCatchesEffects(UpperNode, false)
+                }
+                if !world.AttachAnimator(UpperNode, upperAnim) { return false }
+                if !hadUpper {
+                    if !world.AttachToSocket(UpperNode, lowerVisual, "waist") { return false }
+                }
             }
             QuaxelAnimator upper = world.StartAnimator(upperAnim)
             if !world.PlayOnAtPhase(upper, upperClip, upperPhase) && !world.PlayOn(upper, "idle") { return false }
             upper.Speed = upperSpeed
             upperPose = upper
             upperDressed = true
-            world.ShowAnimator(UpperNode, upperPose)
-            world.SetSocketRotation(UpperNode, savedTwist)
+            if MakesNodes {
+                world.ShowAnimator(UpperNode, upperPose)
+                world.SetSocketRotation(UpperNode, savedTwist)
+            }
+            UpperWorn = true
             Body = body
             BodyMarked = Marked
         }
         // Weapon first on UpperNode so hand_r is always attached cleanly.
         if !Dressed || mainHand != MainHand {
-            MainHandNode = Wear(world, UpperNode, mainHand, "hand_r", MainHandNode)
-            if MainHandNode < 0 { return false }
+            if MakesNodes {
+                MainHandNode = Wear(world, UpperNode, mainHand, "hand_r", MainHandNode)
+                if MainHandNode < 0 { return false }
+                MainHandVolume = MainHandNode > 0 ? world.VolumeOf(MainHandNode) | -1
+            } else {
+                // The model alone, as Wear would show it.
+                string path = HellfeatherWarrior.GearModel(mainHand)
+                MainHandVolume = -1
+                if Length(path) > 0 {
+                    MainHandVolume = Load(world, path, false)
+                    if MainHandVolume < 0 { return false }
+                }
+            }
             MainHand = mainHand
+        }
+        if !MakesNodes {
+            OffHand = offHand
+            Head = head
+            Dressed = true
+            return true
         }
         if !Dressed || offHand != OffHand {
             OffHandNode = Wear(world, UpperNode, offHand, HellfeatherWarrior.OffHandSocket(offHand), OffHandNode)
@@ -199,6 +229,8 @@ HellfeatherWardrobe
     // dressed the same lowerVisual. Returns false if a model would not load.
     bool DressHandsAndFeet(QuaxelWorld& world, int lowerVisual, HellfeatherItems hands, HellfeatherItems feet)
     {
+        // Gloves and boots only show.
+        if !MakesNodes { return Dressed }
         if !Dressed || UpperNode == 0 { return false }
         if !Shod || hands != Hands {
             GloveRNode = Wear(world, UpperNode, hands, "glove_r", GloveRNode)
@@ -229,6 +261,57 @@ HellfeatherWardrobe
             QuaxelVolumeBounds tight = world.TightVolumeBounds(vol)
             if tight.Occupied {
                 mat4 model = world.ModelMatrix(MainHandNode)
+                BladeAlong(model, tight, outBase, outTip, outRadius)
+                return true
+            }
+        }
+        if UpperNode > 0 && world.Exists(UpperNode) {
+            mat4 hand = mat4.Identity()
+            if world.GetSocketMatrix(UpperNode, "hand_r", hand) {
+                BareHand(hand, outBase, outTip, outRadius)
+                return true
+            }
+        }
+        return false
+    }
+
+    // WeaponBladeSegment worked out from her pose as data, reading no node:
+    // root is her place, visual her lower body's transform under it (her
+    // Anim.VisualPose), lower and upper her two kept clocks and twist her
+    // upper body's turn at the waist. Only the models are read from the world.
+    bool PoseBladeSegment(QuaxelWorld& world, QuaxelTransform root, QuaxelTransform visual, QuaxelAnimator lower, QuaxelAnimator upper, float twist, vec3& outBase, vec3& outTip, float& outRadius)
+    {
+        if !Dressed || !HasUpper() { return false }
+        int upperVolume = world.PoseVolume(upper)
+        QuaxelTransform waist = QuaxelTransform.Make(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0))
+        if !world.SocketFollowTransform(world.PoseVolume(lower), "waist", upperVolume, vec3(0.0, 0.0, 0.0), quat.FromEuler(0.0, twist, 0.0), waist) { return false }
+        if MainHandVolume >= 0 {
+            QuaxelTransform grip = QuaxelTransform.Make(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0))
+            QuaxelVolumeBounds tight = world.TightVolumeBounds(MainHandVolume)
+            if tight.Occupied && world.SocketFollowTransform(upperVolume, "hand_r", MainHandVolume, vec3(0.0, 0.0, 0.0), quat.FromEuler(0.0, 0.0, 0.0), grip) {
+                // As the world's ModelMatrix builds it: from the leaf up.
+                mat4 model = grip.LocalMatrix()
+                model = waist.LocalMatrix() * model
+                model = visual.LocalMatrix() * model
+                model = root.LocalMatrix() * model
+                BladeAlong(model, tight, outBase, outTip, outRadius)
+                return true
+            }
+        }
+        QuaxelTransform socket = QuaxelTransform.Make(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0))
+        if !world.SocketLocal(upperVolume, "hand_r", socket) { return false }
+        mat4 upperModel = waist.LocalMatrix()
+        upperModel = visual.LocalMatrix() * upperModel
+        upperModel = root.LocalMatrix() * upperModel
+        BareHand(upperModel * socket.LocalMatrix(), outBase, outTip, outRadius)
+        return true
+    }
+
+    // A weapon's blade: the long axis of its tight bounds under model.
+    -BladeAlong(mat4 model, QuaxelVolumeBounds tight, vec3& outBase, vec3& outTip, float& outRadius)
+    {
+        {
+            {
                 vec3 dims = vec3((float)tight.Dims.X, (float)tight.Dims.Y, (float)tight.Dims.Z)
                 vec3 low = vec3((float)tight.Low.X - dims.X * 0.5, (float)tight.Low.Y - dims.Y * 0.5, (float)tight.Low.Z - dims.Z * 0.5)
                 vec3 high = vec3((float)tight.High.X - dims.X * 0.5, (float)tight.High.Y - dims.Y * 0.5, (float)tight.High.Z - dims.Z * 0.5)
@@ -255,30 +338,32 @@ HellfeatherWardrobe
                 // Estimate world voxel size from the model matrix's first column length.
                 float voxScale = vec3(model[0].X, model[0].Y, model[0].Z).Length()
                 outRadius = Math.Clamp(crossSpan * voxScale * 0.65, 0.16, 0.45)
-                return true
             }
         }
-        if UpperNode > 0 && world.Exists(UpperNode) {
-            mat4 hand = mat4.Identity()
-            if world.GetSocketMatrix(UpperNode, "hand_r", hand) {
-                outBase = vec3(hand * vec4(0.0, 0.0, 0.0, 1.0))
-                vec3 fwd = Math.Normalize(vec3(hand[2].X, hand[2].Y, hand[2].Z))
-                if fwd.Length() < 0.01 { fwd = vec3(0.0, 0.0, 1.0) }
-                outTip = outBase + fwd * 0.55
-                outRadius = 0.2
-                return true
-            }
-        }
-        return false
+    }
+
+    // A bare hand's reach: from the hand socket along its forward axis.
+    -BareHand(mat4 hand, vec3& outBase, vec3& outTip, float& outRadius)
+    {
+        outBase = vec3(hand * vec4(0.0, 0.0, 0.0, 1.0))
+        vec3 fwd = Math.Normalize(vec3(hand[2].X, hand[2].Y, hand[2].Z))
+        if fwd.Length() < 0.01 { fwd = vec3(0.0, 0.0, 1.0) }
+        outTip = outBase + fwd * 0.55
+        outRadius = 0.2
     }
 
     // Forgets the visual it dressed, whose nodes are gone, so the next Dress
     // starts over on a new one. Loaded models are kept.
+    // Whether her upper body is on: its node, or with no nodes its clock.
+    -bool HasUpper() { return MakesNodes ? UpperNode != 0 | UpperWorn }
+
     Forget()
     {
         Dressed = false
+        UpperWorn = false
         UpperNode = 0
         MainHandNode = 0
+        MainHandVolume = -1
         OffHandNode = 0
         HeadNode = 0
         Shod = false

@@ -1,0 +1,109 @@
+HellfeatherSim
+{
+    // Builds her and the world the rules run on: her character (a save, or
+    // the starting kit), the authority's rolls, the shops, the ground, her,
+    // the enemies and the items on the ground, then where she starts. The
+    // game's front comes in where it always has (the hooks below), so its
+    // order is the same as before the split. False if any part fails.
+    bool PrepareSim(QuaxelWorld& world)
+    {
+        PrepareView(world)
+        PrepareTimingStart()
+        // The server's models only need their voxels, not their shading.
+        if GameNetRole == QuaxelNetRole.Server { QuaxelAssets.SkipFaceCaches = true }
+        // Nobody sees this world's effects, so it starts none.
+        world.ShowsEffects = Presents()
+        DropOfflineOnlyFlags()
+        // What nobody sees gets no nodes.
+        Ground.MakesNodes = MakesNodes()
+        People.MakesNodes = MakesNodes()
+        Ravens.MakesNodes = MakesNodes()
+        Wardrobe.MakesNodes = MakesNodes()
+        Featherfall.MakesNodes = MakesNodes()
+        Inventory.Stock()
+        Actions.Stock()
+        Runes.Stock()
+        // A saved character replaces the starting kit before the world is
+        // built around her, so what depends on her quests sees them.
+        if LoadSlot > 0 && !LoadCharacter(LoadSlot) {
+            Print("The save could not be read")
+            // Leaves that save alone rather than overwrite it with a fresh start.
+            ActiveSlot = 0
+        }
+        // A character saved in Act II wakes at the Pilgrims' Encampment, not in
+        // Ravenford: she loads into the act she was last saved in.
+        else if LoadSlot > 0 && Length(StartAt) == 0 && Quests.ActTwo {
+            HellfeatherSaveSummary saved = HellfeatherSaves.ReadSummary(LoadSlot)
+            if IsValid((HellfeatherRealm)saved.Realm) && HellfeatherRealm.IsActTwo((HellfeatherRealm)saved.Realm) { StartAt = "camp" }
+        }
+        if ElementsOnStart { GiveElementalWeapon() }
+        PrepareMark("character")
+        // After her save, so a scene she has seen lays down no volume.
+        SetUpCutscenes()
+        // The socketed starting rune teaches Cleave quietly, without the notice.
+        SyncRuneSkills()
+        Actions.Slots.LearnedSeconds = 0.0
+        long clock = 0
+        QuaxelPlatform.ReadClock(clock)
+        // The authority's rolls start here; the shelves are stocked from them.
+        Authority.WorldSeed = WorldSeed
+        Authority.SeedRolls(PinWorldSeed ? RunSeed(1) | (uint)(clock & (long)0x7FFFFFFF))
+        PrepareMark("cutscenes")
+        StockMerchants(Authority.IssueStockSeed())
+        PrepareMark("merchants")
+        // A pinned run (a shot, --seed, input replay) repeats exactly, so nothing it rolls may come from the clock.
+        if PinWorldSeed { SeedShownFeathers(RunSeed(4)) }
+        if NewWorldEachRun { WorldSeed = PickWorldSeed((uint)(((clock >> 8) ^ (clock >> 29)) & (long)0x7FFFFFFF)) }
+        PrepareFront(world)
+        ResetSkillAssets()
+        PrepareMark("skillart")
+        Terrain.SpawnDebris = GameNetRole != QuaxelNetRole.Server
+        // The server walks and fights on the ground right around her, and
+        // waits for no more on a trip: the rest streams in as it steps.
+        // Only the chunk under her is ever built all at once there, so a trip
+        // (StepTrip) never holds up the other players for long.
+        if GameNetRole == QuaxelNetRole.Server {
+            Terrain.ShowRadius = 1
+            Terrain.ForceRadius = 0
+            // Nobody sees the server's ground: it keeps heights, kinds and
+            // placements, and writes no voxels. Its areas on the same level
+            // share the generated ground (QuaxelTerrainShapes).
+            Terrain.DrawVoxels = false
+            Terrain.ShareGround = true
+        }
+        // Online, she logs in while the world is built behind the form.
+        if StagesOnline() { return PrepareOnlineStaged(world) }
+        bool ready = SpawnTerrain(world)
+        PrepareMark("terrain")
+        ready = ready && SpawnPlayer(world)
+        PrepareMark("player")
+        ready = ready && SpawnEnemies(world)
+        PrepareMark("enemies")
+        ready = ready && SpawnView(world)
+        PrepareMark("camera+globes")
+        ready = ready && Ground.Build(world)
+        PrepareMark("grounditems")
+        ready = ready && GoToStart(world)
+        PrepareMark("start")
+        if ready { ApplySavedWaypoints() }
+        if ready { ready = FinishPrepare(world) }
+        return ready
+    }
+
+    // Whether the sim makes nodes for what it spawns. Nothing is shown on a
+    // server or with --no-present, and there the rules keep everything in
+    // their own fields, the terrain holding things by key (QuaxelTerrain.Hold).
+    bool MakesNodes() { return Presents() }
+
+    // The front's parts of preparing. A sim alone draws, plays and shows
+    // nothing, has no menu and connects to nothing.
+    -PrepareView(QuaxelWorld& world) { }
+    -SeedShownFeathers(uint seed) { }
+    -PrepareFront(QuaxelWorld& world) { }
+    -bool StagesOnline() { return false }
+    -bool PrepareOnlineStaged(QuaxelWorld& world) { return false }
+    // Lays down the scenes she has not seen.
+    SetUpCutscenes() { }
+    -bool SpawnView(QuaxelWorld& world) { return true }
+    -bool FinishPrepare(QuaxelWorld& world) { return true }
+}

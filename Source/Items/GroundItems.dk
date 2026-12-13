@@ -1,3 +1,15 @@
+// Keys of things the terrain holds for the rules when nothing shows them
+// (QuaxelTerrain.Hold): the kind of thing times Kind, plus its own number.
+HellfeatherHoldKeys
+#{
+    #int Kind = 16777216
+    #int GroundItem = 1
+    #int Person = 2
+    #int Raven = 3
+    #int Archer = 4
+    #int Enemy = 5
+}
+
 // An item lying in the world. Position is the point on the ground under it.
 // Amount is how many coins a gold pile is worth.
 HellfeatherGroundItem
@@ -8,8 +20,14 @@ HellfeatherGroundItem
     // Its node, or 0 while the ground under it is not loaded: the entry stays,
     // and the game makes the node again when the ground comes back.
     int Node
-    // Whether the terrain owns its node yet (HellfeatherGame.StepGroundOwnership).
+    // Whether the terrain owns its node yet (HellfeatherGame.StepGroundOwnership),
+    // or, with no node, holds its key.
     bool Owned
+    // Whether the ground under it is loaded, so it can be seen and taken
+    // (with a node, whenever it has one).
+    bool Loaded
+    // Its key while nothing shows it (QuaxelTerrain.Hold).
+    int Key
     vec3 Position
     // Seconds left of the hop it does when the bag has no room for it, 0 at rest.
     float Flip
@@ -46,9 +64,17 @@ HellfeatherGroundItems
     -float [] Cells
     -HellfeatherGroundLabel [] Labels
     -int Dropped
+    // False when nothing shows the ground (a server's area, --no-present):
+    // entries get no nodes and no models are built, and the terrain holds
+    // them by key.
+    bool MakesNodes = true
+    -int Serial
+    // Keys of entries taken while the terrain held them, for it to let go.
+    -int [] Released
 
     bool Build(QuaxelWorld& world)
     {
+        if !MakesNodes { return true }
         Volumes += -1
         Heights += 0.0
         Cells += HellfeatherItemArt.ModelVoxel
@@ -98,6 +124,8 @@ HellfeatherGroundItems
         // Picture rows run down the screen, give or take the way it happened to land.
         Dropped++
         entry.Angle = 0.7853982 + ((float)(HellfeatherArt.Hash(Dropped, item, 5) % 51) - 25.0) * 0.01745329
+        Serial++
+        entry.Key = HellfeatherHoldKeys.Kind * HellfeatherHoldKeys.GroundItem + Serial
         int index = (int)(Entries += entry)
         if Restore(world, index) { return true }
         Entries -= [index]
@@ -107,6 +135,12 @@ HellfeatherGroundItems
     // Makes an entry's node, lying as it landed. False if the model would not attach.
     bool Restore(QuaxelWorld& world, int index)
     {
+        if !MakesNodes {
+            Entries[index].Loaded = true
+            Entries[index].Owned = false
+            Entries[index].Flip = 0.0
+            return true
+        }
         HellfeatherItems item = Entries[index].Item
         vec3 ground = Entries[index].Position
         int node = world.CreateNode()
@@ -120,6 +154,7 @@ HellfeatherGroundItems
             return false
         }
         Entries[index].Node = node
+        Entries[index].Loaded = true
         Entries[index].Owned = false
         Entries[index].Flip = 0.0
         return true
@@ -132,11 +167,33 @@ HellfeatherGroundItems
         for entry : Entries {
             if entry.Node != node || node == 0 { continue }
             entry.Node = 0
+            entry.Loaded = false
             entry.Owned = false
             entry.Flip = 0.0
             return true
         }
         return false
+    }
+
+    // The same for an entry the terrain held by key.
+    bool UnloadedKey(int key)
+    {
+        for entry : Entries {
+            if entry.Key != key || !entry.Loaded || entry.Node != 0 { continue }
+            entry.Loaded = false
+            entry.Owned = false
+            entry.Flip = 0.0
+            return true
+        }
+        return false
+    }
+
+    // Pops the keys of entries taken while the terrain held them.
+    TakeReleased(int []& keys)
+    {
+        keys.Clear()
+        for key : Released { keys += key }
+        Released.Clear()
     }
 
     // An item with its mods, which come back with it when it is picked up.
@@ -209,6 +266,7 @@ HellfeatherGroundItems
     {
         item : Entries[index].Item
         if Entries[index].Node != 0 { world.DestroyNode(Entries[index].Node) }
+        else if Entries[index].Owned { Released += Entries[index].Key }
         Entries -= [index]
         Hovered = -1
         return item
@@ -316,394 +374,4 @@ HellfeatherGroundItems
     #int ModelHitWidth = 10
     #int ModelHitAbove = 9
     #int ModelHitBelow = 6
-}
-T{
-    EveryItemHasAPictureAndAModel()
-    {
-        QuaxelWorld world()
-        for item : HellfeatherItems {
-            if item == HellfeatherItems.None { continue }
-            HellfeatherItemPicture picture
-            HellfeatherItemArt.Picture(item, picture)
-            T.IsTrue(picture.Rows.Len > 0 && picture.Width() > 0)
-            int height = 0
-            int volume = HellfeatherItemArt.BuildModel(world, item, height)
-            T.IsTrue(volume >= 0 && height > 0)
-            int filled = 0
-            for x : 0; x < picture.Width(); x++ {
-                for z : 0; z < 48; z++ {
-                    for y : 0; y < height; y++ {
-                        if world.GetVoxel(volume, x, y, z) >= 0 { filled++ }
-                    }
-                }
-            }
-            T.IsTrue(filled > 8)
-        }
-    }
-
-    // No item may exist without a voxel model: every item has a model with at
-    // least one voxel to lie on the ground, and every item that can be equipped
-    // (but for rings, neck pieces and belts) shows a model on Wren when worn.
-    // Each item that fails is printed, then the number of failures in each place.
-    NoItemExistsWithoutAVoxelModel()
-    {
-        QuaxelWorld world()
-        solid : @ bool(int volume)
-        {
-            if volume < 0 { return false }
-            ivec3 size = world.VolumeSize(volume)
-            for vx : 0; vx < size.X; vx++ {
-                for vy : 0; vy < size.Y; vy++ {
-                    for vz : 0; vz < size.Z; vz++ {
-                        if world.GetVoxel(volume, vx, vy, vz) >= 0 { return true }
-                    }
-                }
-            }
-            return false
-        }
-        int groundFailures = 0
-        int equippedFailures = 0
-        for item : HellfeatherItems {
-            if item == HellfeatherItems.None { continue }
-            int height = 0
-            if !solid(HellfeatherItemArt.BuildModel(world, item, height)) || height <= 0 {
-                Print("no ground model:")
-                Print(item)
-                groundFailures++
-            }
-            HellfeatherItemKind kind = HellfeatherItems.Get(item)
-            HellfeatherGear gear = kind.Gear
-            if gear == HellfeatherGear.None { continue }
-            // Rings, neck pieces and belts are too small to show on her, so
-            // they need no model of their own when worn. Gloves and boots do.
-            if gear == HellfeatherGear.Ring || gear == HellfeatherGear.Neck || gear == HellfeatherGear.Waist { continue }
-            bool shown = false
-            if gear == HellfeatherGear.Body {
-                // Armor dresses the whole rig, lower and upper body.
-                shown = solid(QuaxelAssets.LoadVoxelAnimation(world, HellfeatherWarrior.LowerModel(item))) && solid(QuaxelAssets.LoadVoxelAnimation(world, HellfeatherWarrior.UpperModel(item, true)))
-            }
-            else if gear == HellfeatherGear.Weapon || gear == HellfeatherGear.Shield || gear == HellfeatherGear.Head || gear == HellfeatherGear.Hands || gear == HellfeatherGear.Feet {
-                // Worn on the hand_r, hand_l or head socket, or on both
-                // glove_ or both boot_ sockets.
-                string path = HellfeatherWarrior.GearModel(item)
-                shown = Length(path) > 0 && solid(QuaxelAssets.LoadVoxelModel(world, path))
-            }
-            if !shown {
-                Print("no equipped model:")
-                Print(item)
-                equippedFailures++
-            }
-        }
-        Print("items without a ground model:")
-        Print(groundFailures)
-        Print("equippable items without an equipped model:")
-        Print(equippedFailures)
-        T.AreEqual(groundFailures, 0)
-        T.AreEqual(equippedFailures, 0)
-        // And the game's own ground volumes take every item.
-        HellfeatherGroundItems ground
-        T.IsTrue(ground.Build(world))
-        T.AreEqual(ground.VolumeOf(HellfeatherItems.None), -1)
-    }
-
-    TheOutlineStaysOnTheIconButInnerLinesStayOnTheModel()
-    {
-        HellfeatherItemPicture picture
-        picture.Row(0, "kkk")
-        picture.Row(1, "krk")
-        picture.Row(2, "rkr")
-        picture.Row(3, "rrr")
-        T.IsFalse(picture.IsSolid(0, 0))
-        T.IsFalse(picture.IsSolid(1, 0))
-        T.IsTrue(picture.IsSolid(1, 2))
-        T.IsTrue(picture.IsSolid(1, 1))
-    }
-
-    FlatItemsLieOnTheirLongSide()
-    {
-        QuaxelWorld world()
-        int height = 0
-        int volume = HellfeatherItemArt.BuildModel(world, HellfeatherItems.ShortSword, height)
-        T.AreEqual(height, HellfeatherItemArt.Thickness)
-        // The sword runs along Z and is narrow, so it never reaches full height.
-        T.IsTrue(world.GetVoxel(volume, 7, 0, 20) >= 0)
-        T.AreEqual(world.GetVoxel(volume, 7, 7, 20), -1)
-    }
-
-    PotionsStandAndAreRound()
-    {
-        QuaxelWorld world()
-        int height = 0
-        int volume = HellfeatherItemArt.BuildModel(world, HellfeatherItems.HealthPotion, height)
-        T.IsTrue(height >= 14)
-        // A voxel of the body at a matching distance along X and along Z.
-        T.AreEqual(world.GetVoxel(volume, 3, 4, 6), world.GetVoxel(volume, 6, 4, 3))
-        T.IsTrue(world.GetVoxel(volume, 3, 4, 6) >= 0)
-    }
-
-    ClickingAGroundItemTakesItOnlyInReach()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        vec3 player = game.PlayerPlace.Position
-        T.IsTrue(game.Ground.Place(world, HellfeatherItems.Ring, vec3(player.X + 1.0, 0.0, player.Z)))
-        T.IsTrue(game.Ground.Place(world, HellfeatherItems.Amulet, vec3(player.X + 6.0, 0.0, player.Z)))
-        int ring = game.Ground.Entries[0].Node
-        long bag = game.Inventory.Items.Bag.Len
-        T.IsFalse(game.TakeFromGround(world, 1))
-        T.AreEqual(game.Ground.Entries.Len, 2)
-        T.IsTrue(game.TakeFromGround(world, 0))
-        T.AreEqual(game.Ground.Entries.Len, 1)
-        T.AreEqual(game.Ground.Entries[0].Item, HellfeatherItems.Amulet)
-        T.AreEqual(game.Inventory.Items.Bag.Len, bag + 1)
-        T.IsFalse(world.Exists(ring))
-    }
-
-    GoldGoesToThePurseEvenWithAFullBag()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        while game.Inventory.Items.Add(HellfeatherItems.Ring) { }
-        long bag = game.Inventory.Items.Bag.Len
-        vec3 player = game.PlayerPlace.Position
-        T.IsTrue(game.Ground.PlaceGold(world, 73, vec3(player.X + 1.0, 0.0, player.Z)))
-        T.IsTrue(game.Ground.Title(0) == "73 Gold")
-        T.IsTrue(game.TakeFromGround(world, 0))
-        T.AreEqual(game.Ground.Entries.Len, 0)
-        T.AreEqual(game.Inventory.Items.Gold, 73)
-        T.AreEqual(game.Inventory.Items.Bag.Len, bag)
-    }
-
-    AFullBagLeavesTheItemOnTheGround()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        while game.Inventory.Items.Add(HellfeatherItems.Ring) { }
-        vec3 player = game.PlayerPlace.Position
-        T.IsTrue(game.Ground.Place(world, HellfeatherItems.Ring, vec3(player.X, 0.0, player.Z)))
-        T.IsFalse(game.TakeFromGround(world, 0))
-        T.AreEqual(game.Ground.Entries.Len, 1)
-        // It hops to show the click failed, then lies where it was.
-        T.IsTrue(game.Ground.Entries[0].Flip > 0.0)
-        int node = game.Ground.Entries[0].Node
-        QuaxelTransform before = world.GetTransform(node)
-        game.Ground.Animate(world, 0.2)
-        QuaxelTransform up = world.GetTransform(node)
-        T.IsTrue(up.Position.Y > before.Position.Y)
-        game.Ground.Animate(world, 1.0)
-        T.AreEqual(game.Ground.Entries[0].Flip, 0.0)
-        QuaxelTransform after = world.GetTransform(node)
-        T.AreEqual(after.Position.Y, before.Position.Y)
-    }
-
-    ItemsLandApartAndNearThePlayer()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        for i : 0; i < 6; i++ {
-            game.Inventory.Items.Held = HellfeatherItems.Ring
-            T.IsTrue(game.DropHeld(world))
-            T.AreEqual(game.Inventory.Items.Held, HellfeatherItems.None)
-        }
-        T.AreEqual(game.Ground.Entries.Len, 6)
-        vec3 player = game.PlayerPlace.Position
-        for i : 0; i < 6; i++ {
-            T.IsTrue(game.Ground.InReach(i, player))
-            for j : i + 1; j < 6; j++ {
-                vec3 a = game.Ground.Entries[i].Position
-                vec3 b = game.Ground.Entries[j].Position
-                T.IsTrue(Math.Hypot(a.X - b.X, a.Z - b.Z) >= HellfeatherGroundItems.Spacing)
-            }
-        }
-    }
-
-    ClickingBesideThePanelDropsTheHeldItemWithoutASwing()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        int visual = game.Controllers[0].UpperVisualNode
-        QuaxelUi ui()
-        ui.Content = game.BuildUi()
-        game.ConfigureUi(ui)
-        game.Inventory.Toggle()
-        game.Inventory.Update(ui, 960, 540, 0, 0, false)
-        game.Inventory.Items.Held = HellfeatherItems.ShortSword
-        game.ClickWorld(world, 300, 400, true)
-        T.AreEqual(game.Ground.Entries.Len, 1)
-        T.AreEqual(game.Ground.Entries[0].Item, HellfeatherItems.ShortSword)
-        T.AreEqual(game.Inventory.Items.Held, HellfeatherItems.None)
-        QuaxelInputState input
-        game.Simulate(world, input, 1)
-        T.IsTrue(world.CurrentClipName(visual) != "attack")
-    }
-
-    ClickingOverThePanelKeepsTheHeldItem()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        QuaxelUi ui()
-        ui.Content = game.BuildUi()
-        game.ConfigureUi(ui)
-        game.Inventory.Toggle()
-        game.Inventory.Update(ui, 960, 540, 0, 0, false)
-        game.Inventory.Items.Held = HellfeatherItems.ShortSword
-        game.ClickWorld(world, 700, 200, true)
-        T.AreEqual(game.Ground.Entries.Len, 0)
-        T.AreEqual(game.Inventory.Items.Held, HellfeatherItems.ShortSword)
-    }
-
-    ATitleSitsAboveItsItemInASemiTransparentBox()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        QuaxelUi ui()
-        game.ConfigureUi(ui)
-        vec3 player = game.PlayerPlace.Position
-        T.IsTrue(game.Ground.Place(world, HellfeatherItems.Ring, player))
-        game.Ground.DrawLabels(ui, world, game.CameraNode, player, 960, 540, 0, 0, true)
-        ui.Layout(960, 540, 0, 0, false)
-        // A fill, four edges and the title's letters, minus its one space.
-        T.AreEqual(ui.CommandCount, 5 + 10)
-        QuaxelUiCommand fill = ui.GetCommand(0)
-        T.IsTrue((fill.Color >> 24) == (uint)0x90)
-        T.IsTrue((fill.Color & (uint)0xFFFFFF) == (uint)0)
-        T.IsTrue(fill.Y + fill.Height <= 270)
-        T.IsTrue(fill.X < 480 && fill.X + fill.Width > 480)
-    }
-
-    NearbyTitlesStackInsteadOfOverlapping()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        QuaxelUi ui()
-        game.ConfigureUi(ui)
-        vec3 player = game.PlayerPlace.Position
-        for i : 0; i < 4; i++ { game.Ground.Place(world, HellfeatherItems.Ring, player) }
-        game.Ground.DrawLabels(ui, world, game.CameraNode, player, 960, 540, 0, 0, true)
-        ui.Layout(960, 540, 0, 0, false)
-        int perLabel = 15
-        for i : 1; i < 4; i++ {
-            QuaxelUiCommand below = ui.GetCommand((i - 1) * perLabel)
-            QuaxelUiCommand above = ui.GetCommand(i * perLabel)
-            T.IsTrue(above.Y + above.Height <= below.Y)
-        }
-    }
-
-    HoveringFindsTheTitleAndTheInventoryCanOwnTheMouse()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        QuaxelUi ui()
-        game.ConfigureUi(ui)
-        vec3 player = game.PlayerPlace.Position
-        T.IsTrue(game.Ground.Place(world, HellfeatherItems.Ring, player))
-        // Scale 2 at this size. The title box sits just above the center of the view.
-        int mouseX = 480
-        int mouseY = 270 - (HellfeatherGroundItems.Rise + 5) * 2
-        game.Ground.DrawLabels(ui, world, game.CameraNode, player, 960, 540, mouseX, mouseY, true)
-        T.AreEqual(game.Ground.Hovered, 0)
-        game.Ground.DrawLabels(ui, world, game.CameraNode, player, 960, 540, mouseX, mouseY, false)
-        T.AreEqual(game.Ground.Hovered, -1)
-        game.Ground.DrawLabels(ui, world, game.CameraNode, player, 960, 540, 20, 20, true)
-        T.AreEqual(game.Ground.Hovered, -1)
-    }
-
-    AltHidesTheTitlesButTheItemItselfStillShowsOne()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        QuaxelUi ui()
-        game.ConfigureUi(ui)
-        vec3 player = game.PlayerPlace.Position
-        T.IsTrue(game.Ground.Place(world, HellfeatherItems.Ring, player))
-        QuaxelInputState input
-        input.SetDown(QuaxelKey.Alt, true)
-        game.Simulate(world, input, 2)
-        T.IsFalse(game.Ground.ShowLabels)
-        // Nothing is drawn, and the hidden title cannot be pointed at.
-        int titleY = 270 - (HellfeatherGroundItems.Rise + 5) * 2
-        ui.ClearOverlay()
-        game.Ground.DrawLabels(ui, world, game.CameraNode, player, 960, 540, 20, 20, true)
-        ui.Layout(960, 540, 0, 0, false)
-        T.AreEqual(ui.CommandCount, 0)
-        game.Ground.DrawLabels(ui, world, game.CameraNode, player, 960, 540, 480, titleY, true)
-        T.AreEqual(game.Ground.Hovered, -1)
-        // Pointing at the item itself still finds it and shows its title.
-        ui.ClearOverlay()
-        game.Ground.DrawLabels(ui, world, game.CameraNode, player, 960, 540, 480, 270, true)
-        T.AreEqual(game.Ground.Hovered, 0)
-        ui.Layout(960, 540, 480, 270, false)
-        T.IsTrue(ui.CommandCount > 0)
-        input.Clear()
-        game.Simulate(world, input, 1)
-        input.SetDown(QuaxelKey.Alt, true)
-        game.Simulate(world, input, 2)
-        T.IsTrue(game.Ground.ShowLabels)
-    }
-
-    ARightClickOverAnItemStillUsesItsSlot()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        int visual = game.Controllers[0].UpperVisualNode
-        vec3 player = game.PlayerPlace.Position
-        T.IsTrue(game.Ground.Place(world, HellfeatherItems.Ring, player))
-        // She starts with Cleave there; a plain swing shows the click got through.
-        T.IsTrue(game.Actions.Slots.Assign(HellfeatherActionSlot.Right, HellfeatherAction.Attack))
-        game.Ground.Hovered = 0
-        game.SampleRightClick(480, 270, true)
-        QuaxelInputState input
-        game.Simulate(world, input, 1)
-        T.IsTrue(world.CurrentClipName(visual) == "attack")
-        T.AreEqual(game.Ground.Entries.Len, 1)
-    }
-
-    ALeftClickOnAnItemOutOfReachSwingsInstead()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        int visual = game.Controllers[0].UpperVisualNode
-        vec3 player = game.PlayerPlace.Position
-        T.IsTrue(game.Ground.Place(world, HellfeatherItems.Ring, player + vec3(HellfeatherGroundItems.PickupReach + 2.0, 0.0, 0.0)))
-        T.IsFalse(game.Ground.InReach(0, player))
-        game.Ground.Hovered = 0
-        game.ClickWorld(world, 480, 270, true)
-        QuaxelInputState input
-        game.Simulate(world, input, 1)
-        T.IsTrue(world.CurrentClipName(visual) == "attack")
-        T.AreEqual(game.Ground.Entries.Len, 1)
-    }
-
-    ClickingATitleDoesNotSwing()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        int visual = game.Controllers[0].UpperVisualNode
-        QuaxelUi ui()
-        game.ConfigureUi(ui)
-        vec3 player = game.PlayerPlace.Position
-        T.IsTrue(game.Ground.Place(world, HellfeatherItems.Ring, player))
-        int mouseY = 270 - (HellfeatherGroundItems.Rise + 5) * 2
-        game.Ground.DrawLabels(ui, world, game.CameraNode, player, 960, 540, 480, mouseY, true)
-        long bag = game.Inventory.Items.Bag.Len
-        game.ClickWorld(world, 480, mouseY, true)
-        T.AreEqual(game.Ground.Entries.Len, 0)
-        T.AreEqual(game.Inventory.Items.Bag.Len, bag + 1)
-        QuaxelInputState input
-        game.Simulate(world, input, 1)
-        T.IsTrue(world.CurrentClipName(visual) != "attack")
-    }
 }

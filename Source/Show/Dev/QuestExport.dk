@@ -1,0 +1,481 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    ExportQuests(QuaxelWorld& world, QuaxelJsonWriter& out)
+    {
+        HellfeatherQuestWalk walk
+        Arrived = (int)Enemies.Len
+        ArrivedIn = Terrain.Realm
+        for q : 0; q < HellfeatherQuests.PerAct * 2; q++ { walk.Quests += QuestSignature(q) }
+        out.BeginObject("")
+        out.BeginArray("events")
+        int steps = 0
+        bool going = true
+        while going && steps < 400 {
+            steps++
+            NoteSpots(walk)
+            if TalkToNews(world, walk, out) { continue }
+            // A player finishes a fight a quest just started here before
+            // walking off; leaving would end it in the game's books unfought.
+            if SentAlive() && Fight(world, walk, out, Arrived) { continue }
+            if VisitNews(world, walk, out) { continue }
+            going = ClearAct(world, walk, out)
+        }
+        out.EndArray()
+        // Every level of the act is visited at least once on the way, but the
+        // homes and the levels nobody went to still need their people named.
+        NoteSpots(walk)
+        out.BeginArray("quests")
+        for q : 0; q < HellfeatherQuests.PerAct * 2; q++ {
+            out.BeginObject("")
+            out.Int("index", q)
+            out.String("title", HellfeatherQuests.TitleOf(q))
+            out.Int("act", q < HellfeatherQuests.PerAct ? 1 | 2)
+            out.Text("state", Quests.StateOf(q).Name)
+            WriteJournal(out, q)
+            out.EndObject()
+        }
+        out.EndArray()
+        out.BeginArray("spots")
+        for i : 0; i < walk.Keys.Len; i++ {
+            out.BeginObject("")
+            out.Int("id", (int)i)
+            out.Text("kind", walk.Kinds[i].Name)
+            out.Text("person", walk.People[i].Name)
+            out.String("title", walk.Titles[i])
+            out.Text("realm", walk.Realms[i].Name)
+            out.String("place", walk.Places[i])
+            if walk.Kinds[i] == HellfeatherSpotKind.Person && Sells(walk.People[i]) { out.String("shop", HellfeatherMerchants.Title(HellfeatherMerchants.Of(walk.People[i]))) }
+            out.EndObject()
+        }
+        out.EndArray()
+        out.BeginArray("items")
+        for item : walk.Items {
+            HellfeatherItemKind kind = HellfeatherItems.Get(item)
+            out.BeginObject("")
+            out.Text("id", item.Name)
+            out.String("name", kind.Name)
+            out.String("detail", kind.Detail())
+            out.Text("gear", kind.Gear.Name)
+            out.Int("price", kind.Price)
+            out.Bool("quest", HellfeatherItems.IsQuest(item) || HellfeatherItems.IsActTwoQuest(item))
+            out.EndObject()
+        }
+        out.EndArray()
+        out.Int("steps", steps)
+        out.EndObject()
+    }
+
+    // Talks to someone on this level with news. False when nobody has any.
+    -bool TalkToNews(QuaxelWorld& world, HellfeatherQuestWalk& walk, QuaxelJsonWriter& out)
+    {
+        for i : 0; i < People.Spots.Len; i++ {
+            if People.Spots[i].Realm != Terrain.Realm || !People.Spots[i].Shown || !HasNews((int)i) { continue }
+            int id = SpotId(walk, (int)i)
+            if id < 0 || IsSilent(walk, id) { continue }
+            if TalkThrough(world, walk, out, (int)i, id) { return true }
+            walk.Silent += id
+        }
+        return false
+    }
+
+    // Goes to another level of the act when someone there has news, as seen
+    // from here, or, failing that, looks inside each in turn, since some news
+    // shows only from inside its level.
+    -bool VisitNews(QuaxelWorld& world, HellfeatherQuestWalk& walk, QuaxelJsonWriter& out)
+    {
+        for i : 0; i < People.Spots.Len; i++ {
+            HellfeatherRealm realm = People.Spots[i].Realm
+            if realm == Terrain.Realm || !People.Spots[i].Shown || !HasNews((int)i) { continue }
+            int id = SpotId(walk, (int)i)
+            if id < 0 || IsSilent(walk, id) { continue }
+            if GoTo(world, walk, out, realm) && TalkToNews(world, walk, out) { return true }
+        }
+        for realm : HellfeatherRealm {
+            if realm == Terrain.Realm || HellfeatherRealm.IsActTwo(realm) != Quests.ActTwo || !HasSpots(realm) { continue }
+            if GoTo(world, walk, out, realm) {
+                NoteSpots(walk)
+                if TalkToNews(world, walk, out) { return true }
+            }
+        }
+        return false
+    }
+
+    // Moves her to a level, and writes the arrival when arriving moved a
+    // quest, as coming down to the Undercroft does.
+    -bool GoTo(QuaxelWorld& world, HellfeatherQuestWalk& walk, QuaxelJsonWriter& out, HellfeatherRealm realm)
+    {
+        if Terrain.Realm == realm { return true }
+        HellfeatherQuestCount before = Count()
+        bool arrived = Arrive(world, realm)
+        Arrived = (int)Enemies.Len
+        ArrivedIn = Terrain.Realm
+        bool moved = false
+        for q : 0; q < HellfeatherQuests.PerAct * 2; q++ {
+            if QuestSignature(q) != walk.Quests[q] { moved = true }
+        }
+        if moved { WriteEvent(walk, out, "arrive", -1, before, "", HellfeatherReply.None) }
+        return arrived
+    }
+
+    // Uses a spot and keeps taking the reply that moves the story on, through
+    // any conversation that follows on from it. False when it offered none.
+    -bool TalkThrough(QuaxelWorld& world, HellfeatherQuestWalk& walk, QuaxelJsonWriter& out, int spot, int id)
+    {
+        EmptyBag()
+        // She walks up to them first: what a quest sends comes where she stands.
+        vec3 feet = People.Spots[spot].Feet
+        QuaxelTransform pose = PlayerPlace
+        pose.Position = vec3(feet.X + 1.2, feet.Y + PlayerRadius(), feet.Z + 1.2)
+        PlacePlayer(world, pose)
+        HellfeatherQuestCount before = Count()
+        Use(world, spot)
+        bool did = false
+        // A reward waiting with them opens before anything is said.
+        if Rewards.Len > 0 {
+            WriteEvent(walk, out, "reward", id, before, "", HellfeatherReply.None)
+            did = true
+        }
+        for turns : 0; turns < 8 && Talk.Open; turns++ {
+            int pick = -1
+            for i : 0; i < Talk.Replies.Len; i++ {
+                if pick < 0 && !HellfeatherQuestExport.Idle(Talk.Replies[i]) { pick = (int)i }
+            }
+            if pick < 0 {
+                Talk.Close()
+                People.SetTalking(world, -1)
+                break
+            }
+            EmptyBag()
+            before = Count()
+            HellfeatherReply reply = Talk.Replies[pick]
+            string chosen = Talk.Options[pick]
+            int talking = id
+            if Talk.Spot >= 0 { talking = SpotId(walk, Talk.Spot) }
+            out.BeginObject("")
+            out.String("speaker", Talk.Speaker)
+            out.BeginArray("options")
+            for i : 0; i < Talk.Replies.Len; i++ {
+                if Talk.Replies[i] == HellfeatherReply.Topic { continue }
+                out.BeginObject("")
+                out.String("text", Talk.Options[i])
+                out.Text("reply", Talk.Replies[i].Name)
+                out.EndObject()
+            }
+            out.EndArray()
+            Talk.ChosenTopic = Talk.Topics[pick]
+            Answer(world, reply)
+            StepActOne(world)
+            StepActTwo(world, 0.1)
+            WriteChanges(walk, out, "talk", talking, before, chosen, reply)
+            TakeRewards(walk, out)
+            out.EndObject()
+            did = true
+        }
+        return did
+    }
+
+    // An event of its own, for a reward or a kill.
+    -WriteEvent(HellfeatherQuestWalk& walk, QuaxelJsonWriter& out, string kind, int id, HellfeatherQuestCount& before, string chosen, HellfeatherReply reply)
+    {
+        out.BeginObject("")
+        WriteChanges(walk, out, kind, id, before, chosen, reply)
+        TakeRewards(walk, out)
+        out.EndObject()
+    }
+
+    // Rewards held out are written, then taken into the bag so the next event
+    // starts clean. A pick-one reward is written whole: those are the choices.
+    -TakeRewards(HellfeatherQuestWalk& walk, QuaxelJsonWriter& out)
+    {
+        out.BeginArray("rewards")
+        for reward : Rewards {
+            out.BeginObject("")
+            out.Text("from", reward.Person.Name)
+            out.Bool("pickOne", reward.PickOne)
+            out.BeginArray("items")
+            for i : 0; i < reward.Count; i++ {
+                NoteItem(walk, reward.Items[i])
+                out.Text("", reward.Items[i].Name)
+            }
+            out.EndArray()
+            out.EndObject()
+        }
+        out.EndArray()
+        for tries : 0; tries < 12 && Rewards.Len > 0; tries++ {
+            if !TakeRewardIntoBag(Rewards[0].Person, 0) { Rewards -= [0] }
+        }
+        RewardWindow.Close()
+    }
+
+    // Nobody has news anywhere: fights through the act's levels, here first,
+    // until a kill moves a quest. False when nothing is left that does.
+    -bool ClearAct(QuaxelWorld& world, HellfeatherQuestWalk& walk, QuaxelJsonWriter& out)
+    {
+        if Fight(world, walk, out, 0) { return true }
+        for realm : HellfeatherRealm {
+            if realm == Terrain.Realm || HellfeatherRealm.IsActTwo(realm) != Quests.ActTwo || HellfeatherRealm.IsInterior(realm) { continue }
+            if !GoTo(world, walk, out, realm) { continue }
+            NoteSpots(walk)
+            if TalkToNews(world, walk, out) || Fight(world, walk, out, 0) { return true }
+        }
+        return false
+    }
+
+    // Slays every enemy of this level as the player would, picks up the gold,
+    // feathers and quest items they drop, and writes each kill that changed a
+    // quest. Kills of one kind in a row that move the same quests are one
+    // event with a count. True when any quest moved.
+    // Enemies there were on arriving at this level: any after them a quest sent.
+    -int Arrived
+    -HellfeatherRealm ArrivedIn
+
+    -bool SentAlive()
+    {
+        // A reply can move her on its own, as the road north does.
+        if Terrain.Realm != ArrivedIn {
+            ArrivedIn = Terrain.Realm
+            Arrived = (int)Enemies.Len
+        ArrivedIn = Terrain.Realm
+            return false
+        }
+        for i : Arrived; i < Enemies.Len; i++ {
+            if Enemies[i].Health > 0 { return true }
+        }
+        return false
+    }
+
+    // From is the first enemy to fight: 0 for the whole level, Arrived for
+    // only those a quest sent.
+    -bool Fight(QuaxelWorld& world, HellfeatherQuestWalk& walk, QuaxelJsonWriter& out, int from)
+    {
+        // Far groups have no ground under them yet: it is generated first.
+        for e : 0; e < Spawner.Encounters.Len; e++ {
+            if Spawner.Encounters[e].Awake { continue }
+            vec3 center = Spawner.Encounters[e].Center
+            for calls : 0; calls < 2000 && !Terrain.IsReady(center); calls++ {
+                if !Terrain.Stream(world, center, 100000) { break }
+            }
+            if GroundReady((int)e) && WakeEncounter(world, (int)e) { Spawner.Encounters[e].Awake = true }
+        }
+        EmptyBag()
+        // The rolled groups first and the ones a quest sent last, as a player
+        // meets them: a quest that waits for its own to fall (FightWon)
+        // then finishes on one of them, not on a stray duck.
+        int [] order
+        for pass : 0; pass < 2; pass++ {
+            for encounter : Spawner.Encounters {
+                if (encounter.Group < 0) != (pass == 1) { continue }
+                for i : encounter.First; i < encounter.First + encounter.Count; i++ { order += i }
+            }
+        }
+        bool moved = false
+        string pending = ""
+        int count = 0
+        for i : order {
+            if i < from || i >= Enemies.Len || Enemies[i].Health <= 0 { continue }
+            string [] was
+            for q : 0; q < HellfeatherQuests.PerAct * 2; q++ { was += QuestSignature(q) }
+            HellfeatherQuestCount own = Count()
+            int kind = Enemies[i].Kind
+            if Enemies[i].Awake { SlayEnemy(world, i) }
+            else {
+                // One that found nowhere to stand and never woke: it still
+                // falls and counts, with nothing to drop.
+                GainExperience(Spawner.Table.Kinds[kind].Experience)
+                Enemies[i].Health = 0
+                CountKill(world, i)
+            }
+            StepActOne(world)
+            StepActTwo(world, 0.1)
+            string changed = ""
+            for q : 0; q < HellfeatherQuests.PerAct * 2; q++ {
+                if QuestSignature(q) != was[q] { changed = changed + QuaxelUi.FormatInt(q) + "," }
+            }
+            if Length(changed) == 0 { continue }
+            string key = Spawner.Table.Kinds[kind].Name + "@" + changed
+            if key != pending && count > 0 {
+                FlushKill(walk, out, count)
+                count = 0
+            }
+            if count == 0 { ClearKill() }
+            // What this kill changed, kept now: the next kill changes more.
+            HellfeatherQuestCount after = Count()
+            KillGold += after.Gold - own.Gold
+            KillXp += after.Experience - own.Experience - Spawner.Table.Kinds[kind].Experience
+            for n : 0; n < after.Amounts.Len; n++ { KillItems[n] += after.Amounts[n] - own.Amounts[n] }
+            for q : 0; q < HellfeatherQuests.PerAct * 2; q++ {
+                string now = QuestSignature(q)
+                if now == was[q] { continue }
+                walk.Quests[q] = now
+                KeepKillQuest(q)
+            }
+            if Length(Banner.Text) > 0 && Banner.Seconds > 0.0 {
+                KillBanner = Banner.Text
+                Banner.Seconds = 0.0
+            }
+            pending = key
+            count++
+            moved = true
+            PendingKind = kind
+            PendingPlace = KillPlace(i)
+        }
+        if count > 0 { FlushKill(walk, out, count) }
+        Collect(world)
+        return moved
+    }
+
+    // The kills waiting to be written, as each was made: what their quests
+    // paid without the kills' own experience, items, the quests they moved
+    // with their state and log text at that moment, and the last banner.
+    -int PendingKind
+    -string PendingPlace
+    -int KillGold
+    -int KillXp
+    -int [] KillItems
+    -int [] KillQuests
+    -string [] KillStates
+    -int [] KillLineStart
+    -int [] KillLineCount
+    -string [] KillLines
+    -string KillBanner
+
+    -ClearKill()
+    {
+        KillGold = 0
+        KillXp = 0
+        KillItems.Clear()
+        for item : HellfeatherItems { KillItems += 0 }
+        KillQuests.Clear()
+        KillStates.Clear()
+        KillLineStart.Clear()
+        KillLineCount.Clear()
+        KillLines.Clear()
+        KillBanner = ""
+    }
+
+    // Notes a quest a kill moved, as it stands now; a later kill of the same
+    // run moving it again replaces it.
+    -KeepKillQuest(int quest)
+    {
+        int at = -1
+        for i : 0; i < KillQuests.Len; i++ {
+            if KillQuests[i] == quest { at = (int)i }
+        }
+        if at < 0 {
+            KillQuests += quest
+            KillStates += ""
+            KillLineStart += 0
+            KillLineCount += 0
+            at = (int)KillQuests.Len - 1
+        }
+        KillStates[at] = (string)Quests.StateOf(quest).Name
+        KillLineStart[at] = (int)KillLines.Len
+        lines : Quests.JournalOf(quest)
+        for line : lines { KillLines += line }
+        KillLineCount[at] = (int)lines.Len
+    }
+
+    -FlushKill(HellfeatherQuestWalk& walk, QuaxelJsonWriter& out, int count)
+    {
+        out.BeginObject("")
+        EnemyKind kind = Spawner.Table.Kinds[PendingKind]
+        out.String("enemy", kind.Name)
+        out.Text("rank", kind.Rank.Name)
+        out.Int("killXp", kind.Experience)
+        out.Int("count", count)
+        out.String("place", PendingPlace)
+        walk.Events++
+        out.Int("order", walk.Events)
+        out.String("kind", "kill")
+        out.Int("spot", -1)
+        out.Text("realm", Terrain.Realm.Name)
+        if Length(KillBanner) > 0 { out.String("banner", KillBanner) }
+        out.BeginArray("quests")
+        for i : 0; i < KillQuests.Len; i++ {
+            out.BeginObject("")
+            out.Int("quest", KillQuests[i])
+            out.String("state", KillStates[i])
+            out.BeginArray("journal")
+            for l : KillLineStart[i]; l < KillLineStart[i] + KillLineCount[i]; l++ { out.String("", KillLines[l]) }
+            out.EndArray()
+            out.EndObject()
+        }
+        out.EndArray()
+        walk.Silent.Clear()
+        out.Int("gold", KillGold)
+        out.Int("xp", KillXp)
+        out.BeginArray("gained")
+        int n = 0
+        for item : HellfeatherItems {
+            int change = KillItems[n]
+            n++
+            if change == 0 || item == HellfeatherItems.None { continue }
+            NoteItem(walk, item)
+            out.BeginObject("")
+            out.Text("item", item.Name)
+            out.Int("count", change)
+            out.EndObject()
+        }
+        out.EndArray()
+        TakeRewards(walk, out)
+        out.EndObject()
+    }
+}
+
+// Plays the story through with the game's own quest code and writes down what
+// happened, for the quest graph (Tools/QuestGraph):
+//
+//     Hellfeather.exe --export-quests Tools/QuestGraph/quests.json
+//
+// Nothing here knows the story. A fresh game is prepared headless, and the
+// walk follows the marks the player sees: whoever HasNews is talked to, and the
+// first reply that moves the story on is taken. When nobody has news, the walk
+// looks in the other levels of the act (some news shows only from inside a
+// level), and failing that fights every enemy of the act's levels, the way a
+// player clears the road. Each talk and each kill that changes a quest is
+// written as an event, with what changed: which quests and their log text,
+// gold, experience, items gained and lost, and rewards held out. People and
+// things are written with the level and the clearing they stand in.
+//
+// Change a quest, a reward or where someone stands and the next export shows
+// it. A quest the walk cannot finish is written with the state it reached.
+HellfeatherQuestExport
+#{
+    bool Wanted(string []& args)
+    {
+        for i : 0; i < args.Len; i++ {
+            if args[i] == "--export-quests" { return true }
+        }
+        return false
+    }
+
+    // Writes the walk. Exit codes: 0 written, 1 the game or the file failed,
+    // 2 bad arguments.
+    int Run(string []& args)
+    {
+        string path = "quests.json"
+        for i : 0; i < args.Len; i++ {
+            if args[i] == "--export-quests" {
+                if i + 1 >= args.Len || HellfeatherConsole.StartsWith(args[i + 1], "--") {
+                    Print("Expected --export-quests FILE.json")
+                    return 2
+                }
+                path = args[i + 1]
+            }
+        }
+        HellfeatherGame game()
+        QuaxelWorld world()
+        if !game.Prepare(world) {
+            Print("The game could not be prepared")
+            return 1
+        }
+        QuaxelJsonWriter out
+        game.ExportQuests(world, out)
+        if !QuaxelFiles.WriteBytes(path, out.Bytes) {
+            Print("Could not write " + path)
+            return 1
+        }
+        Print("Quests written to " + path)
+        return 0
+    }
+}
