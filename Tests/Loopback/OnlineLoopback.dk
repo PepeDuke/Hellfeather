@@ -102,6 +102,7 @@ HellfeatherLoopbackServer
         game.Actions.Slots.Known[HellfeatherAction.Dash] = true
         net : game.OnlineNet
         net.Loopback = link
+        net.DesyncDumpPath = side.DashScale (0.0)== 1.0 ? "" | ".duck/loopback-desync-test.json"
         if !game.OnlineClientConnectLoopback(QuaxelNetEndpoint.LoopbackV4((uint16)7777), serverKey) { return -1 }
         QuaxelNetEndpoint clientEndpoint = QuaxelNetEndpoint.LoopbackV4((uint16)40000)
         HellfeatherMoveState start = game.CaptureMoveState(world, 0)
@@ -185,14 +186,514 @@ T{
     }
 
     // The test above can fail: a server that dashes her shorter than her
-    // client does corrects her.
+    // client does corrects her, records the divergence in the desync inspector,
+    // and writes a structured JSON diff dump.
     AServerThatDisagreesCorrectsHer()
     {
+        string dumpPath = ".duck/loopback-desync-test.json"
+        QuaxelFiles.Remove(dumpPath)
         HellfeatherLoopbackServer side
         side.DashScale = 0.5
         float walked = 0.0
         int corrections = HellfeatherLoopbackServer.WalkOver(HellfeatherLoopbackServer.Lossy(), side, walked)
         T.IsTrue(side.Dashes >= 3)
         T.IsTrue(corrections > 0)
+        uint8 [] dumpBytes
+        T.IsTrue(QuaxelFiles.ReadBytes(dumpPath, dumpBytes))
+        QuaxelJson dumpJson
+        T.IsTrue(dumpJson.Parse(dumpBytes))
+        T.IsTrue(dumpJson.Int(0, "tick", 0) > 0)
+        T.IsTrue(QuaxelFiles.Remove(dumpPath))
+    }
+}
+
+// Two-player loopback server for Phases 3 and 4 of Multiplayer.md section 19:
+// hosts two clients over independent simulated links on one shared level,
+// running authoritative movement, remote snapshot fan-out, BreakEvent
+// replication with chunk hashes, and ChunkSync delta transfers.
+HellfeatherLoopbackDuoServer
+{
+    QuaxelNetServer Server
+    HellfeatherMoveState [] States
+    bool [2] Placed
+    int [2] Moves
+    int [2] Dashes
+    int [2] Guessed
+    uint8 [2] LastActionSeq
+    QuaxelLoopbackLink* LinkA
+    QuaxelLoopbackLink* LinkB
+    QuaxelNetEndpoint EndpointA
+    QuaxelNetEndpoint EndpointB
+    uint32 NextBreakId = 1
+    int BreaksBroadcast
+    int ChunkSyncsStarted
+    int LastBreakChunkX
+    int LastBreakChunkZ
+
+    -int ReadI32(uint8 [256]& buf, int offset)
+    {
+        uint32 v = (uint32)buf[offset]
+        v = v | (((uint32)buf[offset + 1]) << (uint32)8)
+        v = v | (((uint32)buf[offset + 2]) << (uint32)16)
+        v = v | (((uint32)buf[offset + 3]) << (uint32)24)
+        return (int)v
+    }
+
+    -bool ApplyAndBroadcastBreak(QuaxelWorld& levelWorld, HellfeatherGame& level, uint32 tick, uint32 sourceNetId, uint8 actionSeq, QuaxelBreakRequest req)
+    {
+        QuaxelBreakResult br = level.Terrain.ApplyBreak(levelWorld, req)
+        if !br.HitAnything || (br.VoxelsRemoved == 0 && br.TerrainColumnsCarved == 0) { return false }
+        int cx = level.Terrain.ChunkCoordOf(req.Origin.X)
+        int cz = level.Terrain.ChunkCoordOf(req.Origin.Z)
+        LastBreakChunkX = cx
+        LastBreakChunkZ = cz
+        uint64 hashAfter = level.Terrain.HashChunk(levelWorld, cx, cz)
+
+        QuaxelBreakEvent ev
+        ev.BreakId = NextBreakId
+        NextBreakId++
+        ev.Tick = tick
+        ev.SourceNetId = sourceNetId
+        ev.ActionSeq = actionSeq
+        ev.Request = req
+        ev.ChunkHashAfter = hashAfter
+
+        uint8 [256] payload
+        int payloadLen = 0
+        if !QuaxelBreakEventCodec.Encode(ev, payload, payloadLen) { return false }
+        Server.BroadcastReliable(QuaxelPacketKind.BreakEvent, payload, payloadLen)
+        BreaksBroadcast++
+        return true
+    }
+
+    Tick(QuaxelWorld& levelWorld, HellfeatherGame& level, HellfeatherMoveState startA, HellfeatherMoveState startB)
+    {
+        linkA : LinkA
+        linkB : LinkB
+        if !linkA || !linkB { return }
+        while States.Len < 2 {
+            HellfeatherMoveState emptyState
+            States += emptyState
+        }
+        QuaxelPacketOutbox outbox
+        uint32 from = (uint32)0
+        uint8 [1200] buf
+        int length = 0
+        double now = linkA.NowSeconds
+        while linkA.ReceiveAtServer(from, buf, length) { Server.OnDatagram(EndpointA, buf, length, now, outbox) }
+        while linkB.ReceiveAtServer(from, buf, length) { Server.OnDatagram(EndpointB, buf, length, now, outbox) }
+
+        Server.BeginTick()
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        float dashTotal = level.DashSecondsTotal()
+        for p : 0; p < Server.PeerSlotCount(); p++ {
+            if !Server.IsPeerConnectedAt(p) { continue }
+            uint32 clientId = Server.PeerClientIdAt(p)
+            uint32 netId = Server.PeerNetIdAt(p)
+            int idx = clientId == HellfeatherLoopbackDuoServer.ClientAId ? 0 | 1
+
+            QuaxelReliableMessage relMsg
+            while Server.PopReliable(clientId, relMsg) {
+                if relMsg.Kind == QuaxelPacketKind.ChunkSync && relMsg.Length == 8 {
+                    int rcx = ReadI32(relMsg.Data, 0)
+                    int rcz = ReadI32(relMsg.Data, 4)
+                    uint8 [] gzDelta
+                    if level.Terrain.ExportChunkDelta(levelWorld, rcx, rcz, gzDelta) {
+                        uint32 tid = ((uint32)(uint16)(int16)rcx) | (((uint32)(uint16)(int16)rcz) << (uint32)16)
+                        if Server.StartChunkTransfer(clientId, tid, gzDelta) { ChunkSyncsStarted++ }
+                    }
+                }
+            }
+
+            if !Placed[idx] {
+                States[idx] = idx == 0 ? startA | startB
+                Server.SetPeerMoveStateAt(p, States[idx].ToNetMoveState())
+                Placed[idx] = true
+            }
+            QuaxelPlayerCommand cmd
+            bool guessed = false
+            if !Server.GetLastCommandAt(p, cmd, guessed) { continue }
+            if guessed { Guessed[idx]++ }
+            if !guessed && cmd.HasButton(QuaxelCommandButtons.Dash) { Dashes[idx]++ }
+            States[idx] = HellfeatherServerMoves.TakeCommand(States[idx], cmd, guessed, dashTotal)
+            HellfeatherMoveStepResult res = level.Terrain.StepPlayerMove(States[idx], cmd, dt)
+            States[idx] = res.Next
+            Server.SetPeerMoveStateAt(p, States[idx].ToNetMoveState())
+            Moves[idx]++
+
+            if res.DidDashStep {
+                QuaxelBreakRequest dashReq = HellfeatherBreakTable.MakeDash(res.BeforePosition, res.Next.Position, States[idx].DashDirection)
+                ApplyAndBroadcastBreak(levelWorld, level, cmd.Tick, netId, cmd.ActionSeq, dashReq)
+            }
+            if !guessed && cmd.ActionSeq != LastActionSeq[idx] {
+                LastActionSeq[idx] = cmd.ActionSeq
+                vec3 aimDir = HellfeatherCommandBuilder.AimDirectionFromYaw(cmd.AimYaw)
+                if cmd.HasButton(QuaxelCommandButtons.Ability4) {
+                    float castDist = cmd.AimDistance > (uint16)0 ? Math.Clamp((float)cmd.AimDistance * 0.01, 1.5, 14.0) | 2.5
+                    vec3 targetPos = States[idx].Position + aimDir * castDist
+                    targetPos.Y = level.Terrain.TerrainHeightAt(targetPos.X, targetPos.Z)
+                    QuaxelBreakRequest fbReq = HellfeatherBreakTable.MakeFireballImpact(targetPos, 100, false)
+                    ApplyAndBroadcastBreak(levelWorld, level, cmd.Tick, netId, cmd.ActionSeq, fbReq)
+                }
+            }
+        }
+        Server.EndTickUdp(now, outbox)
+
+        QuaxelNetEndpoint to
+        while outbox.Pop(to, buf, length) {
+            if to.Equals(EndpointA) { linkA.SendToClient(HellfeatherLoopbackDuoServer.ClientAId, buf, length) }
+            else if to.Equals(EndpointB) { linkB.SendToClient(HellfeatherLoopbackDuoServer.ClientBId, buf, length) }
+        }
+    }
+}
+#{
+    #uint32 ClientAId = 4242
+    #uint32 ClientBId = 4243
+
+    // Multiplayer.md section 17 simulator: 150 ms RTT, 20 ms jitter, 2% loss.
+    QuaxelNetSimConfig Section17Sim(uint32 seed)
+    {
+        QuaxelNetSimConfig sim
+        sim.OneWayLatencyMs = 75.0
+        sim.JitterMs = 20.0
+        sim.LossRate = 0.02
+        sim.Seed = seed
+        return sim
+    }
+}
+T{
+    // Phase 3 of Multiplayer.md section 19: two players over 150 ms RTT / 20 ms
+    // jitter / 2% loss meet the section 17 correction target (0 corrections) and
+    // smoothly interpolate each other's remote avatars without extrapolation snaps.
+    TwoPlayersOverLossyLoopbackMeetCorrectionTargetAndInterpolateSmoothly()
+    {
+        QuaxelLoopbackLink* linkA()
+        QuaxelLoopbackLink* linkB()
+        linkA.Configure(HellfeatherLoopbackDuoServer.Section17Sim((uint32)3001))
+        linkB.Configure(HellfeatherLoopbackDuoServer.Section17Sim((uint32)3002))
+
+        HellfeatherGame level()
+        QuaxelWorld levelWorld()
+        level.GameNetRole = QuaxelNetRole.Server
+        level.PinWorldSeed = true
+        level.WorldSeed = (uint)7
+        T.IsTrue(level.Prepare(levelWorld))
+
+        HellfeatherLoopbackDuoServer side
+        side.LinkA = linkA
+        side.LinkB = linkB
+        side.EndpointA = QuaxelNetEndpoint.LoopbackV4((uint16)40001)
+        side.EndpointB = QuaxelNetEndpoint.LoopbackV4((uint16)40002)
+        side.Server.SnapshotIntervalTicks = 1
+        T.IsTrue(side.Server.EnableSecurity())
+        uint8 [32] serverKey
+        for i : 0; i < 32; i++ { serverKey[i] = side.Server.ServerPublicKey[i] }
+
+        HellfeatherGame gameA()
+        QuaxelWorld worldA()
+        gameA.GameNetRole = QuaxelNetRole.Client
+        gameA.PinWorldSeed = true
+        gameA.WorldSeed = (uint)7
+        gameA.Screen = HellfeatherScreen.Playing
+        T.IsTrue(gameA.Prepare(worldA))
+        gameA.NetClientId = HellfeatherLoopbackDuoServer.ClientAId
+        gameA.Account.LoggedIn = true
+        gameA.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        netA : gameA.OnlineNet
+        netA.Loopback = linkA
+        netA.DesyncDumpPath = ""
+        T.IsTrue(gameA.OnlineClientConnectLoopback(QuaxelNetEndpoint.LoopbackV4((uint16)7777), serverKey))
+
+        HellfeatherGame gameB()
+        QuaxelWorld worldB()
+        gameB.GameNetRole = QuaxelNetRole.Client
+        gameB.PinWorldSeed = true
+        gameB.WorldSeed = (uint)7
+        gameB.Screen = HellfeatherScreen.Playing
+        T.IsTrue(gameB.Prepare(worldB))
+        gameB.NetClientId = HellfeatherLoopbackDuoServer.ClientBId
+        gameB.Account.LoggedIn = true
+        gameB.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        netB : gameB.OnlineNet
+        netB.Loopback = linkB
+        netB.DesyncDumpPath = ""
+        T.IsTrue(gameB.OnlineClientConnectLoopback(QuaxelNetEndpoint.LoopbackV4((uint16)7777), serverKey))
+
+        HellfeatherMoveState startA = gameA.CaptureMoveState(worldA, 0)
+        HellfeatherMoveState startB = gameB.CaptureMoveState(worldB, 0)
+
+        QuaxelInputState idle
+        idle.Clear()
+        int waited = 0
+        while waited < 600 && (netA.Client.State != QuaxelNetConnectionState.Connected || netB.Client.State != QuaxelNetConnectionState.Connected || waited < 150) {
+            linkA.Advance(Quaxel.FixedDeltaSeconds())
+            linkB.Advance(Quaxel.FixedDeltaSeconds())
+            side.Tick(levelWorld, level, startA, startB)
+            gameA.PumpNetwork(worldA, false)
+            gameB.PumpNetwork(worldB, false)
+            gameA.Simulate(worldA, idle, 1)
+            gameB.Simulate(worldB, idle, 1)
+            waited++
+        }
+        T.AreEqual(netA.Client.State, QuaxelNetConnectionState.Connected)
+        T.AreEqual(netB.Client.State, QuaxelNetConnectionState.Connected)
+        netA.Client.Stats.Corrections = 0
+        netB.Client.Stats.Corrections = 0
+        netA.Desync.Reset()
+        netB.Desync.Reset()
+        side.Guessed[0] = 0
+        side.Guessed[1] = 0
+
+        float totalDistA = 0.0
+        float totalDistB = 0.0
+        vec3 prevA = gameA.PlayerPlace.Position
+        vec3 prevB = gameB.PlayerPlace.Position
+        int [8] keysA1 = {QuaxelKey.W, QuaxelKey.W, QuaxelKey.D, QuaxelKey.D, QuaxelKey.S, QuaxelKey.S, QuaxelKey.A, QuaxelKey.A}
+        int [8] keysA2 = {0, QuaxelKey.D, 0, QuaxelKey.S, 0, QuaxelKey.A, 0, QuaxelKey.W}
+        int [8] keysB1 = {QuaxelKey.S, QuaxelKey.S, QuaxelKey.A, QuaxelKey.A, QuaxelKey.W, QuaxelKey.W, QuaxelKey.D, QuaxelKey.D}
+        int [8] keysB2 = {0, QuaxelKey.A, 0, QuaxelKey.W, 0, QuaxelKey.D, 0, QuaxelKey.S}
+        int remoteExtrapolationsA = 0
+        int remoteExtrapolationsB = 0
+        int remoteSamplesA = 0
+        int remoteSamplesB = 0
+
+        for frame : 0; frame < 900; frame++ {
+            linkA.Advance(Quaxel.FixedDeltaSeconds())
+            linkB.Advance(Quaxel.FixedDeltaSeconds())
+            side.Tick(levelWorld, level, startA, startB)
+
+            int leg = (frame / 60) % 8
+            QuaxelInputState inA
+            inA.Clear()
+            inA.Down[keysA1[leg]] = true
+            if keysA2[leg] != 0 { inA.Down[keysA2[leg]] = true }
+            if frame % 150 == 60 { gameA.RequestAction(HellfeatherAction.Dash) }
+
+            QuaxelInputState inB
+            inB.Clear()
+            inB.Down[keysB1[leg]] = true
+            if keysB2[leg] != 0 { inB.Down[keysB2[leg]] = true }
+            if frame % 150 == 90 { gameB.RequestAction(HellfeatherAction.Dash) }
+
+            gameA.PumpNetwork(worldA, false)
+            gameB.PumpNetwork(worldB, false)
+            gameA.Simulate(worldA, inA, 1)
+            gameB.Simulate(worldB, inB, 1)
+            totalDistA += Math.Hypot(gameA.PlayerPlace.Position.X - prevA.X, gameA.PlayerPlace.Position.Z - prevA.Z)
+            totalDistB += Math.Hypot(gameB.PlayerPlace.Position.X - prevB.X, gameB.PlayerPlace.Position.Z - prevB.Z)
+            prevA = gameA.PlayerPlace.Position
+            prevB = gameB.PlayerPlace.Position
+
+            // Sample remote interpolation after initial buffer warmup (frame >= 30).
+            if frame >= 30 {
+                if netA.Client.RemoteEntities.RemoteCount() > 0 {
+                    uint32 remId = netA.Client.RemoteEntities.RemoteNetIdAt(0)
+                    QuaxelRemotePose pose = netA.Client.RemoteEntities.EvaluateRemote(remId, linkA.NowSeconds)
+                    if pose.Valid {
+                        remoteSamplesA++
+                        if pose.Extrapolated { remoteExtrapolationsA++ }
+                    }
+                }
+                if netB.Client.RemoteEntities.RemoteCount() > 0 {
+                    uint32 remId = netB.Client.RemoteEntities.RemoteNetIdAt(0)
+                    QuaxelRemotePose pose = netB.Client.RemoteEntities.EvaluateRemote(remId, linkB.NowSeconds)
+                    if pose.Valid {
+                        remoteSamplesB++
+                        if pose.Extrapolated { remoteExtrapolationsB++ }
+                    }
+                }
+            }
+        }
+
+        Print("duo move: corrA, maxErrA, rttA, leadA, guessedA, corrB, guessedB, remSampA, remExtA, remSampB, remExtB")
+        Print(netA.Client.Stats.Corrections)
+        Print(netA.Client.Stats.MaxCorrectionMeters)
+        Print(netA.Client.Stats.RoundTripMs)
+        Print(netA.Client.Stats.ClientLeadTicks)
+        Print(side.Guessed[0])
+        Print(netB.Client.Stats.Corrections)
+        Print(side.Guessed[1])
+        Print(remoteSamplesA)
+        Print(remoteExtrapolationsA)
+        Print(remoteSamplesB)
+        Print(remoteExtrapolationsB)
+        QuaxelDesyncEntry firstDesync
+        if netA.Desync.TryGetRecent(0, firstDesync) {
+            Print("latest desync A: " + netA.Desync.FormatEntry(firstDesync))
+        }
+
+        T.IsTrue(totalDistA > 10.0)
+        T.IsTrue(totalDistB > 10.0)
+        T.IsTrue(side.Dashes[0] >= 3)
+        T.IsTrue(side.Dashes[1] >= 3)
+        // Section 17 target: 0 corrections for both local players.
+        T.AreEqual(netA.Client.Stats.Corrections, 0)
+        T.AreEqual(netB.Client.Stats.Corrections, 0)
+        // Both clients saw and interpolated each other with zero extrapolation snaps.
+        T.IsTrue(remoteSamplesA > 200)
+        T.IsTrue(remoteSamplesB > 200)
+        T.AreEqual(remoteExtrapolationsA, 0)
+        T.AreEqual(remoteExtrapolationsB, 0)
+    }
+
+    // Phase 4 of Multiplayer.md section 19: two loopback clients over a lossy
+    // 150 ms / 20 ms jitter / 2% loss link trigger overlapping breaks in the same
+    // chunk (dashing and casting Fireball into the same spot) and converge to
+    // identical terrain chunk hashes with the server.
+    TwoClientsSimultaneousBreaksConvergeToIdenticalTerrain()
+    {
+        QuaxelLoopbackLink* linkA()
+        QuaxelLoopbackLink* linkB()
+        linkA.Configure(HellfeatherLoopbackDuoServer.Section17Sim((uint32)4001))
+        linkB.Configure(HellfeatherLoopbackDuoServer.Section17Sim((uint32)4002))
+
+        HellfeatherGame level()
+        QuaxelWorld levelWorld()
+        level.GameNetRole = QuaxelNetRole.Server
+        level.PinWorldSeed = true
+        level.WorldSeed = (uint)7
+        T.IsTrue(level.Prepare(levelWorld))
+
+        HellfeatherLoopbackDuoServer side
+        side.LinkA = linkA
+        side.LinkB = linkB
+        side.EndpointA = QuaxelNetEndpoint.LoopbackV4((uint16)40011)
+        side.EndpointB = QuaxelNetEndpoint.LoopbackV4((uint16)40012)
+        side.Server.SnapshotIntervalTicks = 1
+        T.IsTrue(side.Server.EnableSecurity())
+        uint8 [32] serverKey
+        for i : 0; i < 32; i++ { serverKey[i] = side.Server.ServerPublicKey[i] }
+
+        HellfeatherGame gameA()
+        QuaxelWorld worldA()
+        gameA.GameNetRole = QuaxelNetRole.Client
+        gameA.PinWorldSeed = true
+        gameA.WorldSeed = (uint)7
+        gameA.Screen = HellfeatherScreen.Playing
+        T.IsTrue(gameA.Prepare(worldA))
+        gameA.NetClientId = HellfeatherLoopbackDuoServer.ClientAId
+        gameA.Account.LoggedIn = true
+        gameA.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        gameA.Actions.Slots.Known[HellfeatherAction.Fireball] = true
+        netA : gameA.OnlineNet
+        netA.Loopback = linkA
+        netA.DesyncDumpPath = ""
+        T.IsTrue(gameA.OnlineClientConnectLoopback(QuaxelNetEndpoint.LoopbackV4((uint16)7777), serverKey))
+
+        HellfeatherGame gameB()
+        QuaxelWorld worldB()
+        gameB.GameNetRole = QuaxelNetRole.Client
+        gameB.PinWorldSeed = true
+        gameB.WorldSeed = (uint)7
+        gameB.Screen = HellfeatherScreen.Playing
+        T.IsTrue(gameB.Prepare(worldB))
+        gameB.NetClientId = HellfeatherLoopbackDuoServer.ClientBId
+        gameB.Account.LoggedIn = true
+        gameB.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        gameB.Actions.Slots.Known[HellfeatherAction.Fireball] = true
+        netB : gameB.OnlineNet
+        netB.Loopback = linkB
+        netB.DesyncDumpPath = ""
+        T.IsTrue(gameB.OnlineClientConnectLoopback(QuaxelNetEndpoint.LoopbackV4((uint16)7777), serverKey))
+
+        HellfeatherMoveState startA = gameA.CaptureMoveState(worldA, 0)
+        HellfeatherMoveState startB = gameB.CaptureMoveState(worldB, 0)
+
+        // Settle connections first.
+        QuaxelInputState idle
+        idle.Clear()
+        int waited = 0
+        while waited < 600 && (netA.Client.State != QuaxelNetConnectionState.Connected || netB.Client.State != QuaxelNetConnectionState.Connected || waited < 120) {
+            linkA.Advance(Quaxel.FixedDeltaSeconds())
+            linkB.Advance(Quaxel.FixedDeltaSeconds())
+            side.Tick(levelWorld, level, startA, startB)
+            gameA.PumpNetwork(worldA, false)
+            gameB.PumpNetwork(worldB, false)
+            gameA.Simulate(worldA, idle, 1)
+            gameB.Simulate(worldB, idle, 1)
+            waited++
+        }
+        T.AreEqual(netA.Client.State, QuaxelNetConnectionState.Connected)
+        T.AreEqual(netB.Client.State, QuaxelNetConnectionState.Connected)
+
+        // Both clients dash forward and fire overlapping Fireball breaks into
+        // the same target chunk (at 12 m ahead, matching Step.dk's Fireball
+        // AimDistance) while the server validates, broadcasts BreakEvents, and
+        // serves ChunkSync deltas on any hash mismatch.
+        vec3 basePos = gameA.PlayerPlace.Position
+        vec3 aimDir = vec3(0.0, 0.0, 1.0)
+        vec3 impactPos = basePos + aimDir * 12.0
+        impactPos.Y = level.Terrain.TerrainHeightAt(impactPos.X, impactPos.Z)
+        int cx = level.Terrain.ChunkCoordOf(impactPos.X)
+        int cz = level.Terrain.ChunkCoordOf(impactPos.Z)
+        uint64 hashBefore = level.Terrain.HashChunk(levelWorld, cx, cz)
+        T.AreEqual(gameA.Terrain.HashChunk(worldA, cx, cz), hashBefore)
+        T.AreEqual(gameB.Terrain.HashChunk(worldB, cx, cz), hashBefore)
+
+        for frame : 0; frame < 300; frame++ {
+            linkA.Advance(Quaxel.FixedDeltaSeconds())
+            linkB.Advance(Quaxel.FixedDeltaSeconds())
+            side.Tick(levelWorld, level, startA, startB)
+
+            QuaxelInputState inA
+            inA.Clear()
+            QuaxelInputState inB
+            inB.Clear()
+            if frame == 10 {
+                inA.Down[QuaxelKey.S] = true
+                inB.Down[QuaxelKey.S] = true
+                gameA.RequestAction(HellfeatherAction.Dash)
+                gameB.RequestAction(HellfeatherAction.Dash)
+            }
+            if frame == 20 {
+                inA.Down[QuaxelKey.S] = true
+                // Zero mana prevents spawning a delayed offline Fireball projectile
+                // while CommandBuilder still transmits Ability4 to the server.
+                gameA.PlayerMana = 0
+                QuaxelBreakRequest reqA = HellfeatherBreakTable.MakeFireballImpact(impactPos + vec3(0.3, 0.0, 0.0), 100, false)
+                gameA.ApplyWorldBreak(worldA, reqA)
+                gameA.RequestAction(HellfeatherAction.Fireball)
+            }
+            if frame == 22 {
+                inB.Down[QuaxelKey.S] = true
+                gameB.PlayerMana = 0
+                QuaxelBreakRequest reqB = HellfeatherBreakTable.MakeFireballImpact(impactPos + vec3(-0.3, 0.0, 0.0), 100, false)
+                gameB.ApplyWorldBreak(worldB, reqB)
+                gameB.RequestAction(HellfeatherAction.Fireball)
+            }
+
+            gameA.PumpNetwork(worldA, false)
+            gameB.PumpNetwork(worldB, false)
+            gameA.Simulate(worldA, inA, 1)
+            gameB.Simulate(worldB, inB, 1)
+        }
+
+        int finalCx = side.LastBreakChunkX
+        int finalCz = side.LastBreakChunkZ
+        uint64 hashServer = level.Terrain.HashChunk(levelWorld, finalCx, finalCz)
+        uint64 hashA = gameA.Terrain.HashChunk(worldA, finalCx, finalCz)
+        uint64 hashB = gameB.Terrain.HashChunk(worldB, finalCx, finalCz)
+
+        Print("duo breaks: broadcast, syncs, repA, syncA, matchA, repB, syncB, matchB, cx, cz, finalCx, finalCz")
+        Print(side.BreaksBroadcast)
+        Print(side.ChunkSyncsStarted)
+        Print(netA.ReplicatedBreaksApplied)
+        Print(netA.ChunkResyncsApplied)
+        Print(netA.BreakHashMatches)
+        Print(netB.ReplicatedBreaksApplied)
+        Print(netB.ChunkResyncsApplied)
+        Print(netB.BreakHashMatches)
+        Print(cx)
+        Print(cz)
+        Print(finalCx)
+        Print(finalCz)
+
+        T.IsTrue(side.BreaksBroadcast > 0)
+        // Both clients received/applied replicated breaks or resynced chunks,
+        // and all three worlds converged to the exact same chunk hash.
+        T.IsTrue(netA.ReplicatedBreaksApplied + netA.ChunkResyncsApplied > 0)
+        T.IsTrue(netB.ReplicatedBreaksApplied + netB.ChunkResyncsApplied > 0)
+        T.AreEqual(hashA, hashServer)
+        T.AreEqual(hashB, hashServer)
     }
 }

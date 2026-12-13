@@ -22,6 +22,7 @@ HellfeatherOnlineClient
     QuaxelNetClient Client
     QuaxelNetOverlay Overlay
     QuaxelDesyncDebugger Desync
+    string DesyncDumpPath = ".duck/last-desync.json"
     QuaxelPredictedBreakLog PredictedBreaks
     HellfeatherRemoteAvatar [] Remotes
     bool Active
@@ -59,6 +60,34 @@ HellfeatherOnlineClient
     // the snapshot's tick.
     HellfeatherMoveState [] PastMoves
     uint32 [128] PastMoveTicks
+
+    bool CheckDesync(uint32 snapTick, QuaxelNetMoveState authState)
+    {
+        if !Client.Prediction.NeedsCorrection(snapTick, authState.Position, authState.TeleportCounter) {
+            return false
+        }
+        QuaxelPredictedTick stored
+        QuaxelNetMoveState clientState
+        if Client.Prediction.TryGet(snapTick, stored) {
+            clientState.Position = stored.Position
+            clientState.Velocity = stored.Velocity
+            clientState.Yaw = stored.Command.AimYaw
+            clientState.TeleportCounter = stored.TeleportCounter
+        }
+        QuaxelPlayerCommand [] windowCmds
+        if Desync.Enabled && Length(DesyncDumpPath) > 0 {
+            uint32 startTick = snapTick > (uint32)Desync.WindowTicksBefore ? snapTick - (uint32)Desync.WindowTicksBefore | (uint32)1
+            uint32 endTick = snapTick + (uint32)Desync.WindowTicksAfter
+            for t : startTick; t <= endTick; t++ {
+                QuaxelPredictedTick predSlot
+                if Client.Prediction.TryGet(t, predSlot) { windowCmds += predSlot.Command }
+            }
+        }
+        float err = Desync.RecordAndDump(snapTick, clientState, authState, windowCmds, DesyncDumpPath)
+        Client.Stats.Corrections++
+        if err > Client.Stats.MaxCorrectionMeters { Client.Stats.MaxCorrectionMeters = err }
+        return true
+    }
 
     RecordMove(uint32 tick, HellfeatherMoveState state)
     {
@@ -627,17 +656,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         QuaxelNetMoveState authState
         if OnlineNet.Client.ConsumeSnapshot(snapTick, authState) && Controllers.Len > 0 && PlayerPlaced {
             // While a trip is asked for, where the server has her is about to change.
-            if !TravelAsked && OnlineNet.Client.Prediction.NeedsCorrection(snapTick, authState.Position, authState.TeleportCounter) {
-                QuaxelPredictedTick predEntry
-                if OnlineNet.Client.Prediction.TryGet(snapTick, predEntry) {
-                    float errMeters = (authState.Position - predEntry.Position).Length()
-                    OnlineNet.Client.Stats.Corrections++
-                    if errMeters > OnlineNet.Client.Stats.MaxCorrectionMeters {
-                        OnlineNet.Client.Stats.MaxCorrectionMeters = errMeters
-                    }
-                    OnlineNet.Desync.LastDivergedTick = snapTick
-                    OnlineNet.Desync.LastErrorMeters = errMeters
-                }
+            if !TravelAsked && OnlineNet.CheckDesync(snapTick, authState) {
 
                 QuaxelTransform oldTr = PlayerPlace
                 vec3 oldPos = oldTr.Position
@@ -935,6 +954,15 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     {
         OnlineNet.Overlay.Visible = ShowNetOverlay
         OnlineNet.Overlay.Draw(ui, OnlineNet.Client.Stats, OnlineNet.Client.State, 8, 8)
+        if ShowNetOverlay && OnlineNet.Desync.RecentCount() > 0 {
+            OnlineNet.Desync.DrawInspector(ui, 8, 86)
+        }
+    }
+
+    vec3 OnlineRenderOffset()
+    {
+        if !OnlineNet.Active { return vec3(0.0, 0.0, 0.0) }
+        return OnlineNet.Client.Prediction.RenderOffset
     }
 
     OnlineClientShutdown(QuaxelWorld& world)
