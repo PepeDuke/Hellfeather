@@ -60,48 +60,58 @@ T{
         T.IsFalse(world.Exists(visual))
     }
 
-    // Every skill a rune can teach, cast three times among enemies, with crows
-    // already out and a corpse to raise, and what the skill's own data says it
-    // needs (a shield, a bow, feathers): her, the enemies and everything the
-    // skill makes stay in step, and the skills that make things made them.
+    // Casts every rune skill three times in combat (with required gear/items,
+    // crows active, and a corpse for SummonSkeleton) and verifies that all
+    // animations and body transforms stay in sync, and that body-spawning
+    // skills actually spawn bodies.
     EverySkillKeepsEverythingInStep()
     {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        HellfeatherItems defaultMain = game.Inventory.Items.Equipped[HellfeatherSlot.MainHand]
+        HellfeatherItems defaultOff = game.Inventory.Items.Equipped[HellfeatherSlot.OffHand]
+        HellfeatherItems shield = HellfeatherItems.None
+        for gear : HellfeatherItems {
+            HellfeatherItemKind gearKind = HellfeatherItems.Get(gear)
+            if gearKind.Gear == HellfeatherGear.Shield && !HellfeatherItems.IsQuiver(gear) {
+                shield = gear
+                break
+            }
+        }
         HellfeatherAction [] made
         for item : HellfeatherItems {
             if !HellfeatherRunes.IsRune(item) { continue }
             HellfeatherAction action = HellfeatherRunes.SkillOf(item)
             HellfeatherActionKind kind = HellfeatherAction.Get(action)
-            HellfeatherGame game()
-            QuaxelWorld world()
-            game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
-            T.IsTrue(game.Prepare(world))
+            HellfeatherBodyChecks.ClearRunes(game)
             T.IsTrue(HellfeatherBodyChecks.Socket(game, item))
             if item != HellfeatherItems.RuneSummonCrows { T.IsTrue(HellfeatherBodyChecks.Socket(game, HellfeatherItems.RuneSummonCrows)) }
-            if kind.NeedsBow {
-                game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.HuntingBow
-                game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.None
-            }
-            if kind.NeedsShield {
-                for gear : HellfeatherItems {
-                    HellfeatherItemKind gearKind = HellfeatherItems.Get(gear)
-                    if gearKind.Gear == HellfeatherGear.Shield && !HellfeatherItems.IsQuiver(gear) {
-                        game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = gear
-                        break
-                    }
-                }
-            }
+            game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = kind.NeedsBow ? HellfeatherItems.HuntingBow | defaultMain
+            game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = kind.NeedsBow ? HellfeatherItems.None | (kind.NeedsShield ? shield | defaultOff)
+            game.Inventory.Items.Bag.Clear()
             game.Inventory.Items.AddStack(HellfeatherItems.BlackFeather, 40)
             if kind.Item != HellfeatherItems.None { game.Inventory.Items.AddStack(kind.Item, Math.Max(1, kind.ItemCount) * 5) }
-            vec3 player = game.PlayerPlace.Position
-            int corpse = (int)game.Enemies.Len
-            game.AddScripted(world, "EvilDuck", player.X + 2.0, player.Z)
-            game.Enemies[corpse].Health = 0
-            int most = 0
-            game.RequestedAction = HellfeatherAction.SummonCrows
-            T.IsTrue(HellfeatherBodyChecks.StepsInStep(game, world, 10, most))
-            int crowsOnly = game.BodiesInUse()
-            most = 0
+            game.PlayerHealth = game.PlayerMaxHealth()
+            if action == HellfeatherAction.SummonSkeleton {
+                vec3 player = game.PlayerPlace.Position
+                int corpse = (int)game.Enemies.Len
+                game.AddScripted(world, "EvilDuck", player.X + 2.0, player.Z)
+                game.Enemies[corpse].Health = 0
+            }
+            int crowMost = 0
+            if game.Crows.Len == 0 {
+                game.PlayerMana = game.PlayerMaxMana()
+                game.Actions.Slots.Cooldowns[HellfeatherAction.SummonCrows] = 0.0
+                game.RequestedAction = HellfeatherAction.SummonCrows
+                T.IsTrue(HellfeatherBodyChecks.StepsInStep(game, world, 10, crowMost))
+            }
+            bool madeBody = action == HellfeatherAction.SummonCrows
             for cast : 0; cast < 3; cast++ {
+                int before = game.BodiesInUse()
+                int most = 0
+                game.PlayerHealth = game.PlayerMaxHealth()
                 game.PlayerMana = game.PlayerMaxMana()
                 game.Actions.Slots.Cooldowns[action] = 0.0
                 game.RequestedAction = action
@@ -109,8 +119,9 @@ T{
                     Print(action)
                     T.Fail("a skill left something out of step")
                 }
+                if most > before { madeBody = true }
             }
-            if most > crowsOnly || action == HellfeatherAction.SummonCrows { made += action }
+            if madeBody { made += action }
         }
         // Those that make bodies did, so the check above had something to check.
         HellfeatherAction [6] makers = {HellfeatherAction.ShieldWall, HellfeatherAction.SummonSkeleton, HellfeatherAction.SummonCrows, HellfeatherAction.Fireball, HellfeatherAction.PiercingShot, HellfeatherAction.Multishot}
@@ -182,6 +193,14 @@ T{
 // summon, projectile, skill or item is covered the moment it is added.
 HellfeatherBodyChecks
 #{
+    // Removes every socketed rune from the board so the next skill starts clean.
+    ClearRunes(HellfeatherGame& game)
+    {
+        while game.Runes.Board.Sockets.Len > 0 {
+            game.Runes.Board.Lift(game.Runes.Board.Sockets[0].X, game.Runes.Board.Sockets[0].Y)
+        }
+    }
+
     // Opens every cell of the rune board and sockets a rune wherever it fits.
     bool Socket(HellfeatherGame& game, HellfeatherItems rune)
     {
