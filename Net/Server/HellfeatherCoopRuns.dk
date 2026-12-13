@@ -1,0 +1,1221 @@
+// Server-authoritative co-op instances for parties of 1..5 players (Multiplayer.md §§ 9, 11, 13, 19).
+//
+// Each active co-op instance runs ONE shared HellfeatherSim on the server's read-only
+// QuaxelWorld + HellfeatherServerTemplate (Phase 3 data-driven ground), with:
+//   - Party-scaled enemy HP: +50% per additional member (1.0x solo .. 3.0x at 5 players)
+//   - Budgeted wake/sleep (26 m / 31 m) + staggered 15 Hz AI targeting + 60 Hz movement
+//   - Server-side lag compensation (QuaxelLagCompHistory, hard 200 ms / 12-tick rewind cap)
+//   - Scheduled enemy hit effects (StartTick = ServerTick + CommandLeadTicks + 2)
+//   - Authoritative projectiles + 20 Hz batched EnemyState snapshots (<= 32 enemies/packet)
+//   - Prerequisite-gated shared quest credit + capped XP for low-level helpers
+//   - Hybrid loot: enemy kill drops are personal instanced (OwnerCharacterId = member);
+//     player-dropped items are public (OwnerCharacterId = 0, visible/pickable by all members)
+
+HellfeatherCoopMember
+{
+    bool Active
+    uint32 ClientId
+    uint64 CharacterId
+    uint32 NetId
+    string Nickname = ""
+    vec3 Position
+    vec3 Velocity
+    uint16 Yaw
+    int Health = 100
+    int MaxHealth = 100
+    int CommandLeadTicks = 6
+    int InterpDelayTicks = 6
+    uint8 LastActionSeq
+    QuaxelPlayerCommand PendingCommand
+    bool HasPendingCommand
+    uint64 RecordVersion
+    uint16 ItemSeq
+    bool RecordToSend
+    float SinceSave
+    int LastLedgerGold
+    HellfeatherInventory Items
+    HellfeatherLevel Level
+    QuaxelScheduledEffectQueue ScheduledEffects
+    uint8 [] BaseRecord
+}
+
+HellfeatherCoopDrop
+{
+    bool Active
+    uint32 DropId
+    // 0 = public player-dropped item (visible/pickable by all party members);
+    // >0 = personal instanced enemy kill drop (visible/pickable only by that character).
+    uint64 OwnerCharacterId
+    bool IsPublic
+    QuaxelItemId LedgerItemId
+    HellfeatherItems Item = HellfeatherItems.None
+    HellfeatherItemMods Mods
+    uint32 ModSeed
+    int Amount
+    bool Plain
+    vec3 Position
+    double SpawnSeconds
+}
+
+HellfeatherCoopRun
+{
+    bool Active
+    uint64 InstanceId
+    uint32 PartyId
+    uint32 AreaId
+    int Realm
+    uint32 ServerTick
+    double StartSeconds
+    HellfeatherCoopMember [] Members
+    HellfeatherCoopDrop [] Drops
+    QuaxelProjectileState [] Projectiles
+    QuaxelLagCompHistory LagComp
+    QuaxelRandom LootRng
+    uint32 [] EnemyNetIds
+    int [] EnemyBaseMaxHealth
+    int [] EnemyTargetMember
+    uint32 [] EnemyDeathTick
+    uint32 NextEnemyNetId = 10000
+    uint32 NextDropId = 1
+    uint32 NextProjectileNetId = 50000
+    uint64 KillsRecorded
+    HellfeatherSim Game
+}
+
+HellfeatherCoopRuns
+{
+    HellfeatherCoopRun [] Runs
+    int Opened
+    int Kills
+    int HitsConfirmed
+    int ScheduledEffectsSent
+    int PersonalDropsSpawned
+    int PublicDropsSpawned
+    int DropsClaimed
+    int DropsRefused
+    int QuestStepsMoved
+    int RecordsSaved
+}
+#{
+    #int MaxPartyMembers = 5
+    #float AutosaveSeconds = 120.0
+    #float SharedXpRadius = 45.0
+    #float PickupReach = 3.5
+
+    float HpScaleForParty(int memberCount)
+    {
+        int clamped = Math.Clamp(memberCount, 1, MaxPartyMembers)
+        return 1.0 + 0.5 * (float)(clamped - 1)
+    }
+
+    // Caps XP awarded per kill so an under-leveled helper in a higher act
+    // earns meaningful progress without skipping levels from a single boss.
+    int MaxHelperXpForLevel(int level, bool isBoss)
+    {
+        int clamped = Math.Clamp(level, 1, HellfeatherLevel.MaxLevel)
+        int needed = HellfeatherLevel.Needed(clamped)
+        if isBoss { return Math.Max(40, needed / 2) }
+        return Math.Max(15, needed / 4)
+    }
+
+    int Count(HellfeatherCoopRuns& runs) { return (int)runs.Runs.Len }
+
+    bool IsActive(HellfeatherCoopRuns& runs, int slot) { return slot >= 0 && slot < (int)runs.Runs.Len && runs.Runs[slot].Active }
+
+    int FindSlotByClient(HellfeatherCoopRuns& runs, uint32 clientId)
+    {
+        for s : 0; s < (int)runs.Runs.Len; s++ {
+            if !runs.Runs[s].Active { continue }
+            for m : 0; m < (int)runs.Runs[s].Members.Len; m++ {
+                if runs.Runs[s].Members[m].Active && runs.Runs[s].Members[m].ClientId == clientId { return s }
+            }
+        }
+        return -1
+    }
+
+    int FindSlotByParty(HellfeatherCoopRuns& runs, uint32 partyId)
+    {
+        if partyId == (uint32)0 { return -1 }
+        for s : 0; s < (int)runs.Runs.Len; s++ {
+            if runs.Runs[s].Active && runs.Runs[s].PartyId == partyId { return s }
+        }
+        return -1
+    }
+
+    int ActiveCount(HellfeatherCoopRuns& runs)
+    {
+        int n = 0
+        for s : 0; s < (int)runs.Runs.Len; s++ {
+            if runs.Runs[s].Active { n++ }
+        }
+        return n
+    }
+
+    -int FindMemberIndex(HellfeatherCoopRun& run, uint32 clientId)
+    {
+        for m : 0; m < (int)run.Members.Len; m++ {
+            if run.Members[m].Active && run.Members[m].ClientId == clientId { return m }
+        }
+        return -1
+    }
+
+    -int ActiveMemberCount(HellfeatherCoopRun& run)
+    {
+        int n = 0
+        for m : 0; m < (int)run.Members.Len; m++ {
+            if run.Members[m].Active { n++ }
+        }
+        return n
+    }
+
+    -CopyInventory(HellfeatherInventory& dst, HellfeatherInventory& src)
+    {
+        for i : 0; i < 10; i++ {
+            dst.Equipped[i] = src.Equipped[i]
+            dst.EquippedMods[i] = src.EquippedMods[i]
+        }
+        dst.Bag.Clear()
+        for b : 0; b < (int)src.Bag.Len; b++ { dst.Bag += src.Bag[b] }
+        dst.Held = src.Held
+        dst.HeldMods = src.HeldMods
+        dst.Gold = src.Gold
+        dst.Portals = src.Portals
+    }
+
+    -bool LoadMemberRecord(HellfeatherCoopMember& member, QuaxelLedgerService& ledger)
+    {
+        HellfeatherSim scratch()
+        uint8 [] record
+        uint64 version = (uint64)0
+        if ledger.ReadRecord(member.CharacterId, record, version) {
+            if !scratch.LoadRecord(record) { return false }
+            if Length(member.Nickname) > 0 { scratch.SetNickname(member.Nickname) }
+        } else {
+            if Length(member.Nickname) > 0 { scratch.SetNickname(member.Nickname) }
+            if !scratch.WriteRecord(record) || !ledger.WriteRecord(member.CharacterId, (uint64)0, record, version) { return false }
+        }
+        member.BaseRecord.Clear()
+        for b : record { member.BaseRecord += b }
+        member.RecordVersion = version
+        CopyInventory(member.Items, scratch.Inventory.Items)
+        member.Level = scratch.Passives.Level
+        member.MaxHealth = Math.Max(40, scratch.PlayerMaxHealth())
+        member.Health = member.MaxHealth
+        member.LastLedgerGold = member.Items.Gold
+        member.RecordToSend = true
+        member.SinceSave = 0.0
+        long ledgerGold = ledger.Ledger.GetBalance(member.CharacterId, (uint32)1)
+        if member.LastLedgerGold > 0 && ledgerGold == 0 {
+            uint64 seedTx = (uint64)0
+            ledger.Ledger.CreditCurrency(member.CharacterId, (uint64)1, QuaxelClock.Seconds(), member.CharacterId, (uint32)1, (long)member.LastLedgerGold, seedTx)
+        }
+        return true
+    }
+
+    -bool BuildMemberRecordBytes(HellfeatherCoopMember& member, uint8 []& outRecord)
+    {
+        HellfeatherSim scratch()
+        if member.BaseRecord.Len > 0 { scratch.LoadRecord(member.BaseRecord) }
+        if Length(member.Nickname) > 0 { scratch.SetNickname(member.Nickname) }
+        CopyInventory(scratch.Inventory.Items, member.Items)
+        scratch.Passives.Level = member.Level
+        outRecord.Clear()
+        bool ok = scratch.WriteRecord(outRecord)
+        if !ok { return false }
+        member.BaseRecord.Clear()
+        for b : outRecord { member.BaseRecord += b }
+        return true
+    }
+
+    -bool SaveMember(HellfeatherCoopMember& member, QuaxelLedgerService& ledger)
+    {
+        uint8 [] bytes
+        if !BuildMemberRecordBytes(member, bytes) { return false }
+        uint64 nextVer = (uint64)0
+        if !ledger.WriteRecord(member.CharacterId, member.RecordVersion, bytes, nextVer) { return false }
+        member.RecordVersion = nextVer
+        member.SinceSave = 0.0
+        return true
+    }
+
+    -RescaleEnemies(HellfeatherCoopRun& run)
+    {
+        float scale = HpScaleForParty(ActiveMemberCount(run))
+        int n = (int)run.Game.Enemies.Len
+        for i : 0; i < n; i++ {
+            if i >= (int)run.EnemyBaseMaxHealth.Len { break }
+            int baseHp = run.EnemyBaseMaxHealth[i]
+            if baseHp <= 0 { continue }
+            int newMax = Math.Max(1, (int)Math.Round((float)baseHp * scale))
+            if run.Game.Enemies[i].Health > 0 && run.Game.Enemies[i].MaxHealth > 0 {
+                float pct = (float)run.Game.Enemies[i].Health / (float)run.Game.Enemies[i].MaxHealth
+                run.Game.Enemies[i].Health = Math.Clamp((int)Math.Round((float)newMax * pct), 1, newMax)
+            }
+            run.Game.Enemies[i].MaxHealth = newMax
+        }
+    }
+
+    -InitEnemyTracking(HellfeatherCoopRun& run)
+    {
+        run.EnemyNetIds.Clear()
+        run.EnemyBaseMaxHealth.Clear()
+        run.EnemyTargetMember.Clear()
+        run.EnemyDeathTick.Clear()
+        int n = (int)run.Game.Enemies.Len
+        for i : 0; i < n; i++ {
+            vec3 home = run.Game.Enemies[i].Home
+            if run.Game.Enemies[i].Place.Position.Length() < 0.001 && home.Length() >= 0.001 {
+                QuaxelTransform tr = run.Game.Enemies[i].Place
+                tr.Position = vec3(home.X, run.Game.Terrain.GroundY(home.X, home.Z) + run.Game.Enemies[i].Radius, home.Z)
+                run.Game.Enemies[i].Place = tr
+            }
+            run.EnemyNetIds += run.NextEnemyNetId
+            run.NextEnemyNetId++
+            run.EnemyBaseMaxHealth += run.Game.Enemies[i].MaxHealth
+            run.EnemyTargetMember += -1
+            run.EnemyDeathTick += (uint32)0
+        }
+        RescaleEnemies(run)
+    }
+
+    // Opens a new shared co-op instance for a party of 1..5 members.
+    // Returns the co-op slot index, or -1 on error.
+    int Open(HellfeatherCoopRuns& runs, QuaxelWorld& sharedWorld, HellfeatherServerTemplate& tpl, uint64 instanceId, uint32 partyId, uint32 areaId, uint32 []& clientIds, uint64 []& charIds, uint32 []& netIds, string []& nicknames, QuaxelLedgerService& ledger, double nowSec)
+    {
+        int count = (int)clientIds.Len
+        if count <= 0 || count > MaxPartyMembers { return -1 }
+
+        int slot = -1
+        for s : 0; s < (int)runs.Runs.Len; s++ {
+            if !runs.Runs[s].Active {
+                slot = s
+                break
+            }
+        }
+
+        HellfeatherCoopRun run
+        run.Game = HellfeatherSim()
+        run.Game.GameNetRole = QuaxelNetRole.Server
+        run.Game.PinWorldSeed = true
+        run.Game.WorldSeed = tpl.WorldSeed
+        run.Game.RecordQuestSignals = true
+        if !run.Game.PrepareFromTemplate(sharedWorld, tpl) { return -1 }
+        run.Game.Terrain.SpawnDebris = false
+        run.Game.QuestSignals.Clear()
+
+        run.Active = true
+        run.InstanceId = instanceId
+        run.PartyId = partyId
+        run.AreaId = areaId
+        run.Realm = run.Game.Terrain.Realm.Value
+        run.ServerTick = (uint32)0
+        run.StartSeconds = nowSec
+        run.LagComp.Reset()
+        run.LootRng.Begin((uint)(instanceId ^ (uint64)tpl.WorldSeed ^ (uint64)0xC00B5EED))
+        run.NextEnemyNetId = (uint32)10000
+        run.NextDropId = (uint32)1
+        run.NextProjectileNetId = (uint32)50000
+        run.KillsRecorded = (uint64)0
+
+        vec3 landing = run.Game.PlayerPlace.Position
+        for i : 0; i < count; i++ {
+            HellfeatherCoopMember m
+            m.Active = true
+            m.ClientId = clientIds[i]
+            m.CharacterId = charIds[i]
+            m.NetId = netIds[i]
+            m.Nickname = i < (int)nicknames.Len ? nicknames[i] | ""
+            // Fan party members neatly around the landing spot so they never overlap.
+            float ang = (float)i * 1.256637
+            float off = i == 0 ? 0.0 | 1.2
+            float sx = landing.X + Math.Cos(ang) * off
+            float sz = landing.Z + Math.Sin(ang) * off
+            m.Position = vec3(sx, run.Game.Terrain.GroundY(sx, sz) + run.Game.PlayerRadius(), sz)
+            if !LoadMemberRecord(m, ledger) { return -1 }
+            run.Members += ::m
+        }
+
+        InitEnemyTracking(run)
+
+        if slot < 0 {
+            slot = (int)runs.Runs.Len
+            runs.Runs += ::run
+        } else {
+            runs.Runs[slot] :: run
+        }
+        runs.Opened++
+        return slot
+    }
+
+    vec3 MemberLandingPosition(HellfeatherCoopRuns& runs, int slot, uint32 clientId)
+    {
+        if !IsActive(runs, slot) { return vec3(0.0, 0.0, 0.0) }
+        for m : 0; m < (int)runs.Runs[slot].Members.Len; m++ {
+            if runs.Runs[slot].Members[m].Active && runs.Runs[slot].Members[m].ClientId == clientId {
+                return runs.Runs[slot].Members[m].Position
+            }
+        }
+        return runs.Runs[slot].Game.PlayerPlace.Position
+    }
+
+    int RealmAt(HellfeatherCoopRuns& runs, int slot) { return IsActive(runs, slot) ? runs.Runs[slot].Realm | -1 }
+
+    int MemberCountAt(HellfeatherCoopRuns& runs, int slot)
+    {
+        if !IsActive(runs, slot) { return 0 }
+        int n = 0
+        for m : 0; m < (int)runs.Runs[slot].Members.Len; m++ {
+            if runs.Runs[slot].Members[m].Active { n++ }
+        }
+        return n
+    }
+
+    CollectTeammateNetIds(HellfeatherCoopRuns& runs, int slot, uint32 selfClientId, uint32 []& outNetIds)
+    {
+        outNetIds.Clear()
+        if !IsActive(runs, slot) { return }
+        for m : 0; m < (int)runs.Runs[slot].Members.Len; m++ {
+            if runs.Runs[slot].Members[m].Active && runs.Runs[slot].Members[m].ClientId != selfClientId {
+                outNetIds += runs.Runs[slot].Members[m].NetId
+            }
+        }
+    }
+
+    HellfeatherMoveStepResult Move(HellfeatherCoopRuns& runs, int slot, uint32 clientId, HellfeatherMoveState state, QuaxelPlayerCommand cmd, float dt)
+    {
+        HellfeatherMoveStepResult unmoved
+        unmoved.Next = state
+        unmoved.BeforePosition = state.Position
+        if !IsActive(runs, slot) { return unmoved }
+        float baseMax = state.MaxSpeed
+        bool baseHeld = state.Held
+        for m : 0; m < (int)runs.Runs[slot].Members.Len; m++ {
+            if runs.Runs[slot].Members[m].Active && runs.Runs[slot].Members[m].ClientId == clientId && runs.Runs[slot].Members[m].ScheduledEffects.Count() > 0 {
+                float mul = runs.Runs[slot].Members[m].ScheduledEffects.SpeedMultiplierAt(cmd.Tick)
+                vec3 kb = runs.Runs[slot].Members[m].ScheduledEffects.KnockbackImpulseAt(cmd.Tick)
+                state = HellfeatherServerMoves.ApplyScheduledValues(state, mul, kb)
+                runs.Runs[slot].Members[m].ScheduledEffects.PruneBefore(cmd.Tick)
+                break
+            }
+        }
+        HellfeatherMoveStepResult res = runs.Runs[slot].Game.Terrain.StepPlayerMove(state, cmd, dt)
+        res.Next.MaxSpeed = baseMax
+        res.Next.Held = baseHeld
+        return res
+    }
+
+    FeedMemberState(HellfeatherCoopRuns& runs, int slot, uint32 clientId, vec3 pos, vec3 vel, uint16 yaw, QuaxelPlayerCommand cmd, int leadTicks, int interpDelayTicks)
+    {
+        if !IsActive(runs, slot) { return }
+        for m : 0; m < (int)runs.Runs[slot].Members.Len; m++ {
+            if runs.Runs[slot].Members[m].Active && runs.Runs[slot].Members[m].ClientId == clientId {
+                runs.Runs[slot].Members[m].Position = pos
+                runs.Runs[slot].Members[m].Velocity = vel
+                runs.Runs[slot].Members[m].Yaw = yaw
+                runs.Runs[slot].Members[m].PendingCommand = cmd
+                runs.Runs[slot].Members[m].HasPendingCommand = true
+                if leadTicks > 0 { runs.Runs[slot].Members[m].CommandLeadTicks = leadTicks }
+                runs.Runs[slot].Members[m].InterpDelayTicks = Math.Clamp(interpDelayTicks, 0, 12)
+                return
+            }
+        }
+    }
+
+    bool TakeMemberRecordToSend(HellfeatherCoopRuns& runs, int slot, uint32 clientId, uint8 []& outRecord, uint16& outSeq)
+    {
+        if !IsActive(runs, slot) { return false }
+        for m : 0; m < (int)runs.Runs[slot].Members.Len; m++ {
+            if runs.Runs[slot].Members[m].Active && runs.Runs[slot].Members[m].ClientId == clientId && runs.Runs[slot].Members[m].RecordToSend {
+                mem :: runs.Runs[slot].Members[m]
+                mem.RecordToSend = false
+                outSeq = mem.ItemSeq
+                bool ok = BuildMemberRecordBytes(mem, outRecord)
+                runs.Runs[slot].Members[m] :: mem
+                return ok
+            }
+        }
+        return false
+    }
+
+    // Spawns a test enemy inside a co-op instance (already scaled by party size) and returns its NetId.
+    uint32 SpawnTestEnemy(HellfeatherCoopRuns& runs, int slot, QuaxelWorld& sharedWorld, vec3 at)
+    {
+        if !IsActive(runs, slot) { return (uint32)0 }
+        run :: runs.Runs[slot]
+        int idx = run.Game.SpawnTestEnemy(sharedWorld, at)
+        uint32 nid = (uint32)0
+        if idx >= 0 {
+            QuaxelTransform tr = run.Game.Enemies[idx].Place
+            tr.Position = vec3(at.X, run.Game.Terrain.GroundY(at.X, at.Z) + run.Game.Enemies[idx].Radius, at.Z)
+            run.Game.Enemies[idx].Place = tr
+            nid = run.NextEnemyNetId
+            run.NextEnemyNetId++
+            run.EnemyNetIds += nid
+            run.EnemyBaseMaxHealth += run.Game.Enemies[idx].MaxHealth
+            run.EnemyTargetMember += -1
+            run.EnemyDeathTick += (uint32)0
+            run.Game.Enemies[idx].Awake = true
+            RescaleEnemies(run)
+        }
+        runs.Runs[slot] :: run
+        return nid
+    }
+
+    // Removes a member (saving their record), rescaling remaining enemies, and closing the
+    // instance once empty.
+    RemoveMember(HellfeatherCoopRuns& runs, uint32 clientId, QuaxelLedgerService& ledger)
+    {
+        int slot = FindSlotByClient(runs, clientId)
+        if slot < 0 { return }
+        run :: runs.Runs[slot]
+        int mIdx = FindMemberIndex(run, clientId)
+        uint64 actorChar = (uint64)0
+        if mIdx >= 0 {
+            mem :: run.Members[mIdx]
+            actorChar = mem.CharacterId
+            if SaveMember(mem, ledger) { runs.RecordsSaved++ }
+            mem.Active = false
+            run.Members[mIdx] :: mem
+        }
+        if ActiveMemberCount(run) <= 0 {
+            if run.InstanceId != (uint64)0 {
+                uint64 closeTx = (uint64)0
+                ledger.Ledger.CloseInstanceGround(actorChar, (run.InstanceId << (uint64)16) + (uint64)9999, QuaxelClock.Seconds(), run.InstanceId, closeTx)
+            }
+            run.Active = false
+            run.Game = HellfeatherSim()
+        } else {
+            RescaleEnemies(run)
+        }
+        runs.Runs[slot] :: run
+    }
+
+    SaveAll(HellfeatherCoopRuns& runs, QuaxelLedgerService& ledger)
+    {
+        for s : 0; s < (int)runs.Runs.Len; s++ {
+            if !runs.Runs[s].Active { continue }
+            for m : 0; m < (int)runs.Runs[s].Members.Len; m++ {
+                if runs.Runs[s].Members[m].Active {
+                    mem :: runs.Runs[s].Members[m]
+                    if SaveMember(mem, ledger) { runs.RecordsSaved++ }
+                    runs.Runs[s].Members[m] :: mem
+                }
+            }
+        }
+    }
+
+    -QuaxelEnemyClipTag ClipTagFor(HellfeatherSim& sim, QuaxelWorld& world, int enemyIdx)
+    {
+        if sim.Enemies[enemyIdx].Health <= 0 { return QuaxelEnemyClipTag.Death }
+        string clip = sim.EnemyClipName(world, enemyIdx)
+        if clip == "attack" || clip == "peck" || clip == "charge" || clip == "slam" { return QuaxelEnemyClipTag.Attack }
+        if clip == "hit" { return QuaxelEnemyClipTag.Hit }
+        if clip == "walk" || clip == "run" { return QuaxelEnemyClipTag.Walk }
+        return QuaxelEnemyClipTag.Idle
+    }
+
+    -BroadcastReliableToParty(HellfeatherCoopRun& run, QuaxelNetServer& server, QuaxelPacketKind kind, uint8 [256]& buf, int len)
+    {
+        for m : 0; m < (int)run.Members.Len; m++ {
+            if run.Members[m].Active {
+                server.SendReliable(run.Members[m].ClientId, kind, buf, len)
+            }
+        }
+    }
+
+    -SendGroundLootToClient(QuaxelNetServer& server, uint32 clientId, QuaxelGroundLootOp op, HellfeatherCoopDrop& drop)
+    {
+        QuaxelGroundLootEvent ev
+        ev.Op = op
+        ev.DropId = drop.DropId
+        ev.ItemCode = (uint16)(int)drop.Item
+        ev.Amount = drop.Amount
+        ev.ModSeed = drop.ModSeed
+        ev.Rarity = (uint8)(int)drop.Mods.Rarity
+        uint8 fl = (uint8)0
+        if drop.IsPublic { fl = fl | QuaxelGroundLootFlags.IsPublic }
+        if drop.Mods.Unidentified { fl = fl | QuaxelGroundLootFlags.Unidentified }
+        if drop.Plain { fl = fl | QuaxelGroundLootFlags.Plain }
+        ev.Flags = fl
+        ev.Position = drop.Position
+        uint8 [256] buf
+        int len = 0
+        if QuaxelCoopCodec.EncodeGroundLoot(ev, buf, len) {
+            server.SendReliable(clientId, QuaxelPacketKind.GroundLoot, buf, len)
+        }
+    }
+
+    -ResolveEnemyKill(HellfeatherCoopRuns& runs, HellfeatherCoopRun& run, int enemyIdx, QuaxelNetServer& server, QuaxelLedgerService& ledger, double nowSec)
+    {
+        run.Game.Enemies[enemyIdx].Health = 0
+        run.EnemyDeathTick[enemyIdx] = run.ServerTick
+        run.KillsRecorded++
+        runs.Kills++
+
+        int kindIdx = run.Game.Enemies[enemyIdx].Kind
+        EnemyKind kind = run.Game.Spawner.Table.Kinds[kindIdx]
+        vec3 deathPos = run.Game.Enemies[enemyIdx].Place.Position
+        bool isBoss = kind.Rank == HellfeatherEnemyRank.Unique
+        int rawXp = Math.Max(1, kind.Experience)
+
+        // 1. Prerequisite-gated shared quest credit + capped shared XP for every active party member.
+        int zoneId = run.Game.ZoneOf(enemyIdx)
+        if zoneId < 0 { zoneId = HellfeatherZone.Fenmarch.Value }
+        HellfeatherQuestSignal kindSig
+        kindSig.Kind = HellfeatherQuestSignalKind.Kill
+        kindSig.Subject = HellfeatherQuestIds.Kind(kindIdx)
+        kindSig.Place = HellfeatherQuestIds.Zone(zoneId)
+
+        HellfeatherQuestSignal featherSig
+        featherSig.Kind = HellfeatherQuestSignalKind.Kill
+        featherSig.Subject = HellfeatherQuestIds.Feathered
+        featherSig.Place = HellfeatherQuestIds.Zone(zoneId)
+
+        for m : 0; m < (int)run.Members.Len; m++ {
+            if !run.Members[m].Active { continue }
+            // Quest credit: ledger checks prerequisites per member (Counts vs HelpOnly).
+            runs.QuestStepsMoved += HellfeatherQuestBook.Feed(ledger, run.Members[m].CharacterId, kindSig)
+            if kind.Feathers > 0 {
+                runs.QuestStepsMoved += HellfeatherQuestBook.Feed(ledger, run.Members[m].CharacterId, featherSig)
+            }
+            // Shared XP within 45 m, capped for under-leveled helpers.
+            float dist = Math.Hypot(run.Members[m].Position.X - deathPos.X, run.Members[m].Position.Z - deathPos.Z)
+            if dist <= SharedXpRadius {
+                int cap = MaxHelperXpForLevel(run.Members[m].Level.Level, isBoss)
+                int granted = Math.Min(rawXp, cap)
+                if granted > 0 {
+                    run.Members[m].Level.Gain(granted)
+                    run.Members[m].RecordToSend = true
+                }
+            }
+            // 2. Personal instanced loot drop per member (visible & pickable ONLY by this member).
+            HellfeatherLootRequest lreq
+            lreq.Kind = kindIdx
+            lreq.Level = Math.Max(1, run.Game.LootLevel(enemyIdx))
+            lreq.AreaTable = run.Game.Spawner.Table.LootNamed("Duck drops")
+            HellfeatherLoot rolled = run.Game.Spawner.Table.RollKillLoot(lreq, run.LootRng)
+            for d : 0; d < (int)rolled.Drops.Len; d++ {
+                HellfeatherLootDrop ld = rolled.Drops[d]
+                if ld.Item == HellfeatherItems.None { continue }
+                HellfeatherCoopDrop drop
+                drop.Active = true
+                drop.DropId = run.NextDropId
+                run.NextDropId++
+                drop.OwnerCharacterId = run.Members[m].CharacterId
+                drop.IsPublic = false
+                drop.Item = ld.Item
+                drop.Mods = ld.Mods
+                drop.ModSeed = (uint32)run.LootRng.Below(2147483647)
+                drop.Amount = ld.Amount
+                drop.Plain = ld.Plain
+                float ang = (float)(d * 2 + m) * 1.1
+                float gx = deathPos.X + Math.Cos(ang) * 0.65
+                float gz = deathPos.Z + Math.Sin(ang) * 0.65
+                drop.Position = vec3(gx, run.Game.Terrain.GroundY(gx, gz), gz)
+                drop.SpawnSeconds = nowSec
+                if drop.Item != HellfeatherItems.Gold && run.InstanceId != (uint64)0 {
+                    uint64 lootTx = (uint64)0
+                    QuaxelItemId lid
+                    uint64 reqId = (run.InstanceId << (uint64)24) + (run.KillsRecorded << (uint64)8) + (uint64)(m * 16 + d + 1)
+                    ledger.Ledger.MintItem(run.Members[m].CharacterId, reqId, nowSec, QuaxelTxKind.LootDrop, QuaxelItemOwnerKind.Ground, run.InstanceId, (int)drop.DropId, (uint32)(int)drop.Item, (uint64)drop.ModSeed, run.AreaId, run.InstanceId, lootTx, lid)
+                    drop.LedgerItemId = lid
+                }
+                run.Drops += drop
+                runs.PersonalDropsSpawned++
+                SendGroundLootToClient(server, run.Members[m].ClientId, QuaxelGroundLootOp.Spawn, drop)
+            }
+        }
+    }
+
+    // Validates one member's melee/AoE attack using lag-compensated enemy history
+    // (capped at 12 ticks / 200 ms) and broadcasts HitConfirm to the party.
+    bool ValidateMemberAttack(HellfeatherCoopRuns& runs, int slot, uint32 attackerClientId, vec3 origin, vec3 aimDir, float maxRange, int baseDamage, int rewindTicks, uint8 actionSeq, bool sweepAll, QuaxelNetServer& server, QuaxelLedgerService& ledger, double nowSec, QuaxelHitConfirmEvent& outFirstHit)
+    {
+        outFirstHit.Hit = false
+        outFirstHit.Killed = false
+        if !IsActive(runs, slot) || maxRange <= 0.0 || baseDamage <= 0 { return false }
+
+        run :: runs.Runs[slot]
+        int mIdx = FindMemberIndex(run, attackerClientId)
+        if mIdx < 0 {
+            runs.Runs[slot] :: run
+            return false
+        }
+
+        vec3 planarAim = vec3(aimDir.X, 0.0, aimDir.Z)
+        float dirLen = planarAim.Length()
+        vec3 dir = dirLen > 0.0001 ? planarAim / dirLen | vec3(0.0, 0.0, 1.0)
+        int clampedRewind = Math.Clamp(rewindTicks, 0, 12)
+        bool hitAny = false
+        int n = (int)run.Game.Enemies.Len
+
+        for i : 0; i < n; i++ {
+            if !run.Game.Enemies[i].Awake || run.Game.Enemies[i].Health <= 0 { continue }
+            uint32 eNetId = run.EnemyNetIds[i]
+            vec3 evalPos = run.Game.Enemies[i].Place.Position
+            float evalRadius = run.Game.Enemies[i].Radius
+            uint32 evalTick = run.ServerTick
+            if clampedRewind > 0 {
+                vec3 rwPos = vec3(0.0, 0.0, 0.0)
+                float rwRad = 0.0
+                if run.LagComp.QueryAtRewind(eNetId, run.ServerTick, clampedRewind, rwPos, rwRad, evalTick) {
+                    evalPos = rwPos
+                    evalRadius = rwRad
+                }
+            }
+
+            bool inHit = false
+            if sweepAll {
+                float d = Math.Hypot(evalPos.X - origin.X, evalPos.Z - origin.Z)
+                if d <= maxRange + evalRadius { inHit = true }
+            } else {
+                vec3 toE = vec3(evalPos.X - origin.X, 0.0, evalPos.Z - origin.Z)
+                float along = Math.Clamp(toE.X * dir.X + toE.Z * dir.Z, 0.0, maxRange)
+                vec3 closest = vec3(origin.X + dir.X * along, 0.0, origin.Z + dir.Z * along)
+                float miss = Math.Hypot(evalPos.X - closest.X, evalPos.Z - closest.Z)
+                if miss <= evalRadius + 0.35 { inHit = true }
+            }
+            if !inHit { continue }
+
+            bool crit = QuaxelCombatHash.RollChance(run.ServerTick, run.Members[mIdx].NetId, actionSeq, 0.2)
+            int dealt = crit ? (baseDamage * 3) / 2 | baseDamage
+            run.Game.Enemies[i].Health -= dealt
+            bool killed = run.Game.Enemies[i].Health <= 0
+            if killed {
+                ResolveEnemyKill(runs, run, i, server, ledger, nowSec)
+            }
+
+            QuaxelHitConfirmEvent ev
+            ev.Hit = true
+            ev.AttackerNetId = run.Members[mIdx].NetId
+            ev.TargetNetId = eNetId
+            ev.Tick = run.ServerTick
+            ev.Damage = dealt
+            ev.Killed = killed
+            ev.Critical = crit
+            uint8 [256] hbuf
+            int hlen = 0
+            if QuaxelCoopCodec.EncodeHitConfirm(ev, hbuf, hlen) {
+                BroadcastReliableToParty(run, server, QuaxelPacketKind.HitConfirm, hbuf, hlen)
+            }
+            runs.HitsConfirmed++
+            if !hitAny {
+                outFirstHit = ev
+                hitAny = true
+            }
+            if !sweepAll { break }
+        }
+
+        runs.Runs[slot] :: run
+        return hitAny
+    }
+
+    // Handles a member clicking a ground item in a co-op instance.
+    // Personal enemy drops can ONLY be claimed by their OwnerCharacterId;
+    // public player-dropped items (OwnerCharacterId == 0) are atomically claimed first-come.
+    bool HandlePickup(HellfeatherCoopRuns& runs, int slot, uint32 clientId, uint32 dropId, QuaxelNetServer& server, QuaxelLedgerService& ledger, double nowSec)
+    {
+        if !IsActive(runs, slot) || dropId == (uint32)0 { return false }
+        run :: runs.Runs[slot]
+        int mIdx = FindMemberIndex(run, clientId)
+        if mIdx < 0 {
+            runs.Runs[slot] :: run
+            return false
+        }
+        int dIdx = -1
+        for i : 0; i < (int)run.Drops.Len; i++ {
+            if run.Drops[i].Active && run.Drops[i].DropId == dropId {
+                dIdx = i
+                break
+            }
+        }
+        if dIdx < 0 {
+            runs.DropsRefused++
+            runs.Runs[slot] :: run
+            return false
+        }
+        HellfeatherCoopDrop drop = run.Drops[dIdx]
+        // Personal drop isolation: another player cannot claim someone else's enemy loot.
+        if !drop.IsPublic && drop.OwnerCharacterId != run.Members[mIdx].CharacterId {
+            runs.DropsRefused++
+            runs.Runs[slot] :: run
+            return false
+        }
+        float dist = Math.Hypot(run.Members[mIdx].Position.X - drop.Position.X, run.Members[mIdx].Position.Z - drop.Position.Z)
+        if dist > PickupReach {
+            runs.DropsRefused++
+            runs.Runs[slot] :: run
+            return false
+        }
+
+        // Claim into member's authoritative inventory & ledger.
+        if drop.Item == HellfeatherItems.Gold {
+            int coins = Math.Max(1, drop.Amount)
+            run.Members[mIdx].Items.Gold += coins
+            run.Members[mIdx].LastLedgerGold = run.Members[mIdx].Items.Gold
+            uint64 tx = (uint64)0
+            ledger.Ledger.CreditCurrency(run.Members[mIdx].CharacterId, (uint64)0, nowSec, run.Members[mIdx].CharacterId, (uint32)1, (long)coins, tx)
+        } else {
+            if !run.Members[mIdx].Items.AddWith(drop.Item, drop.Mods) {
+                runs.DropsRefused++
+                runs.Runs[slot] :: run
+                return false
+            }
+            if drop.LedgerItemId.Hi != (uint64)0 || drop.LedgerItemId.Lo != (uint64)0 {
+                uint64 claimTx = (uint64)0
+                uint64 claimReq = (run.InstanceId << (uint64)20) + (uint64)drop.DropId
+                ledger.Ledger.MoveItem(run.Members[mIdx].CharacterId, claimReq, nowSec, QuaxelTxKind.Pickup, drop.LedgerItemId, QuaxelItemOwnerKind.Ground, run.InstanceId, (uint64)1, QuaxelItemOwnerKind.Character, run.Members[mIdx].CharacterId, 0, claimTx)
+            }
+        }
+
+        run.Drops[dIdx].Active = false
+        run.Members[mIdx].RecordToSend = true
+        runs.DropsClaimed++
+
+        // Despawn for owner (if personal) or all party members (if public player drop).
+        if drop.IsPublic {
+            for k : 0; k < (int)run.Members.Len; k++ {
+                if run.Members[k].Active {
+                    SendGroundLootToClient(server, run.Members[k].ClientId, QuaxelGroundLootOp.Despawn, drop)
+                }
+            }
+        } else {
+            SendGroundLootToClient(server, run.Members[mIdx].ClientId, QuaxelGroundLootOp.Despawn, drop)
+        }
+
+        runs.Runs[slot] :: run
+        return true
+    }
+
+    // Handles a member throwing an item from their bag onto the ground in a co-op instance.
+    // Player-dropped items are PUBLIC (visible and pickable by all 1..5 party members).
+    uint32 HandlePlayerDrop(HellfeatherCoopRuns& runs, int slot, uint32 clientId, HellfeatherItems item, QuaxelNetServer& server, QuaxelLedgerService& ledger, double nowSec)
+    {
+        if !IsActive(runs, slot) || item == HellfeatherItems.None || item == HellfeatherItems.Gold { return (uint32)0 }
+        run :: runs.Runs[slot]
+        int mIdx = FindMemberIndex(run, clientId)
+        if mIdx < 0 {
+            runs.Runs[slot] :: run
+            return (uint32)0
+        }
+
+        // Remove first matching item from member's bag (or held slot).
+        bool removed = false
+        HellfeatherItemMods droppedMods
+        if run.Members[mIdx].Items.Held == item {
+            droppedMods = run.Members[mIdx].Items.HeldMods
+            run.Members[mIdx].Items.ReplaceHeld(HellfeatherItems.None)
+            removed = true
+        } else {
+            for b : 0; b < (int)run.Members[mIdx].Items.Bag.Len; b++ {
+                if run.Members[mIdx].Items.Bag[b].Item == item {
+                    droppedMods = run.Members[mIdx].Items.Bag[b].Mods
+                    run.Members[mIdx].Items.Bag -= [b]
+                    removed = true
+                    break
+                }
+            }
+        }
+        if !removed {
+            runs.DropsRefused++
+            runs.Runs[slot] :: run
+            return (uint32)0
+        }
+
+        HellfeatherCoopDrop drop
+        drop.Active = true
+        drop.DropId = run.NextDropId
+        run.NextDropId++
+        drop.OwnerCharacterId = (uint64)0
+        drop.IsPublic = true
+        drop.Item = item
+        drop.Mods = droppedMods
+        drop.Amount = droppedMods.Amount()
+        drop.Plain = false
+        vec3 p = run.Members[mIdx].Position
+        drop.Position = vec3(p.X, run.Game.Terrain.GroundY(p.X, p.Z), p.Z)
+        drop.SpawnSeconds = nowSec
+        run.Drops += drop
+        run.Members[mIdx].RecordToSend = true
+        runs.PublicDropsSpawned++
+
+        // Broadcast public player-dropped item to ALL party members in the instance!
+        for k : 0; k < (int)run.Members.Len; k++ {
+            if run.Members[k].Active {
+                SendGroundLootToClient(server, run.Members[k].ClientId, QuaxelGroundLootOp.Spawn, drop)
+            }
+        }
+
+        uint32 outId = drop.DropId
+        runs.Runs[slot] :: run
+        return outId
+    }
+
+    // Advances one 60 Hz authoritative tick for one co-op instance:
+    //   1) wakes/sleeps enemies across all 1..5 members, staggered 15 Hz AI targeting, 60 Hz movement
+    //   2) records awake enemy poses into LagComp history
+    //   3) evaluates enemy melee hits -> ScheduledEffect knockback/slow on target client
+    //   4) validates member actions with <= 200 ms lag compensation & steps projectiles
+    //   5) emits 20 Hz batched EnemyState snapshots (<= 32 enemies/packet) when sendSnapshots is true
+    StepTick(HellfeatherCoopRuns& runs, int slot, QuaxelWorld& sharedWorld, float dt, bool sendSnapshots, QuaxelNetServer& server, QuaxelLedgerService& ledger, double nowSec, QuaxelPacketOutbox& outbox)
+    {
+        if !IsActive(runs, slot) { return }
+        run :: runs.Runs[slot]
+        run.ServerTick++
+        run.LagComp.PruneOlderThan(run.ServerTick)
+
+        int memberCount = (int)run.Members.Len
+        int enemyCount = (int)run.Game.Enemies.Len
+
+        // 1. Wake/sleep enemies against ANY active party member, stagger AI target choice (15 Hz), step at 60 Hz.
+        for i : 0; i < enemyCount; i++ {
+            if run.Game.Enemies[i].Health <= 0 { continue }
+            vec3 ePos = run.Game.Enemies[i].Place.Position
+
+            // Nearest active member check (wake <= 26 m, sleep > 31 m).
+            int nearest = -1
+            float nearestDist = 999999.0
+            for m : 0; m < memberCount; m++ {
+                if !run.Members[m].Active || run.Members[m].Health <= 0 { continue }
+                float d = Math.Hypot(run.Members[m].Position.X - ePos.X, run.Members[m].Position.Z - ePos.Z)
+                if d < nearestDist {
+                    nearestDist = d
+                    nearest = m
+                }
+            }
+
+            if !run.Game.Enemies[i].Awake {
+                if nearest >= 0 && nearestDist <= run.Game.Spawner.Table.Rules.WakeRadius {
+                    run.Game.Enemies[i].Awake = true
+                    run.EnemyTargetMember[i] = nearest
+                } else {
+                    continue
+                }
+            } else if nearest < 0 || nearestDist > run.Game.Spawner.Table.Rules.SleepRadius {
+                run.Game.Enemies[i].Awake = false
+                run.EnemyTargetMember[i] = -1
+                continue
+            }
+
+            // Staggered 15 Hz AI targeting (every 4 ticks at 60 Hz).
+            if (int)((run.ServerTick + (uint32)i) % (uint32)4) == 0 || run.EnemyTargetMember[i] < 0 || !run.Members[run.EnemyTargetMember[i]].Active {
+                run.EnemyTargetMember[i] = nearest
+            }
+
+            int tgt = run.EnemyTargetMember[i]
+            if tgt >= 0 && run.Members[tgt].Active {
+                vec3 targetPos = run.Members[tgt].Position
+                vec3 toTarget = vec3(targetPos.X - ePos.X, 0.0, targetPos.Z - ePos.Z)
+                float dist = toTarget.Length()
+                float reach = run.Game.Enemies[i].Reach
+                if run.Game.Enemies[i].Cooldown > 0.0 { run.Game.Enemies[i].Cooldown -= dt }
+
+                if dist > reach * 0.9 && dist <= run.Game.Enemies[i].Notice && run.Game.Enemies[i].Speed > 0.0 {
+                    vec3 dir = toTarget / dist
+                    run.Game.Enemies[i].Facing = dir
+                    vec3 moved = run.Game.Terrain.MoveCircle(ePos, dir * run.Game.Enemies[i].Speed * dt, run.Game.Enemies[i].Radius)
+                    moved.Y = run.Game.Terrain.GroundY(moved.X, moved.Z) + run.Game.Enemies[i].Radius
+                    QuaxelTransform tr = run.Game.Enemies[i].Place
+                    tr.Position = moved
+                    run.Game.Enemies[i].Place = tr
+                    run.Game.EnemyPlay(sharedWorld, i, "walk")
+                } else if dist <= reach && run.Game.Enemies[i].Cooldown <= 0.0 {
+                    // Enemy strikes target member -> apply damage + schedule future-tick knockback so client never rubber-bands.
+                    run.Game.Enemies[i].Cooldown = 1.15
+                    run.Game.EnemyPlay(sharedWorld, i, "attack")
+                    int dmg = Math.Max(1, run.Game.Enemies[i].Damage)
+                    run.Members[tgt].Health = Math.Max(0, run.Members[tgt].Health - dmg)
+                    vec3 kbDir = dist > 0.01 ? toTarget / dist | vec3(0.0, 0.0, 1.0)
+                    QuaxelScheduledEffect kb
+                    kb.Kind = QuaxelScheduledEffectKind.Knockback
+                    kb.TargetNetId = run.Members[tgt].NetId
+                    kb.StartTick = run.ServerTick + (uint32)(run.Members[tgt].CommandLeadTicks + 2)
+                    kb.EndTick = kb.StartTick + (uint32)1
+                    kb.Amount = 4.5
+                    kb.Vector = kbDir
+                    run.Members[tgt].ScheduledEffects.Add(kb)
+                    uint8 [256] sbuf
+                    int slen = 0
+                    if QuaxelCoopCodec.EncodeScheduledEffect(kb, sbuf, slen) {
+                        server.SendReliable(run.Members[tgt].ClientId, QuaxelPacketKind.ScheduledEffect, sbuf, slen)
+                        runs.ScheduledEffectsSent++
+                    }
+                } else {
+                    run.Game.EnemyPlay(sharedWorld, i, "idle")
+                }
+            }
+
+            run.LagComp.Record(run.ServerTick, run.EnemyNetIds[i], run.Game.Enemies[i].Place.Position, run.Game.Enemies[i].Radius, true)
+        }
+
+        // 2. Step authoritative projectiles.
+        for p : (int)run.Projectiles.Len - 1; p >= 0; p-- {
+            run.Projectiles[p] = QuaxelProjectileSim.Step(run.Projectiles[p], dt)
+            if !run.Projectiles[p].Active {
+                run.Projectiles -= [p]
+                continue
+            }
+            if !run.Projectiles[p].IsEnemyProjectile {
+                for ei : 0; ei < enemyCount; ei++ {
+                    if !run.Game.Enemies[ei].Awake || run.Game.Enemies[ei].Health <= 0 { continue }
+                    float d = Math.Hypot(run.Game.Enemies[ei].Place.Position.X - run.Projectiles[p].Position.X, run.Game.Enemies[ei].Place.Position.Z - run.Projectiles[p].Position.Z)
+                    if d <= run.Game.Enemies[ei].Radius + run.Projectiles[p].Radius {
+                        int dealt = Math.Max(1, run.Projectiles[p].Damage)
+                        run.Game.Enemies[ei].Health -= dealt
+                        bool killed = run.Game.Enemies[ei].Health <= 0
+                        if killed { ResolveEnemyKill(runs, run, ei, server, ledger, nowSec) }
+                        QuaxelHitConfirmEvent ev
+                        ev.Hit = true
+                        ev.AttackerNetId = run.Projectiles[p].OwnerNetId
+                        ev.TargetNetId = run.EnemyNetIds[ei]
+                        ev.Tick = run.ServerTick
+                        ev.Damage = dealt
+                        ev.Killed = killed
+                        uint8 [256] hbuf
+                        int hlen = 0
+                        if QuaxelCoopCodec.EncodeHitConfirm(ev, hbuf, hlen) {
+                            BroadcastReliableToParty(run, server, QuaxelPacketKind.HitConfirm, hbuf, hlen)
+                        }
+                        runs.HitsConfirmed++
+                        run.Projectiles -= [p]
+                        break
+                    }
+                }
+            }
+        }
+
+        // 3. Process queued member combat commands & autosave timer.
+        uint32 [] attackClients
+        vec3 [] attackOrigins
+        vec3 [] attackDirs
+        float [] attackRanges
+        int [] attackDamages
+        int [] attackRewinds
+        uint8 [] attackSeqs
+        bool [] attackSweeps
+
+        for m : 0; m < memberCount; m++ {
+            if !run.Members[m].Active { continue }
+            run.Members[m].SinceSave += dt
+            if run.Members[m].SinceSave >= AutosaveSeconds {
+                mem :: run.Members[m]
+                if SaveMember(mem, ledger) { runs.RecordsSaved++ }
+                run.Members[m] :: mem
+            }
+            if !run.Members[m].HasPendingCommand { continue }
+            QuaxelPlayerCommand cmd = run.Members[m].PendingCommand
+            run.Members[m].HasPendingCommand = false
+            if cmd.ActionSeq == run.Members[m].LastActionSeq { continue }
+            run.Members[m].LastActionSeq = cmd.ActionSeq
+
+            vec3 aimDir = HellfeatherCommandBuilder.AimDirectionFromYaw(cmd.AimYaw)
+            HellfeatherStats st = run.Members[m].Items.Stats()
+            HellfeatherDamageRange dmgRange = st.Damage()
+            int baseDmg = Math.Max(12, (dmgRange.Min + dmgRange.Max) / 2)
+
+            if cmd.HasButton(QuaxelCommandButtons.Primary) {
+                attackClients += run.Members[m].ClientId
+                attackOrigins += run.Members[m].Position
+                attackDirs += aimDir
+                attackRanges += 2.2
+                attackDamages += baseDmg
+                attackRewinds += run.Members[m].InterpDelayTicks
+                attackSeqs += cmd.ActionSeq
+                attackSweeps += false
+            } else if cmd.HasButton(QuaxelCommandButtons.Secondary) {
+                attackClients += run.Members[m].ClientId
+                attackOrigins += run.Members[m].Position
+                attackDirs += aimDir
+                attackRanges += 2.8
+                attackDamages += (baseDmg * 5) / 4
+                attackRewinds += run.Members[m].InterpDelayTicks
+                attackSeqs += cmd.ActionSeq
+                attackSweeps += true
+            } else if cmd.HasButton(QuaxelCommandButtons.Ability4) {
+                // Fireball / ranged projectile broadcast to all party members.
+                QuaxelProjectileSpawnEvent pev
+                pev.ProjectileNetId = run.NextProjectileNetId
+                run.NextProjectileNetId++
+                pev.OwnerNetId = run.Members[m].NetId
+                pev.SpawnTick = run.ServerTick
+                pev.ActionSeq = cmd.ActionSeq
+                pev.IsEnemyProjectile = false
+                pev.Origin = run.Members[m].Position + vec3(0.0, 0.7, 0.0)
+                pev.Direction = aimDir
+                pev.Speed = 16.0
+                pev.Radius = 0.45
+                pev.MaxRange = 20.0
+                pev.Damage = baseDmg * 2
+                run.Projectiles += QuaxelProjectileSim.FromSpawn(pev)
+                uint8 [256] pbuf
+                int plen = 0
+                if QuaxelCoopCodec.EncodeProjectileSpawn(pev, pbuf, plen) {
+                    BroadcastReliableToParty(run, server, QuaxelPacketKind.ProjectileSpawn, pbuf, plen)
+                }
+            }
+        }
+
+        // 4. Emit 20 Hz batched EnemyState snapshots (up to 32 awake/recently-dead enemies per member).
+        if sendSnapshots {
+            for m : 0; m < memberCount; m++ {
+                if !run.Members[m].Active { continue }
+                QuaxelEnemyBatchPacket batch
+                batch.ServerTick = run.ServerTick
+                batch.Count = 0
+                vec3 mPos = run.Members[m].Position
+                for i : 0; i < enemyCount && batch.Count < 32; i++ {
+                    bool alive = run.Game.Enemies[i].Health > 0
+                    bool recentDeath = !alive && run.EnemyDeathTick[i] > (uint32)0 && (run.ServerTick - run.EnemyDeathTick[i]) <= (uint32)60
+                    if !run.Game.Enemies[i].Awake && !recentDeath { continue }
+                    vec3 ep = run.Game.Enemies[i].Place.Position
+                    if Math.Hypot(ep.X - mPos.X, ep.Z - mPos.Z) > 50.0 { continue }
+
+                    QuaxelEnemyWireState ws
+                    ws.NetId = run.EnemyNetIds[i]
+                    ws.KindIndex = (uint16)run.Game.Enemies[i].Kind
+                    ws.Position = ep
+                    ws.Velocity = alive && run.Game.Enemies[i].Speed > 0.0 ? run.Game.Enemies[i].Facing * run.Game.Enemies[i].Speed | vec3(0.0, 0.0, 0.0)
+                    ws.Yaw = QuaxelPlayerCommand.QuantizeYaw(Math.Atan2(run.Game.Enemies[i].Facing.X, run.Game.Enemies[i].Facing.Z))
+                    ws.Health = run.Game.Enemies[i].Health
+                    ws.MaxHealth = run.Game.Enemies[i].MaxHealth
+                    ws.Clip = ClipTagFor(run.Game, sharedWorld, i)
+                    uint8 fl = (uint8)0
+                    if run.Game.Enemies[i].Awake { fl = fl | QuaxelEnemyWireFlags.Awake }
+                    if alive { fl = fl | QuaxelEnemyWireFlags.Alive }
+                    if run.Game.Spawner.Table.Kinds[run.Game.Enemies[i].Kind].Rank == HellfeatherEnemyRank.Unique { fl = fl | QuaxelEnemyWireFlags.Boss }
+                    ws.Flags = fl
+                    batch.Enemies[batch.Count] = ws
+                    batch.Count++
+                }
+                if batch.Count > 0 {
+                    server.SendEnemyBatchUdp(run.Members[m].ClientId, batch, nowSec, outbox)
+                }
+            }
+        }
+
+        runs.Runs[slot] :: run
+
+        // Resolve queued member attacks after returning run into runs.Runs[slot].
+        for a : 0; a < (int)attackClients.Len; a++ {
+            QuaxelHitConfirmEvent hc
+            ValidateMemberAttack(runs, slot, attackClients[a], attackOrigins[a], attackDirs[a], attackRanges[a], attackDamages[a], attackRewinds[a], attackSeqs[a], attackSweeps[a], server, ledger, nowSec, hc)
+        }
+    }
+}
+T{
+    CoopRunFivePlayersScaleHpShareCreditAndIsolatePersonalVsPublicLoot()
+    {
+        HellfeatherSim shared()
+        QuaxelModelLibrary* library()
+        QuaxelWorld sharedWorld()
+        sharedWorld.Library = library
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(sharedWorld))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(sharedWorld, shared)
+
+        QuaxelLedgerService ledger
+        HellfeatherQuestService quests
+        T.IsTrue(quests.Start(shared, ledger))
+        // Define an Act-II-gated quest requiring Act I quest 5 completion (millrace) and killing enemy kind 0.
+        uint32 prereq = (uint32)101
+        uint32 bossQuest = (uint32)102
+        T.IsTrue(ledger.DefineQuest(prereq, (uint32)0))
+        T.IsTrue(ledger.AddNextQuestStep(prereq, QuaxelQuestTrigger.Talk, (uint32)1, 1) >= 0)
+        // Members 1..3 completed prereq (Counts); members 4..5 did NOT (HelpOnly).
+        for c : 1; c <= 3; c++ {
+            T.AreEqual(ledger.OnTalk((uint64)(500 + c), (uint32)1, (uint32)0), 1)
+        }
+        T.IsTrue(ledger.DefineQuest(bossQuest, prereq))
+
+        // Open a 5-player co-op instance.
+        uint32 [] cids
+        uint64 [] chars
+        uint32 [] nids
+        string [] nicks
+        for i : 1; i <= 5; i++ {
+            cids += (uint32)i
+            chars += (uint64)(500 + i)
+            nids += (uint32)i
+            nicks += "Hero" + QuaxelUi.FormatInt(i)
+        }
+        QuaxelNetServer server
+        QuaxelPacketOutbox outbox
+        HellfeatherCoopRuns coop
+        int slot = HellfeatherCoopRuns.Open(coop, sharedWorld, tpl, (uint64)999, (uint32)1, (uint32)1, cids, chars, nids, nicks, ledger, 1.0)
+        T.AreEqual(slot, 0)
+        T.AreEqual(HellfeatherCoopRuns.MemberCountAt(coop, slot), 5)
+
+        // Spawn a test enemy near member 1; 5-player scaling MUST be 3.0x base HP!
+        vec3 basePos = HellfeatherCoopRuns.MemberLandingPosition(coop, slot, (uint32)1)
+        uint32 eNetId = HellfeatherCoopRuns.SpawnTestEnemy(coop, slot, sharedWorld, basePos + vec3(0.0, 0.0, 2.0))
+        T.IsTrue(eNetId >= (uint32)10000)
+        int eIdx = (int)coop.Runs[slot].Game.Enemies.Len - 1
+        int baseHp = coop.Runs[slot].EnemyBaseMaxHealth[eIdx]
+        T.AreEqual(coop.Runs[slot].Game.Enemies[eIdx].MaxHealth, baseHp * 3)
+        // Wire the bossQuest to that exact enemy's kind id.
+        uint32 targetKindSubject = HellfeatherQuestIds.Kind(coop.Runs[slot].Game.Enemies[eIdx].Kind)
+        T.IsTrue(ledger.AddNextQuestStep(bossQuest, QuaxelQuestTrigger.Kill, targetKindSubject, 1) >= 0)
+        // Ensure guaranteed drop from its loot table for the personal-loot isolation check.
+        int lootIdx = coop.Runs[slot].Game.Spawner.Table.LootNamed("Greyneck")
+        T.IsTrue(lootIdx >= 0)
+        coop.Runs[slot].Game.Spawner.Table.Kinds[coop.Runs[slot].Game.Enemies[eIdx].Kind].LootIndex = lootIdx
+
+        // Step 15 ticks while enemy moves toward party; capture its position at tick 9
+        // so we prove 6-tick (100 ms) lag compensation hits where the enemy was 6 ticks ago!
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        vec3 posAtTick9 = coop.Runs[slot].Game.Enemies[eIdx].Place.Position
+        for t : 0; t < 15; t++ {
+            HellfeatherCoopRuns.StepTick(coop, slot, sharedWorld, dt, false, server, ledger, 1.0 + (double)t * (double)dt, outbox)
+            if t == 8 { posAtTick9 = coop.Runs[slot].Game.Enemies[eIdx].Place.Position }
+        }
+        // Kill the enemy via member 4 (a HelpOnly member) using lag-compensated aim at tick 9:
+        // eligible members 1..3 MUST still get quest credit, 4..5 MUST NOT!
+        vec3 m4Pos = HellfeatherCoopRuns.MemberLandingPosition(coop, slot, (uint32)4)
+        vec3 dirToTick9 = posAtTick9 - m4Pos
+        QuaxelHitConfirmEvent killEv
+        T.IsTrue(HellfeatherCoopRuns.ValidateMemberAttack(coop, slot, (uint32)4, m4Pos, dirToTick9, 10.0, baseHp * 5, 6, (uint8)1, false, server, ledger, 2.0, killEv))
+        T.IsTrue(killEv.Hit)
+        T.IsTrue(killEv.Killed)
+
+        // Prerequisite-gated shared quest credit check:
+        for c : 1; c <= 3; c++ { T.IsTrue(ledger.HasCompletedQuest((uint64)(500 + c), bossQuest)) }
+        for c : 4; c <= 5; c++ { T.IsFalse(ledger.HasCompletedQuest((uint64)(500 + c), bossQuest)) }
+
+        // Personal instanced loot check: all 5 members received their own personal drop,
+        // and member 2 CANNOT pick up member 1's personal drop!
+        T.IsTrue(coop.PersonalDropsSpawned >= 5)
+        uint32 m1Drop = (uint32)0
+        for d : 0; d < (int)coop.Runs[slot].Drops.Len; d++ {
+            if coop.Runs[slot].Drops[d].Active && !coop.Runs[slot].Drops[d].IsPublic && coop.Runs[slot].Drops[d].OwnerCharacterId == (uint64)501 {
+                m1Drop = coop.Runs[slot].Drops[d].DropId
+                // Place member 1 & 2 next to the drop to test ownership isolation (not distance).
+                coop.Runs[slot].Members[0].Position = coop.Runs[slot].Drops[d].Position
+                coop.Runs[slot].Members[1].Position = coop.Runs[slot].Drops[d].Position
+                break
+            }
+        }
+        T.IsTrue(m1Drop != (uint32)0)
+        // Member 2 refused; member 1 succeeds!
+        T.IsFalse(HellfeatherCoopRuns.HandlePickup(coop, slot, (uint32)2, m1Drop, server, ledger, 2.1))
+        T.IsTrue(HellfeatherCoopRuns.HandlePickup(coop, slot, (uint32)1, m1Drop, server, ledger, 2.2))
+
+        // Public player-dropped item check: member 1 throws a HealthPotion on the ground ->
+        // visible to all 5 members, member 2 claims it atomically, member 3's concurrent claim fails!
+        T.IsTrue(coop.Runs[slot].Members[0].Items.Add(HellfeatherItems.HealthPotion))
+        uint32 pubDrop = HellfeatherCoopRuns.HandlePlayerDrop(coop, slot, (uint32)1, HellfeatherItems.HealthPotion, server, ledger, 2.3)
+        T.IsTrue(pubDrop != (uint32)0)
+        T.AreEqual(coop.PublicDropsSpawned, 1)
+        coop.Runs[slot].Members[2].Position = coop.Runs[slot].Members[0].Position
+        T.IsTrue(HellfeatherCoopRuns.HandlePickup(coop, slot, (uint32)2, pubDrop, server, ledger, 2.4))
+        T.IsFalse(HellfeatherCoopRuns.HandlePickup(coop, slot, (uint32)3, pubDrop, server, ledger, 2.4))
+
+        // Closing all 5 members saves records and sweeps unpicked ground items; ledger audit stays CLEAN!
+        for i : 1; i <= 5; i++ { HellfeatherCoopRuns.RemoveMember(coop, (uint32)i, ledger) }
+        T.AreEqual(HellfeatherCoopRuns.ActiveCount(coop), 0)
+        QuaxelLedgerAuditReport audit
+        ledger.Ledger.RunInvariantAudit(3.0, audit)
+        T.IsTrue(audit.IsClean())
+    }
+}

@@ -696,4 +696,148 @@ T{
         T.AreEqual(hashA, hashServer)
         T.AreEqual(hashB, hashServer)
     }
+
+    // Phase 8: server-scheduled knockback & slow applied at StartTick = serverTick + lead + 2
+    // over 150 ms RTT + 20 ms jitter + 2% loss executes identically on client & server
+    // with ZERO reconciliation corrections.
+    ScheduledKnockbackAndSlowAt150MsRttNeedsZeroCorrections()
+    {
+        QuaxelWorld serverWorld()
+        HellfeatherGame serverLevel()
+        serverLevel.PinWorldSeed = true
+        serverLevel.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(serverLevel.Prepare(serverWorld))
+
+        QuaxelLoopbackLink* link()
+        link.Configure(HellfeatherLoopbackServer.Lossy())
+        QuaxelNetServer netServer
+        netServer.SnapshotIntervalTicks = 1
+        T.IsTrue(netServer.EnableSecurity())
+        uint8 [32] srvPub = netServer.ServerPublicKey
+        QuaxelNetEndpoint srvEp = QuaxelNetEndpoint.LoopbackV4((uint16)7777)
+        QuaxelNetEndpoint cliEp = QuaxelNetEndpoint.LoopbackV4((uint16)42001)
+
+        QuaxelWorld clientWorld()
+        HellfeatherGame clientGame()
+        clientGame.PinWorldSeed = true
+        clientGame.WorldSeed = (uint)7
+        clientGame.GameNetRole = QuaxelNetRole.Client
+        clientGame.Screen = HellfeatherScreen.Playing
+        clientGame.NetClientId = (uint32)1
+        clientGame.NetClientIdGiven = true
+        T.IsTrue(clientGame.Prepare(clientWorld))
+        clientGame.Account.LoggedIn = true
+        net : clientGame.OnlineNet
+        net.Loopback = link
+        T.IsTrue(clientGame.OnlineClientConnectLoopback(srvEp, srvPub))
+
+        HellfeatherMoveState srvState = clientGame.CaptureMoveState(clientWorld, 0)
+        QuaxelScheduledEffectQueue srvEffects
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        QuaxelInputState idle
+        idle.Clear()
+
+        // Warm up connection + clock lead over 150 ms RTT + 2% loss (same as WalkOver).
+        for w : 0; w < 120; w++ {
+            link.Advance(Quaxel.FixedDeltaSeconds())
+            QuaxelPacketOutbox out
+            uint32 f = (uint32)0
+            uint8 [1200] b
+            int l = 0
+            while link.ReceiveAtServer(f, b, l) { netServer.OnDatagram(cliEp, b, l, link.NowSeconds, out) }
+            netServer.BeginTick()
+            if netServer.PeerSlotCount() > 0 && netServer.IsPeerConnectedAt(0) {
+                QuaxelPlayerCommand cmd
+                bool guessed = false
+                if netServer.GetLastCommandAt(0, cmd, guessed) {
+                    srvState = HellfeatherServerMoves.TakeCommand(srvState, cmd, guessed, serverLevel.DashSecondsTotal())
+                    HellfeatherMoveStepResult res = serverLevel.Terrain.StepPlayerMove(srvState, cmd, dt)
+                    srvState = res.Next
+                    netServer.SetPeerMoveStateAt(0, srvState.ToNetMoveState())
+                }
+            }
+            netServer.EndTickUdp(link.NowSeconds, out)
+            QuaxelNetEndpoint to
+            while out.Pop(to, b, l) { link.SendToClient((uint32)1, b, l) }
+            clientGame.PumpNetwork(clientWorld, false)
+            clientGame.Simulate(clientWorld, idle, 1)
+        }
+        T.AreEqual(net.Client.State, QuaxelNetConnectionState.Connected)
+        net.Client.Stats.Corrections = 0
+        net.Client.Stats.MaxCorrectionMeters = 0.0
+
+        bool scheduled = false
+        QuaxelInputState inState
+
+        for frame : 0; frame < 180; frame++ {
+            link.Advance(Quaxel.FixedDeltaSeconds())
+            QuaxelPacketOutbox out
+            uint32 f = (uint32)0
+            uint8 [1200] b
+            int l = 0
+            while link.ReceiveAtServer(f, b, l) { netServer.OnDatagram(cliEp, b, l, link.NowSeconds, out) }
+            netServer.BeginTick()
+
+            if frame == 30 && !scheduled {
+                scheduled = true
+                // Schedule knockback + slow 25 ticks ahead of client's current tick (> 150 ms RTT + loss)
+                // so the reliable packet arrives before the client predicts StartTick.
+                uint32 startTick = clientGame.CurrentTick + (uint32)25
+                QuaxelScheduledEffect kb
+                kb.Kind = QuaxelScheduledEffectKind.Knockback
+                kb.TargetNetId = net.Client.LocalNetId
+                kb.StartTick = startTick
+                kb.EndTick = startTick + (uint32)1
+                kb.Amount = 5.0
+                kb.Vector = vec3(1.0, 0.0, 0.0)
+                srvEffects.Add(kb)
+                uint8 [256] sbuf
+                int slen = 0
+                T.IsTrue(QuaxelCoopCodec.EncodeScheduledEffect(kb, sbuf, slen))
+                netServer.SendReliable((uint32)1, QuaxelPacketKind.ScheduledEffect, sbuf, slen)
+
+                QuaxelScheduledEffect sl
+                sl.Kind = QuaxelScheduledEffectKind.Slow
+                sl.TargetNetId = net.Client.LocalNetId
+                sl.StartTick = startTick
+                sl.EndTick = startTick + (uint32)30
+                sl.Amount = 50.0
+                srvEffects.Add(sl)
+                T.IsTrue(QuaxelCoopCodec.EncodeScheduledEffect(sl, sbuf, slen))
+                netServer.SendReliable((uint32)1, QuaxelPacketKind.ScheduledEffect, sbuf, slen)
+            }
+
+            if netServer.PeerSlotCount() > 0 && netServer.IsPeerConnectedAt(0) {
+                QuaxelPlayerCommand cmd
+                bool guessed = false
+                if netServer.GetLastCommandAt(0, cmd, guessed) {
+                    srvState = HellfeatherServerMoves.TakeCommand(srvState, cmd, guessed, serverLevel.DashSecondsTotal())
+                    float baseMax = srvState.MaxSpeed
+                    bool baseHeld = srvState.Held
+                    if srvEffects.Count() > 0 {
+                        srvState = HellfeatherServerMoves.ApplyScheduledEffects(srvState, srvEffects, cmd.Tick)
+                        srvEffects.PruneBefore(cmd.Tick)
+                    }
+                    HellfeatherMoveStepResult res = serverLevel.Terrain.StepPlayerMove(srvState, cmd, dt)
+                    srvState = res.Next
+                    srvState.MaxSpeed = baseMax
+                    srvState.Held = baseHeld
+                    netServer.SetPeerMoveStateAt(0, srvState.ToNetMoveState())
+                }
+            }
+
+            netServer.EndTickUdp(link.NowSeconds, out)
+            QuaxelNetEndpoint to
+            while out.Pop(to, b, l) { link.SendToClient((uint32)1, b, l) }
+
+            inState.Clear()
+            inState.Down[QuaxelKey.S] = true
+            clientGame.PumpNetwork(clientWorld, false)
+            clientGame.Simulate(clientWorld, inState, 1)
+        }
+
+        T.AreEqual(net.CoopScheduledEffectsReceived, 2)
+        // Both sides applied the scheduled knockback & slow on the exact same tick -> ZERO corrections!
+        T.AreEqual(net.Client.Stats.Corrections, 0)
+    }
 }
