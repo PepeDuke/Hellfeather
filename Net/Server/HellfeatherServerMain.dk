@@ -196,6 +196,8 @@ Main(string [] args)
     bool runAuditOnly = false
     int unwindPreviewTx = 0
     int unwindCommitTx = 0
+    string replayAuditPath = ""
+    int replayAuditCharId = 0
     // The server's key and pepper (QuaxelServerSecrets); never in source.
     string secretsFile = ".env"
     string makeSecrets = ""
@@ -208,6 +210,7 @@ Main(string [] args)
     int snapshotBudget = 24
     bool hubOnly = false
     bool coopSpawnNear = false
+    bool coopSpawnCrate = false
     string authKeyFile = ""
     bool stopWhenEmpty = false
     bool allowInsecure = false
@@ -289,6 +292,8 @@ Main(string [] args)
             hubOnly = true
         } else if args[i] == "--coop-spawn-near" {
             coopSpawnNear = true
+        } else if args[i] == "--coop-spawn-crate" {
+            coopSpawnCrate = true
         } else if args[i] == "--make-secrets" && i + 1 < args.Len {
             makeSecrets = args[i + 1]
             i++
@@ -314,6 +319,12 @@ Main(string [] args)
             i++
         } else if args[i] == "--unwind-commit" && i + 1 < args.Len {
             HellfeatherServerHelpers.ParseInt(args[i + 1], unwindCommitTx)
+            i++
+        } else if args[i] == "--replay-audit" && i + 1 < args.Len {
+            replayAuditPath = args[i + 1]
+            i++
+        } else if args[i] == "--character-id" && i + 1 < args.Len {
+            HellfeatherServerHelpers.ParseInt(args[i + 1], replayAuditCharId)
             i++
         } else if args[i] == "--stop-when-empty" {
             stopWhenEmpty = true
@@ -379,6 +390,65 @@ Main(string [] args)
         Print("HellfeatherServer: audit clean=" + (opAudit.IsClean() ? "1" | "0") + " tx=" + QuaxelUi.FormatInt(opLedger.Ledger.TxCount()) + " items=" + QuaxelUi.FormatInt(opLedger.Ledger.ItemCount()) + " journal=" + QuaxelUi.FormatInt(opLedger.Ledger.JournalCount()) + " mismatches=" + QuaxelUi.FormatInt(opAudit.JournalMismatchCount) + " negBal=" + QuaxelUi.FormatInt(opAudit.NegativeBalanceCount) + " staleEscrow=" + QuaxelUi.FormatInt(opAudit.StaleEscrowCount) + " staleGround=" + QuaxelUi.FormatInt(opAudit.StaleGroundItemCount) + " netMinted=" + QuaxelUi.FormatInt((int)opAudit.EconomyNetMinted) + " currentTotal=" + QuaxelUi.FormatInt((int)opAudit.EconomyCurrentTotal))
         opLedger.CloseDatabase()
         if !opAudit.IsClean() { QuaxelProcess.Exit(1) }
+        return
+    }
+
+    // Headless .qrec v2 replay audit mode (Multiplayer.md §13 & §19 Phase 10):
+    // replays recorded player commands through deterministic HellfeatherMoveStep,
+    // verifies every recorded per-tick/final state hash, and optionally flags ledger.db on mismatch.
+    if Length(replayAuditPath) > 0 {
+        QuaxelReplayAuditor auditor
+        if !auditor.Open(replayAuditPath) {
+            Print("HellfeatherServer: failed to open replay log " + replayAuditPath)
+            QuaxelProcess.Exit(2)
+            return
+        }
+        uint auditSeed = auditor.Header.AreaSeed > (uint64)0 ? (uint)auditor.Header.AreaSeed | worldSeed
+        QuaxelModelLibrary* auditLib()
+        HellfeatherSim auditSim()
+        QuaxelWorld auditWorld()
+        auditWorld.Library = auditLib
+        auditSim.GameNetRole = QuaxelNetRole.Server
+        auditSim.PinWorldSeed = true
+        auditSim.WorldSeed = auditSeed
+        if !auditSim.PrepareSim(auditWorld) {
+            Print("HellfeatherServer: failed to prepare replay audit world")
+            auditor.Close()
+            QuaxelProcess.Exit(1)
+            return
+        }
+        auditSim.Terrain.SpawnDebris = false
+        HellfeatherMoveState rState
+        rState.Position = auditSim.PlayerPlace.Position
+        rState.MaxSpeed = auditSim.PlayerSpeed()
+        rState.DashSpeed = auditSim.DashSpeed()
+        rState.ThrustSpeed = HellfeatherRunes.ThrustSpeed
+        rState.PlayerRadius = auditSim.PlayerRadius()
+        float rDt = (float)Quaxel.FixedDeltaSeconds()
+        QuaxelPlayerCommand rCmd
+        uint64 rExpected = (uint64)0
+        while auditor.NextCommand(rCmd, rExpected) {
+            rState = HellfeatherServerMoves.TakeCommand(rState, rCmd, false, auditSim.DashSecondsTotal())
+            HellfeatherMoveStepResult rRes = auditSim.Terrain.StepPlayerMove(rState, rCmd, rDt)
+            rState = rRes.Next
+            auditor.VerifyTick(rCmd.Tick, rState.ToNetMoveState(), rExpected)
+        }
+        QuaxelReplayAuditResult rOut
+        auditor.Finish(rOut)
+        if rOut.Passed {
+            Print("REPLAY_AUDIT_OK commands=" + QuaxelUi.FormatInt(rOut.CommandsChecked) + " seed=" + QuaxelUi.FormatInt((int)auditSeed) + " finalHash=" + HellfeatherServerHelpers.IdText(rOut.FinalHash))
+            return
+        }
+        if replayAuditCharId > 0 && Length(dbUrl) > 0 {
+            QuaxelLedgerService flagLedger
+            flagLedger.RecordFolder = recordFolder
+            if flagLedger.OpenDatabase(dbUrl) {
+                flagLedger.RecordPlausibilityFlag((uint64)replayAuditCharId, (uint64)0, QuaxelPlausibilityReason.ReplayAuditMismatch, 0.0)
+                flagLedger.CloseDatabase()
+            }
+        }
+        Print("REPLAY_AUDIT_MISMATCH tick=" + QuaxelUi.FormatInt((int)rOut.FirstMismatchTick) + " expected=" + HellfeatherServerHelpers.IdText(rOut.ExpectedHash) + " actual=" + HellfeatherServerHelpers.IdText(rOut.ActualHash) + " commands=" + QuaxelUi.FormatInt(rOut.CommandsChecked))
+        QuaxelProcess.Exit(1)
         return
     }
 
@@ -470,8 +540,10 @@ Main(string [] args)
     // once from the authoritative world; player areas open on demand in ms.
     HellfeatherServerTemplate areaTemplate
     areaTemplate.Capture(world, game)
+    HellfeatherWorldPool worldPool
+    HellfeatherWorldPool.RegisterPrepared(worldPool, worldSeed, game.Terrain.Realm.Value, world, game)
     areas.Limit = areaLimit
-    Print("HellfeatherServer: area template ready (max players " + QuaxelUi.FormatInt(areas.Limit) + ")")
+    Print("HellfeatherServer: area template ready (max players " + QuaxelUi.FormatInt(areas.Limit) + ", worldTemplates " + QuaxelUi.FormatInt(HellfeatherWorldPool.Count(worldPool)) + ")")
 
     // Hub coordinator: layers (soft/hard caps), 60 m interest management with
     // priority snapshots, scoped rate-limited chat, emotes, parties (max 5), and
@@ -679,7 +751,7 @@ Main(string [] args)
                 if !server.IsPeerConnectedAt(p) {
                     if peerNetIds[p] != (uint32)0 {
                         if peerClientIds[p] != (uint32)0 {
-                            if peerCoopSlot[p] >= 0 { HellfeatherCoopRuns.RemoveMember(coopRuns, peerClientIds[p], ledger) }
+                            if peerCoopSlot[p] >= 0 { HellfeatherCoopRuns.RemoveMemberWithServer(coopRuns, peerClientIds[p], ledger, server) }
                             hub.LeavePlayerAndNotify(peerClientIds[p], server)
                         }
                         string leftAs = peerUserNames[p] != "" ? " (" + peerUserNames[p] + ")" | " (not logged in)"
@@ -701,7 +773,7 @@ Main(string [] args)
                 uint32 peerClientId = server.PeerClientIdAt(p)
                 if peerNetIds[p] != netId {
                     if peerClientIds[p] != (uint32)0 && peerClientIds[p] != peerClientId {
-                        if peerCoopSlot[p] >= 0 { HellfeatherCoopRuns.RemoveMember(coopRuns, peerClientIds[p], ledger) }
+                        if peerCoopSlot[p] >= 0 { HellfeatherCoopRuns.RemoveMemberWithServer(coopRuns, peerClientIds[p], ledger, server) }
                         hub.LeavePlayerAndNotify(peerClientIds[p], server)
                     }
                     peerNetIds[p] = netId
@@ -918,7 +990,7 @@ Main(string [] args)
                                 if hub.Parties.JoinParty(targetPid, charId, netId, ledger) { hub.SendPartyState(targetPid, server) }
                             } else if pReq.Op == QuaxelPartyOp.Leave {
                                 if peerCoopSlot[p] >= 0 {
-                                    HellfeatherCoopRuns.RemoveMember(coopRuns, peerClientId, ledger)
+                                    HellfeatherCoopRuns.RemoveMemberWithServer(coopRuns, peerClientId, ledger, server)
                                     peerCoopSlot[p] = -1
                                     hub.JoinPlayerWithNetId(peerClientId, charId, netId, (uint64)0, peerStates[p].Position)
                                     server.SetPeerInterestFilter(p, true)
@@ -958,6 +1030,10 @@ Main(string [] args)
                                             vec3 nearBase = HellfeatherCoopRuns.MemberLandingPosition(coopRuns, cSlot, mCids[0])
                                             HellfeatherCoopRuns.SpawnTestEnemy(coopRuns, cSlot, world, nearBase + vec3(0.0, 0.0, 2.2))
                                             HellfeatherCoopRuns.SpawnTestEnemy(coopRuns, cSlot, world, nearBase + vec3(1.8, 0.0, 2.2))
+                                        }
+                                        if coopSpawnCrate && mCids.Len > 0 {
+                                            vec3 nearBase = HellfeatherCoopRuns.MemberLandingPosition(coopRuns, cSlot, mCids[0])
+                                            HellfeatherCoopRuns.SpawnGameplayBody(coopRuns, cSlot, QuaxelGameplayBodyKind.Crate, nearBase + vec3(1.1, 0.0, 0.0), vec3(0.35, 0.35, 0.35), false, server)
                                         }
                                         for m : 0; m < (int)mCids.Len; m++ {
                                             int mp = server.FindPeerSlot(mCids[m])
@@ -1000,7 +1076,18 @@ Main(string [] args)
                                 HellfeatherCoopRuns.HandlePlayerDrop(coopRuns, peerCoopSlot[p], peerClientId, (HellfeatherItems)(int)gl.ItemCode, server, ledger, nowSec)
                             }
                         }
+                    } else if relMsg.Kind == QuaxelPacketKind.BodyWitness {
+                        QuaxelBodyWitnessReport wr
+                        if peerCoopSlot[p] >= 0 && QuaxelBodyNetCodec.DecodeWitnessReport(relMsg.Data, relMsg.Length, peerClientId, wr) {
+                            HellfeatherCoopRuns.HandleBodyWitness(coopRuns, peerCoopSlot[p], peerClientId, wr, server, ledger, nowSec)
+                        }
                     }
+                }
+
+                // Consume unreliable owner-simulated gameplay body states if this peer is in a co-op instance.
+                QuaxelBodyStateBatchPacket inBodyBatch
+                if peerCoopSlot[p] >= 0 && server.ConsumePeerBodyBatch(p, inBodyBatch) {
+                    HellfeatherCoopRuns.HandleBodyStateBatch(coopRuns, peerCoopSlot[p], peerClientId, inBodyBatch, server, ledger, nowSec, outbox)
                 }
 
                 // Until she logs in she doesn't move, has no area and no character.
@@ -1339,5 +1426,5 @@ Main(string [] args)
     roster.CloseDatabase()
     HellfeatherServerHelpers.FlushOutboxBatched(outbox)
     QuaxelNet.Close()
-    Print("HellfeatherServer stopped cleanly: ticks=" + QuaxelUi.FormatInt((int)host.Stats.TicksSimulated) + " peakPeers=" + QuaxelUi.FormatInt(host.Stats.PeakConnectedPeers) + " encrypted=" + (server.SecurityEnabled ? "1" | "0") + " breaks=" + QuaxelUi.FormatInt(breaksBroadcast) + " chunkSyncs=" + QuaxelUi.FormatInt(chunkSyncsStarted) + " serverDebris=" + QuaxelUi.FormatInt(game.Terrain.ActiveBodyCount()) + " questTalks=" + QuaxelUi.FormatInt(quests.TalksAccepted) + " questTalksRefused=" + QuaxelUi.FormatInt(quests.TalksRefused) + " questSteps=" + QuaxelUi.FormatInt(quests.StepsMoved + areas.StepsMoved + coopRuns.QuestStepsMoved) + " areasOpened=" + QuaxelUi.FormatInt(areas.Opened) + " recordsMade=" + QuaxelUi.FormatInt(areas.RecordsMade) + " recordsLoaded=" + QuaxelUi.FormatInt(areas.RecordsLoaded) + " recordsSaved=" + QuaxelUi.FormatInt(areas.RecordsSaved + coopRuns.RecordsSaved) + " recordsSent=" + QuaxelUi.FormatInt(recordsSent) + " accountRequests=" + QuaxelUi.FormatInt(accountRequests) + " registered=" + QuaxelUi.FormatInt(accounts.Registered) + " loggedIn=" + QuaxelUi.FormatInt(accounts.LoggedIn) + " accountsRefused=" + QuaxelUi.FormatInt(accounts.Refused) + " itemActions=" + QuaxelUi.FormatInt(areas.ItemActionsDone) + " itemActionsRefused=" + QuaxelUi.FormatInt(areas.ItemActionsRefused) + " areaSignals=" + QuaxelUi.FormatInt(areas.SignalsFed) + " areaKills=" + QuaxelUi.FormatInt(areas.KillsWitnessed) + " trips=" + QuaxelUi.FormatInt(tripsMade) + " tripsRefused=" + QuaxelUi.FormatInt(tripsRefused) + " groundPrints=" + QuaxelUi.FormatInt(groundPrints) + " groundMismatches=" + QuaxelUi.FormatInt(groundMismatches) + " rateLimited=" + QuaxelUi.FormatInt(server.RejectedRateLimitCount) + " ipCapped=" + QuaxelUi.FormatInt(server.RejectedAddressCapCount) + " malformed=" + QuaxelUi.FormatInt(server.RejectedMalformedCount) + " packetsDropped=" + QuaxelUi.FormatInt((int)QuaxelNet.DroppedPackets()) + " failedSends=" + QuaxelUi.FormatInt((int)QuaxelNet.FailedBatchSends()) + " ledgerTx=" + QuaxelUi.FormatInt(finalLedgerTx) + " ledgerItems=" + QuaxelUi.FormatInt(finalLedgerItems) + " auditClean=" + (stopAudit.IsClean() ? "1" | "0") + " hubLayers=" + QuaxelUi.FormatInt(hub.Layers.LayerCount()) + " hubSpawns=" + QuaxelUi.FormatInt(hub.TotalSpawnsEmitted) + " hubDespawns=" + QuaxelUi.FormatInt(hub.TotalDespawnsEmitted) + " hubChats=" + QuaxelUi.FormatInt(hub.TotalChatsDelivered) + " hubChatsDropped=" + QuaxelUi.FormatInt(hub.TotalChatsDroppedRateLimit) + " hubEmotes=" + QuaxelUi.FormatInt(hub.TotalEmotesDelivered) + " hubCircles=" + QuaxelUi.FormatInt(hubCircleBroadcasts) + " coopOpened=" + QuaxelUi.FormatInt(coopRuns.Opened) + " coopKills=" + QuaxelUi.FormatInt(coopRuns.Kills) + " coopHits=" + QuaxelUi.FormatInt(coopRuns.HitsConfirmed) + " coopPersonalDrops=" + QuaxelUi.FormatInt(coopRuns.PersonalDropsSpawned) + " coopPublicDrops=" + QuaxelUi.FormatInt(coopRuns.PublicDropsSpawned) + " coopDropsClaimed=" + QuaxelUi.FormatInt(coopRuns.DropsClaimed) + " worstTickMs=" + QuaxelUi.FormatInt((int)host.Stats.MaxTickMs()))
+    Print("HellfeatherServer stopped cleanly: ticks=" + QuaxelUi.FormatInt((int)host.Stats.TicksSimulated) + " peakPeers=" + QuaxelUi.FormatInt(host.Stats.PeakConnectedPeers) + " encrypted=" + (server.SecurityEnabled ? "1" | "0") + " breaks=" + QuaxelUi.FormatInt(breaksBroadcast) + " chunkSyncs=" + QuaxelUi.FormatInt(chunkSyncsStarted) + " serverDebris=" + QuaxelUi.FormatInt(game.Terrain.ActiveBodyCount()) + " questTalks=" + QuaxelUi.FormatInt(quests.TalksAccepted) + " questTalksRefused=" + QuaxelUi.FormatInt(quests.TalksRefused) + " questSteps=" + QuaxelUi.FormatInt(quests.StepsMoved + areas.StepsMoved + coopRuns.QuestStepsMoved) + " areasOpened=" + QuaxelUi.FormatInt(areas.Opened) + " recordsMade=" + QuaxelUi.FormatInt(areas.RecordsMade) + " recordsLoaded=" + QuaxelUi.FormatInt(areas.RecordsLoaded) + " recordsSaved=" + QuaxelUi.FormatInt(areas.RecordsSaved + coopRuns.RecordsSaved) + " recordsSent=" + QuaxelUi.FormatInt(recordsSent) + " accountRequests=" + QuaxelUi.FormatInt(accountRequests) + " registered=" + QuaxelUi.FormatInt(accounts.Registered) + " loggedIn=" + QuaxelUi.FormatInt(accounts.LoggedIn) + " accountsRefused=" + QuaxelUi.FormatInt(accounts.Refused) + " itemActions=" + QuaxelUi.FormatInt(areas.ItemActionsDone) + " itemActionsRefused=" + QuaxelUi.FormatInt(areas.ItemActionsRefused) + " areaSignals=" + QuaxelUi.FormatInt(areas.SignalsFed) + " areaKills=" + QuaxelUi.FormatInt(areas.KillsWitnessed) + " trips=" + QuaxelUi.FormatInt(tripsMade) + " tripsRefused=" + QuaxelUi.FormatInt(tripsRefused) + " groundPrints=" + QuaxelUi.FormatInt(groundPrints) + " groundMismatches=" + QuaxelUi.FormatInt(groundMismatches) + " rateLimited=" + QuaxelUi.FormatInt(server.RejectedRateLimitCount) + " ipCapped=" + QuaxelUi.FormatInt(server.RejectedAddressCapCount) + " malformed=" + QuaxelUi.FormatInt(server.RejectedMalformedCount) + " packetsDropped=" + QuaxelUi.FormatInt((int)QuaxelNet.DroppedPackets()) + " failedSends=" + QuaxelUi.FormatInt((int)QuaxelNet.FailedBatchSends()) + " ledgerTx=" + QuaxelUi.FormatInt(finalLedgerTx) + " ledgerItems=" + QuaxelUi.FormatInt(finalLedgerItems) + " auditClean=" + (stopAudit.IsClean() ? "1" | "0") + " hubLayers=" + QuaxelUi.FormatInt(hub.Layers.LayerCount()) + " hubSpawns=" + QuaxelUi.FormatInt(hub.TotalSpawnsEmitted) + " hubDespawns=" + QuaxelUi.FormatInt(hub.TotalDespawnsEmitted) + " hubChats=" + QuaxelUi.FormatInt(hub.TotalChatsDelivered) + " hubChatsDropped=" + QuaxelUi.FormatInt(hub.TotalChatsDroppedRateLimit) + " hubEmotes=" + QuaxelUi.FormatInt(hub.TotalEmotesDelivered) + " hubCircles=" + QuaxelUi.FormatInt(hubCircleBroadcasts) + " coopOpened=" + QuaxelUi.FormatInt(coopRuns.Opened) + " coopKills=" + QuaxelUi.FormatInt(coopRuns.Kills) + " coopHits=" + QuaxelUi.FormatInt(coopRuns.HitsConfirmed) + " coopPersonalDrops=" + QuaxelUi.FormatInt(coopRuns.PersonalDropsSpawned) + " coopPublicDrops=" + QuaxelUi.FormatInt(coopRuns.PublicDropsSpawned) + " coopDropsClaimed=" + QuaxelUi.FormatInt(coopRuns.DropsClaimed) + " bodyChanges=" + QuaxelUi.FormatInt(coopRuns.BodyOwnerChanges) + " bodyRejected=" + QuaxelUi.FormatInt(coopRuns.BodyRejectedUpdates) + " bodyWitnessDiff=" + QuaxelUi.FormatInt(coopRuns.BodyWitnessDisagreements) + " bodyFlags=" + QuaxelUi.FormatInt(coopRuns.BodyFlagsRecorded) + " worldTemplates=" + QuaxelUi.FormatInt(HellfeatherWorldPool.Count(worldPool)) + " worstTickMs=" + QuaxelUi.FormatInt((int)host.Stats.MaxTickMs()))
 }

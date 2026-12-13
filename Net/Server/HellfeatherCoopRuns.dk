@@ -70,6 +70,7 @@ HellfeatherCoopRun
     HellfeatherCoopDrop [] Drops
     QuaxelProjectileState [] Projectiles
     QuaxelLagCompHistory LagComp
+    QuaxelServerGameplayBodies PhysicsBodies
     QuaxelRandom LootRng
     uint32 [] EnemyNetIds
     int [] EnemyBaseMaxHealth
@@ -78,6 +79,7 @@ HellfeatherCoopRun
     uint32 NextEnemyNetId = 10000
     uint32 NextDropId = 1
     uint32 NextProjectileNetId = 50000
+    uint32 NextBodyNetId = 70000
     uint64 KillsRecorded
     HellfeatherSim Game
 }
@@ -95,6 +97,11 @@ HellfeatherCoopRuns
     int DropsRefused
     int QuestStepsMoved
     int RecordsSaved
+    int BodyOwnerChanges
+    int BodyRejectedUpdates
+    int BodyWitnessDisagreements
+    int BodyFlagsRecorded
+    int BodyOutcomeHits
 }
 #{
     #int MaxPartyMembers = 5
@@ -311,8 +318,10 @@ HellfeatherCoopRuns
         run.ServerTick = (uint32)0
         run.StartSeconds = nowSec
         run.LagComp.Reset()
+        run.PhysicsBodies.Reset()
         run.LootRng.Begin((uint)(instanceId ^ (uint64)tpl.WorldSeed ^ (uint64)0xC00B5EED))
         run.NextEnemyNetId = (uint32)10000
+        run.NextBodyNetId = (uint32)70000
         run.NextDropId = (uint32)1
         run.NextProjectileNetId = (uint32)50000
         run.KillsRecorded = (uint64)0
@@ -465,6 +474,17 @@ HellfeatherCoopRuns
     // instance once empty.
     RemoveMember(HellfeatherCoopRuns& runs, uint32 clientId, QuaxelLedgerService& ledger)
     {
+        QuaxelNetServer unused
+        RemoveMemberNotify(runs, clientId, ledger, unused, false)
+    }
+
+    RemoveMemberWithServer(HellfeatherCoopRuns& runs, uint32 clientId, QuaxelLedgerService& ledger, QuaxelNetServer& server)
+    {
+        RemoveMemberNotify(runs, clientId, ledger, server, true)
+    }
+
+    -RemoveMemberNotify(HellfeatherCoopRuns& runs, uint32 clientId, QuaxelLedgerService& ledger, QuaxelNetServer& server, bool notifyPeers)
+    {
         int slot = FindSlotByClient(runs, clientId)
         if slot < 0 { return }
         run :: runs.Runs[slot]
@@ -476,6 +496,16 @@ HellfeatherCoopRuns
             if SaveMember(mem, ledger) { runs.RecordsSaved++ }
             mem.Active = false
             run.Members[mIdx] :: mem
+        }
+        // Any gameplay body owned by the departing player falls back to Server if mid-motion.
+        QuaxelBodyOwnerChange dcCh
+        while run.PhysicsBodies.OnClientDisconnect(clientId, run.ServerTick, dcCh) {
+            runs.BodyOwnerChanges++
+            if notifyPeers {
+                uint8 [256] ocBuf
+                int ocLen = QuaxelBodyNetCodec.EncodeOwnerChange(dcCh, ocBuf)
+                if ocLen > 0 { BroadcastReliableToParty(run, server, QuaxelPacketKind.BodyOwnerChange, ocBuf, ocLen) }
+            }
         }
         if ActiveMemberCount(run) <= 0 {
             if run.InstanceId != (uint64)0 {
@@ -1093,6 +1123,96 @@ HellfeatherCoopRuns
             }
         }
 
+        // 5. Gameplay physics ownership (Multiplayer.md §10.4): contact hysteresis,
+        // server-owned/fallback stepping, server-decided boulder impact outcomes, and 20 Hz relays.
+        int bodyCount = (int)run.PhysicsBodies.Bodies.Len
+        for bi : 0; bi < bodyCount; bi++ {
+            uint32 bNetId = run.PhysicsBodies.Bodies[bi].NetId
+            vec3 bPos = run.PhysicsBodies.Bodies[bi].ValidatedState.Position
+            vec3 bHalf = run.PhysicsBodies.Bodies[bi].HalfExtents
+            float reach = Math.Max(bHalf.X, bHalf.Z) + 0.95
+            uint32 ownerCid = run.PhysicsBodies.Bodies[bi].OwnerKind == QuaxelBodyOwnerKind.Client ? run.PhysicsBodies.Bodies[bi].OwnerClientId | (uint32)0
+            bool ownerHasContact = false
+            uint32 contactingClient = (uint32)0
+            float bestDist = 999999.0
+            for m : 0; m < memberCount; m++ {
+                if !run.Members[m].Active { continue }
+                float d = Math.Hypot(run.Members[m].Position.X - bPos.X, run.Members[m].Position.Z - bPos.Z)
+                if d <= reach {
+                    if run.Members[m].ClientId == ownerCid {
+                        ownerHasContact = true
+                    } else if d < bestDist {
+                        bestDist = d
+                        contactingClient = run.Members[m].ClientId
+                    }
+                }
+            }
+            if contactingClient == (uint32)0 && ownerHasContact { contactingClient = ownerCid }
+            QuaxelBodyOwnerChange ch
+            if run.PhysicsBodies.UpdateOwnership(bNetId, run.ServerTick, contactingClient, ownerHasContact, ch) {
+                runs.BodyOwnerChanges++
+                uint8 [256] ocBuf
+                int ocLen = QuaxelBodyNetCodec.EncodeOwnerChange(ch, ocBuf)
+                if ocLen > 0 { BroadcastReliableToParty(run, server, QuaxelPacketKind.BodyOwnerChange, ocBuf, ocLen) }
+            }
+
+            if run.PhysicsBodies.Bodies[bi].OwnerKind == QuaxelBodyOwnerKind.Server && !run.PhysicsBodies.Bodies[bi].ValidatedState.Sleeping {
+                vec3 p = run.PhysicsBodies.Bodies[bi].ValidatedState.Position
+                float gy = run.Game.Terrain.GroundY(p.X, p.Z)
+                bool blocked = run.Game.Terrain.CircleBlocked(p.X, p.Z, Math.Max(bHalf.X, bHalf.Z) * 0.8)
+                run.PhysicsBodies.StepServerOwnedBody(bi, run.ServerTick, dt, gy, blocked)
+            }
+
+            // Server-decided outcome: fast rolling boulder hits alive enemies from ValidatedState only.
+            if run.PhysicsBodies.Bodies[bi].Kind == QuaxelGameplayBodyKind.Boulder && !run.PhysicsBodies.Bodies[bi].ValidatedState.Sleeping {
+                for ei : 0; ei < enemyCount; ei++ {
+                    if run.Game.Enemies[ei].Health <= 0 { continue }
+                    if run.PhysicsBodies.CheckOutcomeImpact(bNetId, run.Game.Enemies[ei].Place.Position, Math.Max(bHalf.X, bHalf.Z) + run.Game.Enemies[ei].Radius + 0.3, 4.0) {
+                        int dealt = Math.Max(25, run.Game.Enemies[ei].MaxHealth / 2)
+                        run.Game.Enemies[ei].Health -= dealt
+                        bool killed = run.Game.Enemies[ei].Health <= 0
+                        if killed { ResolveEnemyKill(runs, run, ei, server, ledger, nowSec) }
+                        QuaxelHitConfirmEvent ev
+                        ev.Hit = true
+                        ev.AttackerNetId = bNetId
+                        ev.TargetNetId = run.EnemyNetIds[ei]
+                        ev.Tick = run.ServerTick
+                        ev.Damage = dealt
+                        ev.Killed = killed
+                        uint8 [256] hbuf
+                        int hlen = 0
+                        if QuaxelCoopCodec.EncodeHitConfirm(ev, hbuf, hlen) {
+                            BroadcastReliableToParty(run, server, QuaxelPacketKind.HitConfirm, hbuf, hlen)
+                        }
+                        runs.BodyOutcomeHits++
+                        runs.HitsConfirmed++
+                    }
+                }
+            }
+        }
+
+        if sendSnapshots && bodyCount > 0 {
+            for m : 0; m < memberCount; m++ {
+                if !run.Members[m].Active { continue }
+                uint32 mCid = run.Members[m].ClientId
+                QuaxelBodyStateBatchPacket bBatch
+                bBatch.ServerTick = run.ServerTick
+                bBatch.Origin = run.Members[m].Position
+                bBatch.Count = 0
+                for bi : 0; bi < bodyCount && bBatch.Count < 24; bi++ {
+                    if !run.PhysicsBodies.Bodies[bi].DirtyForBroadcast && run.PhysicsBodies.Bodies[bi].ValidatedState.Sleeping { continue }
+                    // Relay to non-owners, and to everyone when server-owned/fallback.
+                    if run.PhysicsBodies.Bodies[bi].OwnerKind == QuaxelBodyOwnerKind.Client && run.PhysicsBodies.Bodies[bi].OwnerClientId == mCid { continue }
+                    bBatch.Bodies[bBatch.Count] = QuaxelBodyWireState.FromNetState(run.PhysicsBodies.Bodies[bi].ValidatedState, false)
+                    bBatch.Count++
+                }
+                if bBatch.Count > 0 {
+                    server.SendBodyStateBatchUdp(mCid, bBatch, nowSec, outbox)
+                }
+            }
+            for bi : 0; bi < bodyCount; bi++ { run.PhysicsBodies.Bodies[bi].DirtyForBroadcast = false }
+        }
+
         runs.Runs[slot] :: run
 
         // Resolve queued member attacks after returning run into runs.Runs[slot].
@@ -1100,6 +1220,122 @@ HellfeatherCoopRuns
             QuaxelHitConfirmEvent hc
             ValidateMemberAttack(runs, slot, attackClients[a], attackOrigins[a], attackDirs[a], attackRanges[a], attackDamages[a], attackRewinds[a], attackSeqs[a], attackSweeps[a], server, ledger, nowSec, hc)
         }
+    }
+
+    // Registers a gameplay physics body (crate/boulder/bridge) in an active co-op instance
+    // and broadcasts its initial ownership & state reliably to all party members.
+    uint32 SpawnGameplayBody(HellfeatherCoopRuns& runs, int slot, QuaxelGameplayBodyKind kind, vec3 at, vec3 halfExtents, bool standable, QuaxelNetServer& server)
+    {
+        if !IsActive(runs, slot) { return (uint32)0 }
+        run :: runs.Runs[slot]
+        uint32 nid = run.NextBodyNetId
+        run.NextBodyNetId++
+        QuaxelBodyNetState initial
+        initial.NetId = nid
+        initial.Tick = run.ServerTick
+        initial.Position = vec3(at.X, run.Game.Terrain.GroundY(at.X, at.Z) + halfExtents.Y, at.Z)
+        initial.Sleeping = true
+        if !run.PhysicsBodies.RegisterBodyWithKind(nid, kind, halfExtents, initial, standable) {
+            runs.Runs[slot] :: run
+            return (uint32)0
+        }
+        int bIdx = run.PhysicsBodies.FindBodyIndex(nid)
+        QuaxelBodyOwnerChange oc
+        if run.PhysicsBodies.BuildOwnerChangeSnapshot(bIdx, run.ServerTick, oc) {
+            uint8 [256] ocBuf
+            int ocLen = QuaxelBodyNetCodec.EncodeOwnerChange(oc, ocBuf)
+            if ocLen > 0 { BroadcastReliableToParty(run, server, QuaxelPacketKind.BodyOwnerChange, ocBuf, ocLen) }
+        }
+        runs.Runs[slot] :: run
+        return nid
+    }
+
+    // Validates incoming owner-simulated BodyState updates against terrain & physics caps.
+    // Invalid updates return an immediate correction and escalate to Server fallback + ledger flag.
+    HandleBodyStateBatch(HellfeatherCoopRuns& runs, int slot, uint32 clientId, QuaxelBodyStateBatchPacket& batch, QuaxelNetServer& server, QuaxelLedgerService& ledger, double nowSec, QuaxelPacketOutbox& outbox)
+    {
+        if !IsActive(runs, slot) || batch.Count <= 0 { return }
+        run :: runs.Runs[slot]
+        int mIdx = FindMemberIndex(run, clientId)
+        if mIdx < 0 {
+            runs.Runs[slot] :: run
+            return
+        }
+        vec3 ownerPos = run.Members[mIdx].Position
+        uint64 ownerChar = run.Members[mIdx].CharacterId
+        QuaxelBodyStateBatchPacket corrBatch
+        corrBatch.ServerTick = run.ServerTick
+        corrBatch.Origin = ownerPos
+        corrBatch.Count = 0
+
+        for i : 0; i < batch.Count && i < 24; i++ {
+            QuaxelBodyNetState st = batch.Bodies[i].ToNetState()
+            int bIdx = run.PhysicsBodies.FindBodyIndex(st.NetId)
+            if bIdx < 0 { continue }
+            vec3 bHalf = run.PhysicsBodies.Bodies[bIdx].HalfExtents
+            float gy = run.Game.Terrain.GroundY(st.Position.X, st.Position.Z)
+            bool blocked = run.Game.Terrain.CircleBlocked(st.Position.X, st.Position.Z, Math.Max(bHalf.X, bHalf.Z) * 0.75)
+            bool ownerNear = Math.Hypot(ownerPos.X - st.Position.X, ownerPos.Z - st.Position.Z) <= Math.Max(bHalf.X, bHalf.Z) + 1.8
+            bool wakeOk = run.PhysicsBodies.IsWakeAuthorized(bIdx, st.Tick, ownerNear)
+            bool corr = false
+            bool fb = false
+            QuaxelBodyNetState lastValid
+            int rejBefore = run.PhysicsBodies.TotalRejectedUpdates
+            int sampleBefore = run.PhysicsBodies.TotalSampleMismatches
+            if !run.PhysicsBodies.SubmitOwnerUpdate(clientId, st, blocked, gy, wakeOk, corr, lastValid, fb) {
+                if run.PhysicsBodies.TotalRejectedUpdates > rejBefore { runs.BodyRejectedUpdates++ }
+                if corr && corrBatch.Count < 24 {
+                    corrBatch.Bodies[corrBatch.Count] = QuaxelBodyWireState.FromNetState(lastValid, true)
+                    corrBatch.Count++
+                }
+                if fb {
+                    runs.BodyOwnerChanges++
+                    runs.BodyFlagsRecorded++
+                    int reason = run.PhysicsBodies.TotalSampleMismatches > sampleBefore ? QuaxelPlausibilityReason.PhysicsSampleMismatch | QuaxelPlausibilityReason.PhysicsStrikeFallback
+                    ledger.RecordPlausibilityFlag(ownerChar, run.InstanceId, reason, nowSec)
+                    QuaxelBodyOwnerChange oc
+                    if run.PhysicsBodies.BuildOwnerChangeSnapshot(bIdx, run.ServerTick, oc) {
+                        uint8 [256] ocBuf
+                        int ocLen = QuaxelBodyNetCodec.EncodeOwnerChange(oc, ocBuf)
+                        if ocLen > 0 { BroadcastReliableToParty(run, server, QuaxelPacketKind.BodyOwnerChange, ocBuf, ocLen) }
+                    }
+                }
+            }
+        }
+        if corrBatch.Count > 0 {
+            server.SendBodyStateBatchUdp(clientId, corrBatch, nowSec, outbox)
+        }
+        runs.Runs[slot] :: run
+    }
+
+    // Processes a non-owner 10 cm witness hash; unanimous disagreement flags the owner in the ledger
+    // and moves the body to Server fallback without ever letting witnesses move the body.
+    HandleBodyWitness(HellfeatherCoopRuns& runs, int slot, uint32 clientId, QuaxelBodyWitnessReport report, QuaxelNetServer& server, QuaxelLedgerService& ledger, double nowSec)
+    {
+        if !IsActive(runs, slot) { return }
+        run :: runs.Runs[slot]
+        report.WitnessClientId = clientId
+        int bIdx = run.PhysicsBodies.FindBodyIndex(report.NetId)
+        uint32 ownerCid = bIdx >= 0 ? run.PhysicsBodies.Bodies[bIdx].OwnerClientId | (uint32)0
+        int diffBefore = run.PhysicsBodies.TotalWitnessDisagreements
+        bool ownerFlagged = false
+        run.PhysicsBodies.SubmitWitness(report, ownerFlagged)
+        if run.PhysicsBodies.TotalWitnessDisagreements > diffBefore { runs.BodyWitnessDisagreements++ }
+        if ownerFlagged && ownerCid != (uint32)0 {
+            int omIdx = FindMemberIndex(run, ownerCid)
+            if omIdx >= 0 {
+                ledger.RecordPlausibilityFlag(run.Members[omIdx].CharacterId, run.InstanceId, QuaxelPlausibilityReason.PhysicsWitnessDisagreement, nowSec)
+                runs.BodyFlagsRecorded++
+            }
+            QuaxelBodyOwnerChange fbOc
+            if run.PhysicsBodies.ForceServerFallback(report.NetId, run.ServerTick, fbOc) {
+                runs.BodyOwnerChanges++
+                uint8 [256] ocBuf
+                int ocLen = QuaxelBodyNetCodec.EncodeOwnerChange(fbOc, ocBuf)
+                if ocLen > 0 { BroadcastReliableToParty(run, server, QuaxelPacketKind.BodyOwnerChange, ocBuf, ocLen) }
+            }
+        }
+        runs.Runs[slot] :: run
     }
 }
 T{
@@ -1217,5 +1453,81 @@ T{
         QuaxelLedgerAuditReport audit
         ledger.Ledger.RunInvariantAudit(3.0, audit)
         T.IsTrue(audit.IsClean())
+    }
+
+    CoopRunPhysicsOwnershipHandoverValidationWitnessAndBoulderOutcome()
+    {
+        HellfeatherSim shared()
+        QuaxelModelLibrary* library()
+        QuaxelWorld sharedWorld()
+        sharedWorld.Library = library
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(sharedWorld))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(sharedWorld, shared)
+
+        QuaxelLedgerService ledger
+        uint32 [] cids
+        uint64 [] chars
+        uint32 [] nids
+        string [] nicks
+        for i : 1; i <= 3; i++ {
+            cids += (uint32)i
+            chars += (uint64)(800 + i)
+            nids += (uint32)i
+            nicks += "Push" + QuaxelUi.FormatInt(i)
+        }
+        QuaxelNetServer server
+        QuaxelPacketOutbox outbox
+        HellfeatherCoopRuns coop
+        int slot = HellfeatherCoopRuns.Open(coop, sharedWorld, tpl, (uint64)2026, (uint32)2, (uint32)1, cids, chars, nids, nicks, ledger, 1.0)
+        T.AreEqual(slot, 0)
+
+        vec3 basePos = HellfeatherCoopRuns.MemberLandingPosition(coop, slot, (uint32)1)
+        uint32 crateId = HellfeatherCoopRuns.SpawnGameplayBody(coop, slot, QuaxelGameplayBodyKind.Crate, basePos + vec3(0.4, 0.0, 0.0), vec3(0.35, 0.35, 0.35), false, server)
+        T.IsTrue(crateId >= (uint32)70000)
+
+        // Member 1 touches crate -> acquires ownership immediately on tick 1.
+        coop.Runs[slot].Members[0].Position = basePos + vec3(0.1, 0.0, 0.0)
+        coop.Runs[slot].Members[1].Position = basePos + vec3(8.0, 0.0, 0.0)
+        coop.Runs[slot].Members[2].Position = basePos + vec3(9.0, 0.0, 0.0)
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        HellfeatherCoopRuns.StepTick(coop, slot, sharedWorld, dt, true, server, ledger, 1.1, outbox)
+        T.AreEqual(coop.Runs[slot].PhysicsBodies.Bodies[0].OwnerKind, QuaxelBodyOwnerKind.Client)
+        T.AreEqual(coop.Runs[slot].PhysicsBodies.Bodies[0].OwnerClientId, (uint32)1)
+
+        // Member 1 sends 3 impossible speed/teleport updates -> rejected, flagged in ledger, Server fallback!
+        for strike : 0; strike < 3; strike++ {
+            QuaxelBodyStateBatchPacket bad
+            bad.ServerTick = coop.Runs[slot].ServerTick + (uint32)(strike + 1)
+            bad.Count = 1
+            QuaxelBodyNetState st = coop.Runs[slot].PhysicsBodies.Bodies[0].ValidatedState
+            st.Tick = bad.ServerTick
+            st.Sleeping = false
+            st.Position = st.Position + vec3(15.0, 0.0, 0.0)
+            st.LinearVelocity = vec3(60.0, 0.0, 0.0)
+            bad.Bodies[0] = QuaxelBodyWireState.FromNetState(st, false)
+            HellfeatherCoopRuns.HandleBodyStateBatch(coop, slot, (uint32)1, bad, server, ledger, 1.2 + (double)strike * 0.1, outbox)
+        }
+        T.AreEqual(coop.BodyRejectedUpdates, 3)
+        T.AreEqual(coop.Runs[slot].PhysicsBodies.Bodies[0].OwnerKind, QuaxelBodyOwnerKind.Server)
+        T.AreEqual(ledger.FlagCountFor((uint64)801), 1)
+
+        // Rolling boulder outcome: server-decided damage on alive enemy strictly from ValidatedState.
+        uint32 eNetId = HellfeatherCoopRuns.SpawnTestEnemy(coop, slot, sharedWorld, basePos + vec3(4.0, 0.0, 0.0))
+        T.IsTrue(eNetId > (uint32)0)
+        int eIdx = (int)coop.Runs[slot].Game.Enemies.Len - 1
+        int hpBefore = coop.Runs[slot].Game.Enemies[eIdx].Health
+        uint32 boulderId = HellfeatherCoopRuns.SpawnGameplayBody(coop, slot, QuaxelGameplayBodyKind.Boulder, basePos + vec3(3.8, 0.0, 0.0), vec3(0.45, 0.45, 0.45), true, server)
+        T.IsTrue(boulderId > crateId)
+        int bIdx = coop.Runs[slot].PhysicsBodies.FindBodyIndex(boulderId)
+        coop.Runs[slot].PhysicsBodies.Bodies[bIdx].ValidatedState.Sleeping = false
+        coop.Runs[slot].PhysicsBodies.Bodies[bIdx].ValidatedState.LinearVelocity = vec3(6.0, 0.0, 0.0)
+        HellfeatherCoopRuns.StepTick(coop, slot, sharedWorld, dt, true, server, ledger, 2.0, outbox)
+        T.IsTrue(coop.BodyOutcomeHits >= 1)
+        T.IsTrue(coop.Runs[slot].Game.Enemies[eIdx].Health < hpBefore)
+
+        for i : 1; i <= 3; i++ { HellfeatherCoopRuns.RemoveMemberWithServer(coop, (uint32)i, ledger, server) }
     }
 }

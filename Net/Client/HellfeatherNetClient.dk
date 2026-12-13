@@ -51,6 +51,7 @@ HellfeatherOnlineClient
     HellfeatherRemoteAvatar [] Remotes
     HellfeatherRemoteEnemy [] RemoteEnemies
     QuaxelProjectileState [] RemoteProjectiles
+    QuaxelClientGameplayBodies GameplayBodies
     HellfeatherHubChatLine [] ChatFeed
     uint16 LocalEmoteId
     double LocalEmoteUntilSec
@@ -63,6 +64,10 @@ HellfeatherOnlineClient
     int CoopProjectilesReceived
     int CoopLootSpawnsReceived
     int CoopLootDespawnsReceived
+    int BodyOwnerChangesReceived
+    int BodyStatesSent
+    int BodyStatesReceived
+    int BodyWitnessesSent
     int HubSpawnsReceived
     int HubDespawnsReceived
     int HubChatsReceived
@@ -1053,6 +1058,22 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                         }
                     }
                 }
+            } else if rel.Kind == QuaxelPacketKind.BodyOwnerChange {
+                QuaxelBodyOwnerChange oc
+                if QuaxelBodyNetCodec.DecodeOwnerChange(rel.Data, rel.Length, oc) {
+                    OnlineNet.BodyOwnerChangesReceived++
+                    OnlineNet.GameplayBodies.ApplyOwnerChange(oc)
+                    EnsureGameplayBodyNode(world, oc)
+                    int bIdx = OnlineNet.GameplayBodies.FindIndex(oc.NetId)
+                    if bIdx >= 0 && !OnlineWorldless() {
+                        QuaxelBodyNetState st = OnlineNet.GameplayBodies.Bodies[bIdx].LocalState
+                        vec3 visOff = OnlineNet.GameplayBodies.Bodies[bIdx].VisualOffset
+                        uint32 ownerCid = oc.OwnerKind == QuaxelBodyOwnerKind.Client ? oc.OwnerClientId | (uint32)0
+                        Terrain.SyncGameplayBodyPose(world, st.NetId, ownerCid, st.Position, st.Orientation, st.LinearVelocity, st.AngularVelocity, st.Sleeping, visOff)
+                    }
+                    OnlineNet.Client.Stats.BodyOwnershipChanges = OnlineNet.BodyOwnerChangesReceived
+                    OnlineNet.Client.Stats.BodySnaps = OnlineNet.GameplayBodies.SnapCount
+                }
             }
         }
 
@@ -1070,6 +1091,22 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 OnlineNet.RemoteEnemies[slot].Alive = (ws.Flags & QuaxelEnemyWireFlags.Alive) != (uint8)0
                 OnlineNet.RemoteEnemies[slot].Clip = ws.Clip
                 OnlineNet.RemoteEnemies[slot].Interp.Push(enemyBatch.ServerTick, nowSec, ws.Position, ws.Velocity, QuaxelPlayerCommand.UnquantizeYaw(ws.Yaw))
+            }
+        }
+
+        // Consume latest 20 Hz gameplay physics BodyState batch (relays and rejected-update corrections).
+        QuaxelBodyStateBatchPacket bodyBatch
+        if OnlineNet.Client.ConsumeBodyStateBatch(bodyBatch) {
+            OnlineNet.BodyStatesReceived++
+            for bi : 0; bi < bodyBatch.Count; bi++ {
+                QuaxelBodyNetState st = bodyBatch.Bodies[bi].ToNetState()
+                bool isCorr = bodyBatch.Bodies[bi].IsCorrection
+                if isCorr { OnlineNet.Client.Stats.BodyCorrections++ }
+                bool localOwns = OnlineNet.GameplayBodies.IsLocalOwner(st.NetId, NetClientId)
+                if isCorr || !localOwns {
+                    OnlineNet.GameplayBodies.ApplyRemoteState(st)
+                    OnlineNet.Client.Stats.BodySnaps = OnlineNet.GameplayBodies.SnapCount
+                }
             }
         }
 
@@ -1250,6 +1287,103 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 if !OnlineNet.RemoteProjectiles[p].Active { OnlineNet.RemoteProjectiles -= [p] }
             }
         }
+
+        // Step replicated Gameplay = true physics bodies (§10.4):
+        // - Owner simulates locally with zero delay and emits BodyState at 20 Hz while awake.
+        // - Non-owners simulate locally, decay soft VisualOffset over ~200 ms, and emit 1 Hz witness hashes.
+        int gCount = (int)OnlineNet.GameplayBodies.Bodies.Len
+        if gCount > 0 {
+            vec3 pPos = PlayerPlace.Position
+            vec3 pVel = Controllers.Len > 0 ? Controllers[0].Anim.Velocity | vec3(0.0, 0.0, 0.0)
+            float pRad = PlayerRadius()
+            QuaxelBodyStateBatchPacket sendBatch
+            sendBatch.ServerTick = CurrentTick
+            sendBatch.Origin = pPos
+            sendBatch.Count = 0
+            bool onSendTick = (int)(CurrentTick % (uint32)3) == 0
+            bool witnessQueued = false
+
+            for bi : 0; bi < gCount; bi++ {
+                uint32 bNetId = OnlineNet.GameplayBodies.Bodies[bi].NetId
+                bool wasAwake = !OnlineNet.GameplayBodies.Bodies[bi].LocalState.Sleeping
+                vec3 pushImpulse = vec3(0.0, 0.0, 0.0)
+                if OnlineNet.GameplayBodies.Bodies[bi].OwnerKind != QuaxelBodyOwnerKind.Server {
+                    Terrain.ApplyPlayerPushToGameplayBody(bNetId, pPos, pVel, pRad, deltaSeconds, pushImpulse)
+                }
+                OnlineNet.GameplayBodies.StepBody(bNetId, CurrentTick, pushImpulse, deltaSeconds)
+                QuaxelBodyNetState st = OnlineNet.GameplayBodies.Bodies[bi].LocalState
+                // Keep body clamped to terrain height & stop horizontal slide into blocked columns.
+                float gy = Terrain.GroundY(st.Position.X, st.Position.Z)
+                int bSlot = Terrain.FindGameplayBodySlot(bNetId)
+                float hy = bSlot >= 0 ? Terrain.PhysicsBodies[bSlot].HalfExtents.Y | 0.35
+                if st.Position.Y < gy + hy { st.Position.Y = gy + hy }
+                if Terrain.CircleBlocked(st.Position.X, st.Position.Z, 0.25) {
+                    st.LinearVelocity.X = 0.0
+                    st.LinearVelocity.Z = 0.0
+                }
+                OnlineNet.GameplayBodies.Bodies[bi].LocalState = st
+                vec3 visOff = OnlineNet.GameplayBodies.Bodies[bi].VisualOffset
+                uint32 ownerCid = OnlineNet.GameplayBodies.Bodies[bi].OwnerKind == QuaxelBodyOwnerKind.Client ? OnlineNet.GameplayBodies.Bodies[bi].OwnerClientId | (uint32)0
+                Terrain.SyncGameplayBodyPose(world, bNetId, ownerCid, st.Position, st.Orientation, st.LinearVelocity, st.AngularVelocity, st.Sleeping, visOff)
+
+                if OnlineNet.Client.State == QuaxelNetConnectionState.Connected {
+                    if OnlineNet.GameplayBodies.IsLocalOwner(bNetId, NetClientId) {
+                        if ((!st.Sleeping && onSendTick) || (wasAwake && st.Sleeping)) && sendBatch.Count < 24 {
+                            sendBatch.Bodies[sendBatch.Count] = QuaxelBodyWireState.FromNetState(st, false)
+                            sendBatch.Count++
+                        }
+                    } else if OnlineNet.GameplayBodies.Bodies[bi].OwnerKind == QuaxelBodyOwnerKind.Client {
+                        QuaxelBodyWitnessReport wr
+                        if OnlineNet.GameplayBodies.TryBuildWitness(bNetId, NetClientId, CurrentTick, wr) {
+                            uint8 [256] wBuf
+                            int wLen = QuaxelBodyNetCodec.EncodeWitnessReport(wr, wBuf)
+                            if wLen > 0 {
+                                OnlineNet.Client.SendReliable(QuaxelPacketKind.BodyWitness, wBuf, wLen)
+                                OnlineNet.BodyWitnessesSent++
+                                OnlineNet.Client.Stats.BodyWitnessSent = OnlineNet.BodyWitnessesSent
+                                witnessQueued = true
+                            }
+                        }
+                    }
+                }
+            }
+
+            if OnlineNet.Client.State == QuaxelNetConnectionState.Connected && (sendBatch.Count > 0 || witnessQueued) {
+                QuaxelPacketOutbox physOut
+                if sendBatch.Count > 0 {
+                    if OnlineNet.Client.SendBodyStateBatchUdp(sendBatch, nowSec, physOut) {
+                        OnlineNet.BodyStatesSent++
+                    }
+                }
+                if witnessQueued {
+                    OnlineNet.Client.FlushReliableUdp(nowSec, physOut)
+                }
+                OnlineNet.FlushOutbox(physOut)
+            }
+        }
+    }
+
+    -EnsureGameplayBodyNode(QuaxelWorld& world, QuaxelBodyOwnerChange oc)
+    {
+        if OnlineWorldless() || oc.NetId == (uint32)0 { return }
+        if Terrain.FindGameplayBodySlot(oc.NetId) >= 0 { return }
+        int vol = Terrain.AcquireDebrisVolume(world, 6, 6, 6)
+        if vol < 0 { return }
+        int col = 0x8a5a32
+        QuaxelDestructibleMaterial mat = QuaxelDestructibleMaterial.Wood()
+        if oc.Kind == QuaxelGameplayBodyKind.Boulder {
+            col = 0x6f7378
+            mat = QuaxelDestructibleMaterial.Stone()
+        } else if oc.Kind == QuaxelGameplayBodyKind.Bridge {
+            col = 0x745638
+        }
+        for x : 0; x < 6; x++ | y : 0; y < 6; y++ | z : 0; z < 6; z++ {
+            world.SetVoxel(vol, x, y, z, col)
+        }
+        vec3 half = oc.HalfExtents.Length() > 0.05 ? oc.HalfExtents | vec3(0.35, 0.35, 0.35)
+        float vox = Math.Clamp(half.X * 2.0 / 6.0, 0.05, 0.25)
+        uint32 ownerCid = oc.OwnerKind == QuaxelBodyOwnerKind.Client ? oc.OwnerClientId | (uint32)0
+        Terrain.SpawnGameplayBody(world, oc.NetId, vol, oc.State.Position, oc.State.Orientation, vox, 216, half, mat, ownerCid)
     }
 
     -int EnsureCoopRemoteEnemy(QuaxelWorld& world, QuaxelEnemyWireState ws, double nowSec)
@@ -1563,7 +1697,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     string OnlineCoopSummary()
     {
         if !InCoopInstance { return "Not in a co-op instance (use /party create, /party join <id>, /party launch)" }
-        return "Co-op instance #" + QuaxelUi.FormatInt((int)OnlineNet.CoopInstanceId) + " (" + QuaxelUi.FormatInt(OnlineNet.CoopPartySize) + "/5) enemies=" + QuaxelUi.FormatInt(OnlineNet.ActiveRemoteEnemyCount()) + " batches=" + QuaxelUi.FormatInt(OnlineNet.CoopEnemyBatchesReceived) + " hits=" + QuaxelUi.FormatInt(OnlineNet.CoopHitsConfirmed) + " loot=" + QuaxelUi.FormatInt(OnlineNet.CoopLootSpawnsReceived) + " rttMs=" + QuaxelUi.FormatInt((int)OnlineNet.Client.Stats.RoundTripMs)
+        return "Co-op instance #" + QuaxelUi.FormatInt((int)OnlineNet.CoopInstanceId) + " (" + QuaxelUi.FormatInt(OnlineNet.CoopPartySize) + "/5) enemies=" + QuaxelUi.FormatInt(OnlineNet.ActiveRemoteEnemyCount()) + " bodies=" + QuaxelUi.FormatInt((int)OnlineNet.GameplayBodies.Bodies.Len) + " bodyOwners=" + QuaxelUi.FormatInt(OnlineNet.BodyOwnerChangesReceived) + " bodySnaps=" + QuaxelUi.FormatInt(OnlineNet.GameplayBodies.SnapCount) + " batches=" + QuaxelUi.FormatInt(OnlineNet.CoopEnemyBatchesReceived) + " hits=" + QuaxelUi.FormatInt(OnlineNet.CoopHitsConfirmed) + " loot=" + QuaxelUi.FormatInt(OnlineNet.CoopLootSpawnsReceived) + " rttMs=" + QuaxelUi.FormatInt((int)OnlineNet.Client.Stats.RoundTripMs)
     }
 
     vec3 OnlineRenderOffset()
@@ -1988,6 +2122,151 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 
         bool ok = connected && encrypted && InCoopInstance && partySize == 2 && batches >= 1 && peakEnemies >= 1 && hits >= 1 && lootSpawns >= 1 && lootDespawns >= 1
         string summary = (ok ? "COOP_SMOKE_OK" | "COOP_SMOKE_FAILED") + " netId=" + QuaxelUi.FormatInt((int)NetClientId) + " encrypted=" + (encrypted ? "1" | "0") + " inCoop=" + (InCoopInstance ? "1" | "0") + " party=" + QuaxelUi.FormatInt(partySize) + " batches=" + QuaxelUi.FormatInt(batches) + " peakEnemies=" + QuaxelUi.FormatInt(peakEnemies) + " hits=" + QuaxelUi.FormatInt(hits) + " lootSpawns=" + QuaxelUi.FormatInt(lootSpawns) + " lootDespawns=" + QuaxelUi.FormatInt(lootDespawns)
+        Print(summary)
+        return ok
+    }
+
+    // Headless live-UDP gameplay physics ownership smoke driver (Tests/physics_ownership_udp.py):
+    // forms a 2-player co-op party with a server-spawned crate, Client 1 pushes the crate
+    // (taking ownership), Client 2 watches smoothly (0 snaps) and emits 10 cm witnesses, then
+    // Client 2 contests and takes ownership cleanly after 10-tick hysteresis.
+    bool OnlinePhysicsSmokeVerify(QuaxelWorld& world, int ticks)
+    {
+        if !Prepare(world) {
+            Print("PHYSICS_SMOKE_PREPARE_FAILED")
+            return false
+        }
+        QuaxelInputState input
+        bool askedAccount = false
+        bool askedRoster = false
+        bool askedCreate = false
+        bool askedPlay = false
+        bool createdParty = false
+        bool launchedParty = false
+        int coopTicks = 0
+        bool sawLocalOwner = false
+        vec3 crateStart
+        bool hasCrateStart = false
+        float maxCrateMoved = 0.0
+
+        QuaxelFixedStepper stepper
+        stepper.Configure(QuaxelNet.ClockFrequency(), Quaxel.FixedDeltaSeconds())
+        stepper.NetMode = true
+        stepper.Reset(QuaxelNet.NowTicks())
+
+        int stepped = 0
+        long startTicks = QuaxelNet.NowTicks()
+        long freq = QuaxelNet.ClockFrequency()
+        PumpFromFrame = true
+        while stepped < ticks {
+            long nowTicks = QuaxelNet.NowTicks()
+            if freq > (long)0 && (double)(nowTicks - startTicks) / (double)freq > 25.0 { break }
+            int due = stepper.Advance(nowTicks, 4)
+            if due == 0 {
+                OnlineClientPump(world)
+                Sleep(0.002)
+                continue
+            }
+            for s : 0; s < due && stepped < ticks; s++ {
+                if !Account.LoggedIn {
+                    if OnlineNet.Client.State == QuaxelNetConnectionState.Connected && !askedAccount && AccountRequestLength == 0 {
+                        askedAccount = true
+                        string who = NetClientId == (uint32)1 ? "PhysOne" | "PhysTwo"
+                        Account.ShowRegister()
+                        Account.Email = NetClientId == (uint32)1 ? "phys1@example.com" | "phys2@example.com"
+                        Account.UserName = who
+                        Account.Password = "feathers and ash"
+                        Account.Confirm = "feathers and ash"
+                        Account.AcceptedTerms = true
+                        if Account.ReadyToSend() { HandleAccount(HellfeatherAccountAction.Register) }
+                    }
+                    input.Clear()
+                    Simulate(world, input, 1)
+                    continue
+                }
+                if !HasRecord {
+                    if !askedRoster && RosterRequestLength == 0 {
+                        askedRoster = true
+                        uint8 [256] listBuf
+                        AskRoster(listBuf, HellfeatherRosterCodec.EncodeList(listBuf))
+                    } else if RosterAnswers >= 1 && Characters.Rows.Len == 0 && RosterRequestLength == 0 && !askedCreate {
+                        askedCreate = true
+                        uint8 [256] makeBuf
+                        RosterAsked = NetClientId == (uint32)1 ? "PhysOne" | "PhysTwo"
+                        AskRoster(makeBuf, HellfeatherRosterCodec.EncodeCreate(RosterAsked, makeBuf))
+                    } else if Characters.Rows.Len > 0 && RosterRequestLength == 0 && !askedPlay {
+                        askedPlay = true
+                        uint8 [256] playBuf
+                        AskRoster(playBuf, HellfeatherRosterCodec.EncodePlay(Characters.Rows[0].CharacterId, playBuf))
+                    }
+                    input.Clear()
+                    Simulate(world, input, 1)
+                    continue
+                }
+
+                input.Clear()
+                if !InCoopInstance {
+                    if NetClientId == (uint32)1 && !createdParty {
+                        createdParty = true
+                        OnlineSendPartyOp(QuaxelPartyOp.Create, (uint64)0, (uint32)1)
+                    } else if NetClientId == (uint32)2 && OnlineNet.PartyState.PartyId == (uint32)0 && (stepped % 15 == 5) {
+                        OnlineSendPartyOp(QuaxelPartyOp.Join, (uint64)1, (uint32)0)
+                    } else if NetClientId == (uint32)1 && OnlineNet.PartyState.MemberCount >= 2 && !launchedParty {
+                        launchedParty = true
+                        OnlineSendPartyOp(QuaxelPartyOp.Launch, (uint64)0, (uint32)0)
+                    }
+                } else {
+                    coopTicks++
+                    if OnlineNet.GameplayBodies.Bodies.Len > 0 {
+                        vec3 cPos = OnlineNet.GameplayBodies.Bodies[0].LocalState.Position
+                        if !hasCrateStart {
+                            crateStart = cPos
+                            hasCrateStart = true
+                        }
+                        float moved = Math.Hypot(cPos.X - crateStart.X, cPos.Z - crateStart.Z)
+                        if moved > maxCrateMoved { maxCrateMoved = moved }
+                        if OnlineNet.GameplayBodies.IsLocalOwner(OnlineNet.GameplayBodies.Bodies[0].NetId, NetClientId) {
+                            sawLocalOwner = true
+                        }
+                        // Phase A (ticks 1..90): Client 1 walks toward the crate and pushes it east; Client 2 stays back and witnesses.
+                        // Phase B (ticks 95..220): Client 1 backs off west; Client 2 walks into the crate and takes ownership after 10-tick hysteresis.
+                        bool wantPush = (NetClientId == (uint32)1 && coopTicks <= 90) || (NetClientId == (uint32)2 && coopTicks >= 95)
+                        bool wantRetreat = NetClientId == (uint32)1 && coopTicks > 90 && coopTicks < 130
+                        if wantPush {
+                            vec3 delta = cPos - PlayerPlace.Position
+                            if delta.X > 0.15 { input.Down[QuaxelKey.D] = true }
+                            else if delta.X < -0.15 { input.Down[QuaxelKey.A] = true }
+                            if delta.Z > 0.15 { input.Down[QuaxelKey.S] = true }
+                            else if delta.Z < -0.15 { input.Down[QuaxelKey.W] = true }
+                            if Math.Hypot(delta.X, delta.Z) <= 0.7 {
+                                // Drive the crate smoothly eastward/northward.
+                                int pushKey = NetClientId == (uint32)1 ? (int)QuaxelKey.D | (int)QuaxelKey.W
+                                input.Down[pushKey] = true
+                            }
+                        } else if wantRetreat {
+                            input.Down[QuaxelKey.A] = true
+                        }
+                    }
+                }
+
+                Simulate(world, input, 1)
+                stepped++
+            }
+        }
+
+        bool connected = OnlineNet.Client.State == QuaxelNetConnectionState.Connected
+        bool encrypted = OnlineNet.Client.Cipher.Ready
+        int bodies = (int)OnlineNet.GameplayBodies.Bodies.Len
+        int ownerChanges = OnlineNet.BodyOwnerChangesReceived
+        int statesSent = OnlineNet.BodyStatesSent
+        int statesRecv = OnlineNet.BodyStatesReceived
+        int witnesses = OnlineNet.BodyWitnessesSent
+        int snaps = OnlineNet.GameplayBodies.SnapCount
+
+        OnlineClientShutdown(world)
+
+        bool ok = connected && encrypted && InCoopInstance && bodies >= 1 && ownerChanges >= 2 && sawLocalOwner && snaps == 0 && (maxCrateMoved > 0.15 || statesSent >= 1 || statesRecv >= 1)
+        string summary = (ok ? "PHYSICS_SMOKE_OK" | "PHYSICS_SMOKE_FAILED") + " netId=" + QuaxelUi.FormatInt((int)NetClientId) + " encrypted=" + (encrypted ? "1" | "0") + " bodies=" + QuaxelUi.FormatInt(bodies) + " ownerChanges=" + QuaxelUi.FormatInt(ownerChanges) + " sawOwn=" + (sawLocalOwner ? "1" | "0") + " sent=" + QuaxelUi.FormatInt(statesSent) + " recv=" + QuaxelUi.FormatInt(statesRecv) + " witness=" + QuaxelUi.FormatInt(witnesses) + " snaps=" + QuaxelUi.FormatInt(snaps) + " movedCm=" + QuaxelUi.FormatInt((int)(maxCrateMoved * 100.0))
         Print(summary)
         return ok
     }
