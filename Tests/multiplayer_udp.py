@@ -140,17 +140,17 @@ def main() -> None:
             assert "recordsSaved=2" in srv_out, f"Records were not saved back:\n{srv_out}"
             # Both registered; client 1's injected user name was refused first.
             assert "registered=2" in srv_out and "accountsRefused=1" in srv_out, f"Accounts were not registered as expected:\n{srv_out}"
-            acc = Path(tmp) / "accounts"
-            assert any(acc.glob("accounts.*.bin")), "No accounts file was written"
-            blob = b"".join(f.read_bytes() for f in acc.glob("accounts.*.bin"))
-            assert b"feathers and ash" not in blob, "A password reached the accounts file"
+            db_path = Path(tmp) / "records" / "ledger.db"
+            assert db_path.exists() and db_path.stat().st_size > 0, "No ledger SQLite database was written"
+            blob = db_path.read_bytes()
+            assert b"feathers and ash" not in blob, "A password reached the ledger database"
             assert server_key not in srv_out.replace("public key " + server_key, ""), "Key printed unexpectedly"
             pepper = [l.split("=", 1)[1] for l in env_text.splitlines() if l.startswith("PASSWORD_PEPPER=")][0]
             for out in (srv_out,):
                 assert pepper not in out, "The pepper reached the server's output"
             # Client 1 moved an item in her bag: the server did both actions again.
             assert "itemActions=2 itemActionsRefused=0" in srv_out, f"Server did not do the item actions:\n{srv_out}"
-            assert list((Path(tmp) / "records").glob("*.rec")), "No record files on disk"
+            assert "auditClean=1" in srv_out, f"Ledger audit was not clean on shutdown:\n{srv_out}"
             # The log says who came, who registered and why a request was refused,
             # and never holds a password or an email address.
             assert srv_out.count("HellfeatherServer: joined: client ") >= 2, f"Joins were not logged:\n{srv_out}"
@@ -163,8 +163,9 @@ def main() -> None:
             assert "character refused (BadName)" in srv_out, f"The bad nickname was not refused:\n{srv_out}"
             assert 'playing: Wren "SmokeOne"' in srv_out and 'playing: Wren "SmokeTwo"' in srv_out, f"Nobody played a character:\n{srv_out}"
             assert 'hero=Wren "SmokeOne" names=1' in c1_out and 'hero=Wren "SmokeTwo" names=1' in c2_out, f"Nicknames did not reach the clients:\n{c1_out}\n{c2_out}"
-            roster = Path(tmp) / "accounts"
-            assert any(roster.glob("roster.*.bin")), "No roster file was written"
+            # Operator --audit CLI confirms the SQLite ledger is clean after shutdown.
+            audit_proc = subprocess.run([str(SERVER_EXE), "--db", f"sqlite:{db_path}", "--audit"], cwd=str(ROOT), capture_output=True, text=True, timeout=30)
+            assert audit_proc.returncode == 0 and "audit clean=1" in audit_proc.stdout, f"Ledger --audit failed:\n{audit_proc.stdout}\n{audit_proc.stderr}"
 
             c1_line = next(l for l in c1_out.splitlines() if "NET_SMOKE_OK" in l)
             c2_line = next(l for l in c2_out.splitlines() if "NET_SMOKE_OK" in l)

@@ -13,8 +13,17 @@ HellfeatherRemoteAvatar
     int RootNode
     int LowerNode
     int UpperNode
+    uint16 ActiveEmoteId
+    double EmoteUntilSec
     HellfeatherWardrobe Wardrobe
     HellfeatherCharacterAnim Anim
+}
+
+HellfeatherHubChatLine
+{
+    QuaxelChatScope Scope = QuaxelChatScope.Hub
+    string Text = ""
+    double ExpiresSec
 }
 
 HellfeatherOnlineClient
@@ -25,6 +34,15 @@ HellfeatherOnlineClient
     string DesyncDumpPath = ".duck/last-desync.json"
     QuaxelPredictedBreakLog PredictedBreaks
     HellfeatherRemoteAvatar [] Remotes
+    HellfeatherHubChatLine [] ChatFeed
+    uint16 LocalEmoteId
+    double LocalEmoteUntilSec
+    QuaxelPartyStatePacket PartyState
+    int HubSpawnsReceived
+    int HubDespawnsReceived
+    int HubChatsReceived
+    int HubEmotesReceived
+    int HubCircleUpdatesReceived
     bool Active
     long Freq
     long OriginTicks
@@ -236,12 +254,41 @@ HellfeatherOnlineClient
         Remotes[slot].RootNode = root
         Remotes[slot].LowerNode = lower
         Remotes[slot].UpperNode = Remotes[slot].Wardrobe.UpperNode
+        Remotes[slot].ActiveEmoteId = (uint16)0
+        Remotes[slot].EmoteUntilSec = 0.0
         Remotes[slot].Anim.Initialize(vec3(pose.FacingX, 0.0, pose.FacingZ))
         Remotes[slot].Anim.LowerPose = lowerPose
         Remotes[slot].Anim.UpperPose = upperPose
         Remotes[slot].Anim.LowerDressed = lowerDressed
         Remotes[slot].Anim.UpperDressed = upperDressed
         return slot
+    }
+
+    DespawnRemoteAvatar(QuaxelWorld& world, uint32 netId)
+    {
+        int slot = FindRemoteAvatarSlot(netId)
+        if slot < 0 { return }
+        if Remotes[slot].RootNode > 0 && world.Exists(Remotes[slot].RootNode) {
+            world.DestroyNode(Remotes[slot].RootNode)
+        }
+        Remotes[slot].Active = false
+        Remotes[slot].NetId = (uint32)0
+        Remotes[slot].RootNode = 0
+        Remotes[slot].LowerNode = 0
+        Remotes[slot].UpperNode = 0
+        Remotes[slot].ActiveEmoteId = (uint16)0
+        Remotes[slot].EmoteUntilSec = 0.0
+    }
+
+    AddChatLine(QuaxelChatScope scope, string sender, string body, double nowSec)
+    {
+        string prefix = scope == QuaxelChatScope.Local ? "[Say] " | (scope == QuaxelChatScope.Party ? "[Party] " | "[Hub] ")
+        HellfeatherHubChatLine line
+        line.Scope = scope
+        line.Text = prefix + sender + ": " + body
+        line.ExpiresSec = nowSec + 12.0
+        ChatFeed += line
+        while ChatFeed.Len > (long)12 { ChatFeed -= [0] }
     }
 
     DespawnMissingAvatars(QuaxelWorld& world)
@@ -287,6 +334,16 @@ HellfeatherOnlineClient
 #{
     // Name plates hang this far over a player's feet, in world units.
     #float PlateHeight = 2.15
+
+    string EmoteLabel(uint16 emoteId)
+    {
+        if emoteId == (uint16)1 { return "*waves*" }
+        if emoteId == (uint16)2 { return "*cheers*" }
+        if emoteId == (uint16)3 { return "*salutes*" }
+        if emoteId == (uint16)4 { return "*beckons*" }
+        if emoteId == (uint16)5 { return "*laughs*" }
+        return "*emote #" + QuaxelUi.FormatInt((int)emoteId) + "*"
+    }
 }
 
 // A live connection passed from the run that ends to the next one (Main):
@@ -763,6 +820,82 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                         }
                     }
                 }
+            } else if rel.Kind == QuaxelPacketKind.EntitySpawn {
+                QuaxelHubSpawnEvent sp
+                if QuaxelHubCodec.DecodeSpawn(rel.Data, rel.Length, sp) {
+                    OnlineNet.HubSpawnsReceived++
+                    if sp.NetId != (uint32)0 && sp.NetId != OnlineNet.Client.LocalNetId {
+                        QuaxelNetMoveState spawnMove
+                        spawnMove.Position = sp.Position
+                        spawnMove.Yaw = sp.Yaw
+                        OnlineNet.Client.RemoteEntities.PushRemoteMoveState(sp.NetId, CurrentTick, nowSec, spawnMove)
+                        if !OnlineWorldless() {
+                            vec3 grounded = vec3(sp.Position.X, Terrain.GroundY(sp.Position.X, sp.Position.Z) + PlayerRadius(), sp.Position.Z)
+                            OnlineNet.EnsureRemoteAvatar(world, sp.NetId, grounded, PlayerRadius())
+                        }
+                    }
+                }
+            } else if rel.Kind == QuaxelPacketKind.EntityDespawn {
+                QuaxelHubDespawnEvent ds
+                if QuaxelHubCodec.DecodeDespawn(rel.Data, rel.Length, ds) {
+                    OnlineNet.HubDespawnsReceived++
+                    OnlineNet.Client.RemoteEntities.RemoveRemote(ds.NetId)
+                    OnlineNet.DespawnRemoteAvatar(world, ds.NetId)
+                }
+            } else if rel.Kind == QuaxelPacketKind.ChatMessage {
+                QuaxelChatMessage chatMsg
+                if QuaxelHubCodec.DecodeChat(rel.Data, rel.Length, chatMsg) {
+                    OnlineNet.HubChatsReceived++
+                    string sender = ""
+                    if chatMsg.SenderNetId == OnlineNet.Client.LocalNetId {
+                        sender = Length(Nickname) > 0 ? Nickname | "You"
+                    } else {
+                        sender = OnlineNet.NameOf(chatMsg.SenderNetId)
+                        if Length(sender) == 0 { sender = "Player#" + QuaxelUi.FormatInt((int)chatMsg.SenderNetId) }
+                    }
+                    string text = QuaxelHubCodec.ChatText(chatMsg)
+                    OnlineNet.AddChatLine(chatMsg.Scope, sender, text, nowSec)
+                    if OnlineNet.ChatFeed.Len > 0 {
+                        uint col = chatMsg.Scope == QuaxelChatScope.Party ? (uint)0xFF9CE08A | (chatMsg.Scope == QuaxelChatScope.Hub ? (uint)0xFF8CE2FF | HellfeatherConsole.InfoColor)
+                        Console.AddLine(OnlineNet.ChatFeed[(int)OnlineNet.ChatFeed.Len - 1].Text, col)
+                    }
+                }
+            } else if rel.Kind == QuaxelPacketKind.EmoteEvent {
+                QuaxelEmoteEvent em
+                if QuaxelHubCodec.DecodeEmote(rel.Data, rel.Length, em) {
+                    OnlineNet.HubEmotesReceived++
+                    if em.SenderNetId == OnlineNet.Client.LocalNetId {
+                        OnlineNet.LocalEmoteId = em.EmoteId
+                        OnlineNet.LocalEmoteUntilSec = nowSec + 3.0
+                    } else {
+                        int slot = OnlineNet.FindRemoteAvatarSlot(em.SenderNetId)
+                        if slot >= 0 {
+                            OnlineNet.Remotes[slot].ActiveEmoteId = em.EmoteId
+                            OnlineNet.Remotes[slot].EmoteUntilSec = nowSec + 3.0
+                        }
+                    }
+                }
+            } else if rel.Kind == QuaxelPacketKind.Party {
+                QuaxelPartyPacketTag pTag = QuaxelHubCodec.PartyTagOf(rel.Data, rel.Length)
+                if pTag == QuaxelPartyPacketTag.CircleStatus {
+                    QuaxelCircleStatusPacket cst
+                    if QuaxelHubCodec.DecodeCircleStatus(rel.Data, rel.Length, cst) {
+                        OnlineNet.HubCircleUpdatesReceived++
+                        ChalkYard.EnsureCircles()
+                        for ci : 0; ci < cst.Count; ci++ {
+                            int idx = (int)cst.Circles[ci].CircleId - 1
+                            if idx >= 0 && idx < (int)ChalkYard.Circles.Len {
+                                ChalkYard.Circles[idx].ServerOccupiedCount = (int)cst.Circles[ci].MemberCount
+                                ChalkYard.Circles[idx].ServerLaunching = cst.Circles[ci].Launching
+                            }
+                        }
+                    }
+                } else if pTag == QuaxelPartyPacketTag.PartyState {
+                    QuaxelPartyStatePacket pst
+                    if QuaxelHubCodec.DecodePartyState(rel.Data, rel.Length, pst) {
+                        OnlineNet.PartyState = pst
+                    }
+                }
             }
         }
 
@@ -923,30 +1056,55 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     // True when this build knows a server: from --connect or client.env.
     bool OnlineServerSet() { return Length(ConnectHost) > 0 || Length(HellfeatherOnlineServer.Host) > 0 }
 
-    // Each other player's name over her head: Wren "nickname".
+    // Each other player's name over her head: Wren "nickname", plus active emote cues.
     OnlineClientDrawNamePlates(QuaxelUi& ui, QuaxelWorld& world, int windowWidth, int windowHeight)
     {
         if !OnlineNet.Active { return }
         int scale = ui.ScaleFor(windowWidth, windowHeight)
         if scale <= 0 { return }
+        double nowSec = OnlineNet.NowSeconds()
         for i : 0; i < OnlineNet.Remotes.Len; i++ {
             if !OnlineNet.Remotes[i].Active { continue }
             int root = OnlineNet.Remotes[i].RootNode
             if root <= 0 || !world.Exists(root) { continue }
             string nick = OnlineNet.NameOf(OnlineNet.Remotes[i].NetId)
-            if Length(nick) == 0 { continue }
+            bool showEmote = OnlineNet.Remotes[i].ActiveEmoteId != (uint16)0 && nowSec <= OnlineNet.Remotes[i].EmoteUntilSec
+            if Length(nick) == 0 && !showEmote { continue }
             // Her root stands a player's radius over her feet.
             vec3 head = world.GetPosition(root) + vec3(0.0, HellfeatherOnlineClient.PlateHeight - PlayerRadius(), 0.0)
             int sx = 0
             int sy = 0
             if !ShotWorldToScreen(world, head, windowWidth, windowHeight, sx, sy) { continue }
-            string label = HellfeatherNames.Full(nick)
-            int textWide = (int)Length(label) * 6 - 1
-            int gx = sx / scale - textWide / 2
-            int gy = sy / scale - 11
-            ui.OverlayRect(gx - 3, gy - 2, textWide + 6, 11, 0xB0100C0B)
-            ui.OverlayRect(gx - 3, gy + 8, textWide + 6, 1, 0xFF6A5236)
-            ui.OverlayText(gx, gy, label, 0xFFE8D8B0)
+            int baseGy = sy / scale - 11
+            if Length(nick) > 0 {
+                string label = HellfeatherNames.Full(nick)
+                int textWide = (int)Length(label) * 6 - 1
+                int gx = sx / scale - textWide / 2
+                ui.OverlayRect(gx - 3, baseGy - 2, textWide + 6, 11, 0xB0100C0B)
+                ui.OverlayRect(gx - 3, baseGy + 8, textWide + 6, 1, 0xFF6A5236)
+                ui.OverlayText(gx, baseGy, label, 0xFFE8D8B0)
+            }
+            if showEmote {
+                string emText = HellfeatherOnlineClient.EmoteLabel(OnlineNet.Remotes[i].ActiveEmoteId)
+                int emWide = (int)Length(emText) * 6 - 1
+                int ex = sx / scale - emWide / 2
+                int ey = baseGy - 13
+                ui.OverlayRect(ex - 3, ey - 2, emWide + 6, 11, 0xCC12202E)
+                ui.OverlayText(ex, ey, emText, 0xFF8CE2FF)
+            }
+        }
+        if OnlineNet.LocalEmoteId != (uint16)0 && nowSec <= OnlineNet.LocalEmoteUntilSec && PlayerPlaced {
+            vec3 localHead = PlayerPlace.Position + vec3(0.0, HellfeatherOnlineClient.PlateHeight - PlayerRadius(), 0.0)
+            int lx = 0
+            int ly = 0
+            if ShotWorldToScreen(world, localHead, windowWidth, windowHeight, lx, ly) {
+                string emText = HellfeatherOnlineClient.EmoteLabel(OnlineNet.LocalEmoteId)
+                int emWide = (int)Length(emText) * 6 - 1
+                int ex = lx / scale - emWide / 2
+                int ey = ly / scale - 16
+                ui.OverlayRect(ex - 3, ey - 2, emWide + 6, 11, 0xCC12202E)
+                ui.OverlayText(ex, ey, emText, 0xFFF2D078)
+            }
         }
     }
 
@@ -957,6 +1115,117 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if ShowNetOverlay && OnlineNet.Desync.RecentCount() > 0 {
             OnlineNet.Desync.DrawInspector(ui, 8, 86)
         }
+        if !OnlineNet.Active { return }
+        int scale = ui.ScaleFor(windowWidth, windowHeight)
+        if scale <= 0 { scale = 1 }
+        int gridW = windowWidth / scale
+        int gridH = windowHeight / scale
+        double nowSec = OnlineNet.NowSeconds()
+
+        // Lightweight HUD chat feed (bottom-left above the action bar).
+        if OnlineNet.ChatFeed.Len > (long)0 {
+            int [] visibleIdx
+            for i : 0; i < (int)OnlineNet.ChatFeed.Len; i++ {
+                if Console.Open || nowSec <= OnlineNet.ChatFeed[i].ExpiresSec { visibleIdx += i }
+            }
+            int showCount = (int)visibleIdx.Len
+            if showCount > 6 { showCount = 6 }
+            if showCount > 0 {
+                int start = (int)visibleIdx.Len - showCount
+                int maxChars = 0
+                for k : start; k < (int)visibleIdx.Len; k++ {
+                    int n = (int)Length(OnlineNet.ChatFeed[visibleIdx[k]].Text)
+                    if n > maxChars { maxChars = n }
+                }
+                int boxW = Math.Min(gridW - 16, maxChars * 6 + 10)
+                int boxH = showCount * 10 + 6
+                int boxX = 8
+                int boxY = Math.Max(8, gridH - 58 - boxH)
+                ui.OverlayRect(boxX, boxY, boxW, boxH, 0x9C0D0C0E)
+                int cy = boxY + 3
+                for k : start; k < (int)visibleIdx.Len; k++ {
+                    HellfeatherHubChatLine cl = OnlineNet.ChatFeed[visibleIdx[k]]
+                    uint col = cl.Scope == QuaxelChatScope.Party ? (uint)0xFF9CE08A | (cl.Scope == QuaxelChatScope.Hub ? (uint)0xFF8CE2FF | (uint)0xFFE8E4D8)
+                    ui.OverlayText(boxX + 5, cy, cl.Text, col)
+                    cy += 10
+                }
+            }
+        }
+
+        // Compact Party Roster badge (top-right) when in a party.
+        if OnlineNet.PartyState.PartyId != (uint32)0 && OnlineNet.PartyState.MemberCount > 0 {
+            string hdr = "Party #" + QuaxelUi.FormatInt((int)OnlineNet.PartyState.PartyId) + " (Act " + QuaxelUi.FormatInt((int)OnlineNet.PartyState.ActNumber) + ") " + QuaxelUi.FormatInt(OnlineNet.PartyState.MemberCount) + "/4" + (OnlineNet.PartyState.Launching ? " [GO]" | "")
+            int maxChars = (int)Length(hdr)
+            string [] rows
+            for m : 0; m < OnlineNet.PartyState.MemberCount; m++ {
+                QuaxelPartyMemberView mv = OnlineNet.PartyState.Members[m]
+                string who = mv.NetId == OnlineNet.Client.LocalNetId ? (Length(Nickname) > 0 ? Nickname | "You") | OnlineNet.NameOf(mv.NetId)
+                if Length(who) == 0 { who = "Hero#" + QuaxelUi.FormatInt((int)mv.NetId) }
+                string tag = mv.QuestStatus == QuaxelQuestCreditStatus.Counts ? "[Counts]" | "[Help]"
+                string row = (mv.IsLeader ? "* " | "  ") + who + " " + tag
+                if (int)Length(row) > maxChars { maxChars = (int)Length(row) }
+                rows += row
+            }
+            int pw = maxChars * 6 + 10
+            int ph = (1 + (int)rows.Len) * 10 + 6
+            int px = Math.Max(8, gridW - pw - 8)
+            int py = 8
+            ui.OverlayRect(px, py, pw, ph, 0xB80D1622)
+            ui.OverlayRect(px, py + ph, pw, 1, 0xFF4C8AB8)
+            ui.OverlayText(px + 5, py + 3, hdr, 0xFF8CE2FF)
+            for m : 0; m < (int)rows.Len; m++ {
+                uint rCol = OnlineNet.PartyState.Members[m].QuestStatus == QuaxelQuestCreditStatus.Counts ? (uint)0xFF9CE08A | (uint)0xFFD0C4A0
+                ui.OverlayText(px + 5, py + 13 + m * 10, rows[m], rCol)
+            }
+        }
+    }
+
+    bool OnlineSendChat(QuaxelChatScope scope, string text)
+    {
+        if !OnlineNet.Active || OnlineNet.Client.State != QuaxelNetConnectionState.Connected { return false }
+        QuaxelChatMessage msg = QuaxelHubCodec.MakeChat(scope, OnlineNet.Client.LocalNetId, OnlineNet.PartyState.PartyId, CurrentTick, text)
+        uint8 [256] buf
+        int len = 0
+        if !QuaxelHubCodec.EncodeChat(msg, buf, len) { return false }
+        OnlineNet.Client.SendReliable(QuaxelPacketKind.ChatMessage, buf, len)
+        QuaxelPacketOutbox out
+        OnlineNet.Client.FlushReliableUdp(OnlineNet.NowSeconds(), out)
+        OnlineNet.FlushOutbox(out)
+        return true
+    }
+
+    bool OnlineSendEmote(uint16 emoteId)
+    {
+        if !OnlineNet.Active || OnlineNet.Client.State != QuaxelNetConnectionState.Connected { return false }
+        QuaxelEmoteEvent ev
+        ev.SenderNetId = OnlineNet.Client.LocalNetId
+        ev.EmoteId = emoteId
+        ev.StartTick = CurrentTick
+        uint8 [256] buf
+        int len = 0
+        if !QuaxelHubCodec.EncodeEmote(ev, buf, len) { return false }
+        OnlineNet.Client.SendReliable(QuaxelPacketKind.EmoteEvent, buf, len)
+        QuaxelPacketOutbox out
+        OnlineNet.Client.FlushReliableUdp(OnlineNet.NowSeconds(), out)
+        OnlineNet.FlushOutbox(out)
+        return true
+    }
+
+    bool OnlineSendPartyOp(QuaxelPartyOp op, uint64 targetId, uint32 actNumber)
+    {
+        if !OnlineNet.Active || OnlineNet.Client.State != QuaxelNetConnectionState.Connected { return false }
+        QuaxelPartyRequest req
+        req.Op = op
+        req.TargetId = targetId
+        req.ActNumber = actNumber
+        uint8 [256] buf
+        int len = 0
+        if !QuaxelHubCodec.EncodePartyRequest(req, buf, len) { return false }
+        OnlineNet.Client.SendReliable(QuaxelPacketKind.Party, buf, len)
+        QuaxelPacketOutbox out
+        OnlineNet.Client.FlushReliableUdp(OnlineNet.NowSeconds(), out)
+        OnlineNet.FlushOutbox(out)
+        return true
     }
 
     vec3 OnlineRenderOffset()
@@ -1007,10 +1276,12 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         QuaxelInputState input
         QuaxelKey moveKey = (NetClientId % (uint32)2) == (uint32)1 ? QuaxelKey.S | QuaxelKey.W
         bool sawRemoteRun = false
+        int peakRemotes = 0
         float maxRemoteDist = 0.0
         vec3 firstRemotePos = vec3(0.0, 0.0, 0.0)
         bool hasFirstRemote = false
         bool sentTalk = false
+        bool sentHubChat = false
         bool askedAccount = false
         bool askedRoster = false
         bool triedBadName = false
@@ -1150,6 +1421,11 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                             if movedToX >= 0 && Inventory.Items.Drop(movedToX, movedToY) { LogItemAction(HellfeatherItemActionKind.Drop, movedToX, movedToY) }
                         }
                     }
+                    if NetClientId == (uint32)1 && stepped >= 40 && !sentHubChat {
+                        sentHubChat = true
+                        OnlineSendChat(QuaxelChatScope.Hub, "hello hub")
+                        OnlineSendEmote((uint16)1)
+                    }
                     if NetClientId == (uint32)1 && stepped >= 30 && !sentTalk {
                         sentTalk = true
                         HellfeatherQuestSignal talk
@@ -1170,6 +1446,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 if NetClientId == (uint32)2 && TravelPending() { RunPendingTravel(world) }
                 Simulate(world, input, 1)
                 stepped++
+                int curRemotes = OnlineNet.ActiveRemoteAvatarCount()
+                if curRemotes > peakRemotes { peakRemotes = curRemotes }
                 for i : 0; i < OnlineNet.Remotes.Len; i++ {
                     if !OnlineNet.Remotes[i].Active { continue }
                     vec3 rPos = world.GetPosition(OnlineNet.Remotes[i].RootNode)
@@ -1193,7 +1471,10 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         OnlineClientDrawOverlay(ui, 960, 540)
         ui.Layout(960, 540, 0, 0, false)
         int overlayCmds = ui.CommandCount
-        int remoteCount = OnlineNet.ActiveRemoteAvatarCount()
+        int remoteCount = peakRemotes
+        int hubSpawns = OnlineNet.HubSpawnsReceived
+        int hubChats = OnlineNet.HubChatsReceived
+        int hubEmotes = OnlineNet.HubEmotesReceived
         uint32 localNetId = OnlineNet.Client.LocalNetId
         bool connected = OnlineNet.Client.State == QuaxelNetConnectionState.Connected
         bool encrypted = OnlineNet.Client.Cipher.Ready
@@ -1219,7 +1500,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 
         bool breakSynced = NetClientId == (uint32)1 ? (breaksApplied + breaksDeduped >= 1) | (breaksApplied >= 1 && hashMatches >= 1)
         bool ok = connected && encrypted && localNetId > (uint32)0 && remoteCount >= 1 && maxRemoteDist > 0.5 && sawRemoteRun && overlayCmds > 5 && breakSynced && records == 1 && itemKept && accountOk && namedOk
-        string summary = (ok ? "NET_SMOKE_OK" | "NET_SMOKE_FAILED") + " netId=" + QuaxelUi.FormatInt((int)localNetId) + " encrypted=" + (encrypted ? "1" | "0") + " remotes=" + QuaxelUi.FormatInt(remoteCount) + " remoteMovedCm=" + QuaxelUi.FormatInt((int)(maxRemoteDist * 100.0)) + " sawRemoteRun=" + (sawRemoteRun ? "1" | "0") + " breaksApplied=" + QuaxelUi.FormatInt(breaksApplied) + " hashMatches=" + QuaxelUi.FormatInt(hashMatches) + " chunkResyncs=" + QuaxelUi.FormatInt(chunkResyncs) + " overlayCmds=" + QuaxelUi.FormatInt(overlayCmds) + " record=" + QuaxelUi.FormatInt(records) + " itemsSent=" + QuaxelUi.FormatInt(itemsSent) + " itemCorrections=" + QuaxelUi.FormatInt(corrections) + " level=" + QuaxelUi.FormatInt(level) + " account=" + (accountOk ? Account.PlayingAs | "none") + " hero=" + HeroName() + " names=" + QuaxelUi.FormatInt(namesKnown) + " rosterSent=" + QuaxelUi.FormatInt(OnlineNet.RosterRequestsSent) + " groundsMatched=" + QuaxelUi.FormatInt(GroundCheck.Matched)
+        string summary = (ok ? "NET_SMOKE_OK" | "NET_SMOKE_FAILED") + " netId=" + QuaxelUi.FormatInt((int)localNetId) + " encrypted=" + (encrypted ? "1" | "0") + " remotes=" + QuaxelUi.FormatInt(remoteCount) + " remoteMovedCm=" + QuaxelUi.FormatInt((int)(maxRemoteDist * 100.0)) + " sawRemoteRun=" + (sawRemoteRun ? "1" | "0") + " breaksApplied=" + QuaxelUi.FormatInt(breaksApplied) + " hashMatches=" + QuaxelUi.FormatInt(hashMatches) + " chunkResyncs=" + QuaxelUi.FormatInt(chunkResyncs) + " overlayCmds=" + QuaxelUi.FormatInt(overlayCmds) + " record=" + QuaxelUi.FormatInt(records) + " itemsSent=" + QuaxelUi.FormatInt(itemsSent) + " itemCorrections=" + QuaxelUi.FormatInt(corrections) + " level=" + QuaxelUi.FormatInt(level) + " account=" + (accountOk ? Account.PlayingAs | "none") + " hero=" + HeroName() + " names=" + QuaxelUi.FormatInt(namesKnown) + " rosterSent=" + QuaxelUi.FormatInt(OnlineNet.RosterRequestsSent) + " groundsMatched=" + QuaxelUi.FormatInt(GroundCheck.Matched) + " hubSpawns=" + QuaxelUi.FormatInt(hubSpawns) + " hubChats=" + QuaxelUi.FormatInt(hubChats) + " hubEmotes=" + QuaxelUi.FormatInt(hubEmotes)
         Print(summary)
         return ok
     }

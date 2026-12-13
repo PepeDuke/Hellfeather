@@ -18,6 +18,7 @@ Issues found during testing:
 [] we need tutorial event for edda after you turn in the fethers saying that you can talk to her in the future and trade with her for fethers,  again as all the other tutorial only once
 [] in the millrace undercroft there should not be enemies spawning directly around the stairs
 [] crow string should have shorter range from the palyer
+[] add brakeble props tat are relvant (think what would make in that zone sense look at the story.md) to that zone that have 3 tiers and each tair has a procentige chance to drop loot.
 
 
 
@@ -58,6 +59,20 @@ Rune System re-work:
 			    cold snap 2x1 - [cold tag] the skill explosdes on impact with 6 unit AOE (sphere not squere) using 15% of the skill cold damage, the exlosion leaves on the ground snow effect that slows enmies 				 by 20% this should be done using de-buff and it should not stuck
 			meta slots (this is special rune that can be opend - using right click in a window and it has it's own inventory):
 				skill rune - 2x2 -> 4x4 slots - is able to hold only single active rune (same rune can be added mltiple time but no other active one), we add add support skills there also, and on the master 	rune bord it will result in -> rune of that skill and it should work with other runes on that bord as if it would be that skill normally but it already has the porwe and supports form the meta slots.
+
+
+
+Combo System:
+	make the combo system better: firt each carged up attack need to be bespoke like a combo finisher not just dmg buff (so difffent animation, effects, sound effects think of it as better version of the base abilty).
+	send reward abilty switching when you do one finisher you can shortly after do abilty of the same category that will allso keep the charged up -> example A1 -> 1, 2, 3, [4] A2 -> [1], [] means the finisher so we ecorige the comboing in soft way. wen we reach the finisher the abilty should glow all in the category. the mutpile finisher comboig has 3 charges, we can also show that visualy by changing the build up icons to gold and then removing the charges from it. it nees to be always diffrent abilty so A1 -> 1, 2, 3, [4], 5, but we can do A1 -> 1, 2, 3, [4] A2 -> [1] A1 -> [1]
+
+Rune crafting:
+	basic rune crafting:
+		tab 2 combine: for now lets for 6 tiers (each tier should change the "Back" stone of the rune make it more "fixed" so 1 tier one rune sotne is clearlly craked and the tier 6 is pristien with gold embostment or something like that so it is simply by lookin at the rune noticilbe the tier, it tool tip use simple T1 -> T6 in non verboese way) of base runes and we can just join them 3 -> 1 to upgrade them,
+		tab 1 craft: to make rune from we use blank rune and thread. to craft the rune we should have mini game where you have like 9x9 board (of pixels) and you Draw the symbol, there should be a like a set of sybols that you know (already, hald in inventory) that you can click on and it lays over the 9x9 sami-trasparent layout of the rune (or you can free hand it). if you want to add pixel you use the hit the green line in the moving ampule (timing minigame), so you click wave button (make bespoke icon) to "draw" and you click and you play the minigame, the whole rune need like 80% qulity to be "correct" and if the rune was crafted to the 100% qulity it should get 5% power buff and tag [well made].
+
+	so we need maybe expand the qust in act 2 to get the blank runes to also get the thread, and have tutorial in a way to make the rune crtafting (USE EXISTING SINGLE SHOT TUTORIALS), and part of the qust should be to sucussfuly craft the A rune of any kind.
+
 
 
 

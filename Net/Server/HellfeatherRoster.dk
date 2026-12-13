@@ -28,6 +28,9 @@ HellfeatherRoster
     uint64 NextId = (uint64)4294967296
     uint64 Generation
     string Folder = ""
+    // Optional Duck Standard/DB URL ("sqlite:Data/ledger.db" or "postgres://...").
+    string DbUrl = ""
+    -DbConnection* Db :: null
     int Created
     int DeletedCount
 
@@ -149,8 +152,87 @@ HellfeatherRoster
 
     string FilePath(int which) { return Folder + (which == 0 ? "/roster.a.bin" | "/roster.b.bin") }
 
+    -bool EnsureDbOpen()
+    {
+        if Length(DbUrl) == 0 { return false }
+        existing : Db
+        if existing && existing.IsOpen() { return true }
+        string err = ""
+        conn :: QuaxelLedgerStore.OpenShared(DbUrl, err)
+        if !conn { return false }
+        this.Db :: conn
+        return true
+    }
+
+    CloseDatabase()
+    {
+        c : Db
+        if c { c.Close() }
+        this.Db = null
+    }
+
+    -bool SaveToDb()
+    {
+        if !EnsureDbOpen() { return false }
+        db : Db
+        if db.Execute("BEGIN") < 0 { return false }
+        bool ok = true
+        for c : Characters {
+            stmt :: db.Prepare("INSERT INTO roster_characters (character_id, account_id, nickname, created_sec, deleted) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE account_id = VALUES(account_id), nickname = VALUES(nickname), deleted = VALUES(deleted)")
+            if !stmt.IsReady() {
+                ok = false
+                break
+            }
+            stmt.AddLong((long)c.CharacterId)
+            stmt.AddLong((long)c.AccountId)
+            stmt.AddString(c.Nickname)
+            stmt.AddLong(c.CreatedSeconds)
+            stmt.AddBool(c.Deleted)
+            if stmt.Execute() < 0 {
+                ok = false
+                break
+            }
+        }
+        if ok && db.Execute("COMMIT") >= 0 { return true }
+        db.Execute("ROLLBACK")
+        return false
+    }
+
+    -bool LoadFromDb()
+    {
+        if !EnsureDbOpen() { return false }
+        db : Db
+        Characters.Clear()
+        NextId = (uint64)4294967296
+        rows :: db.Query("SELECT character_id, account_id, nickname, created_sec, deleted FROM roster_characters ORDER BY character_id")
+        while rows.Next() {
+            HellfeatherRosterCharacter c
+            c.CharacterId = (uint64)rows.GetLong(0)
+            c.AccountId = (uint64)rows.GetLong(1)
+            c.Nickname = rows.GetString(2)
+            c.CreatedSeconds = rows.GetLong(3)
+            c.Deleted = rows.GetBool(4)
+            Characters += c
+            if c.CharacterId >= NextId { NextId = c.CharacterId + (uint64)1 }
+        }
+        if rows.Failed() { return false }
+
+        // One-time migration from legacy roster.a/b.bin when DB is empty.
+        if Characters.Len == 0 && Length(Folder) > 0 {
+            int which = NewestFile()
+            if which >= 0 {
+                uint8 [] bytes
+                if QuaxelFiles.ReadBytes(FilePath(which), bytes) && Restore(bytes) {
+                    SaveToDb()
+                }
+            }
+        }
+        return true
+    }
+
     bool Save()
     {
+        if Length(DbUrl) > 0 { return SaveToDb() }
         if Length(Folder) == 0 { return true }
         Generation = Generation + (uint64)1
         uint8 [] bytes
@@ -177,6 +259,7 @@ HellfeatherRoster
     // Loads the newest good copy. True when there was none (a new server) or it loaded.
     bool Load()
     {
+        if Length(DbUrl) > 0 { return LoadFromDb() }
         if Length(Folder) == 0 { return true }
         int which = NewestFile()
         if which < 0 { return true }
