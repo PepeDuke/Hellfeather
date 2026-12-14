@@ -10,6 +10,11 @@ HellfeatherQuestService
     int TalksAccepted
     int TalksRefused
     int StepsMoved
+    // Replies played in a player's own game (OnReply): offered in the
+    // conversation there, or not, and how many the story carried out.
+    int RepliesOffered
+    int RepliesNotOffered
+    int RepliesPlayed
 
     // Defines Hellfeather's quests in the ledger. False if the game's enemy
     // table lacks a kind a quest needs.
@@ -49,7 +54,47 @@ HellfeatherQuestService
         return moved
     }
 
-    bool SubjectInReach(HellfeatherSim& game, uint32 subject, vec3 position)
+    // A reply a player chose, checked and played in her own game (her area,
+    // Replies.dk). The subject must stand in reach, as for OnTalk. The ledger
+    // hears it as before and decides quest credit. The server's copy of her
+    // plays the reply when the conversation it would show her there offers
+    // it, or when the ledger moved a step for it (her copy can lag behind her
+    // client where items come from outside the server, such as feathers
+    // picked up). Played says whether the copy took it, so her record changes.
+    // Returns how many quests moved.
+    int OnReply(HellfeatherSim& game, QuaxelWorld& world, QuaxelLedgerService& ledger, uint64 characterId, vec3 position, QuaxelQuestTalk talk, bool& played)
+    {
+        played = false
+        if !Ready || characterId == (uint64)0 { return 0 }
+        int spot = SpotInReach(game, talk.Subject, position)
+        if spot < 0 || talk.Choice > (uint32)HellfeatherReply.Max.Value || !IsValid((HellfeatherReply)(int)talk.Choice) {
+            TalksRefused++
+            return 0
+        }
+        HellfeatherReply reply = (HellfeatherReply)(int)talk.Choice
+        TalksAccepted++
+        // Opening the conversation is talking to them, and what that changes
+        // is kept even when the reply is a farewell.
+        bool offered = game.ReplyOffered(world, spot, reply)
+        if offered { RepliesOffered++ }
+        else { RepliesNotOffered++ }
+        HellfeatherQuestSignal signal
+        signal.Kind = HellfeatherQuestSignalKind.Talk
+        signal.Subject = talk.Subject
+        signal.Choice = talk.Choice
+        int moved = HellfeatherQuestBook.Feed(ledger, characterId, signal)
+        StepsMoved += moved
+        if offered || moved > 0 {
+            if game.ReplayReply(world, spot, reply) { RepliesPlayed++ }
+            played = true
+        }
+        return moved
+    }
+
+    bool SubjectInReach(HellfeatherSim& game, uint32 subject, vec3 position) { return SpotInReach(game, subject, position) >= 0 }
+
+    // The shown spot with that subject on her level within reach, or -1.
+    int SpotInReach(HellfeatherSim& game, uint32 subject, vec3 position)
     {
         // Allow 1.5 m of horizontal slack beyond People.Reach for network latency
         // (same allowance as OnlineTravel.Slack).
@@ -58,9 +103,9 @@ HellfeatherQuestService
             if !game.People.Spots[i].Shown || game.People.Spots[i].Realm != game.Terrain.Realm { continue }
             if game.SpotSubject((int)i) != subject { continue }
             vec3 feet = game.People.Spots[i].Feet
-            if Math.Hypot(feet.X - position.X, feet.Z - position.Z) <= reach { return true }
+            if Math.Hypot(feet.X - position.X, feet.Z - position.Z) <= reach { return (int)i }
         }
-        return false
+        return -1
     }
 
     // The next step the ledger moved, for the character's client.

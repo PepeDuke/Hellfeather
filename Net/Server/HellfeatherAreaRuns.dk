@@ -20,7 +20,7 @@ HellfeatherAreaRun
     bool Active
     uint32 ClientId
     uint64 CharacterId
-    uint8 LastActionSeq
+    uint32 LastActionSeq
     // Her record's version as this area last read or wrote it.
     uint64 RecordVersion
     float SinceSave
@@ -35,6 +35,16 @@ HellfeatherAreaRun
     int StepCount
     // Last gold amount synced to QuaxelLedger for this character.
     int LastLedgerGold
+    // Her ground (ServerGround.dk): the next drop id, the signature last sent,
+    // whether it must be sent, and the number of the last snapshot.
+    uint32 NextDropId = 1
+    int GroundSign
+    bool GroundToSend
+    uint16 GroundVersion
+    // Steps since the last frame of her area's enemies went to her client,
+    // and the stream those frames are in (HellfeatherFrameHeader.Stream).
+    int FrameSteps
+    uint32 Stream
     // Her rules alone: no screens, sounds, camera or per-player QuaxelWorld.
     HellfeatherSim Game
 }
@@ -54,6 +64,8 @@ HellfeatherAreaRuns
     int ItemActionsRefused
     // Kills the players' areas witnessed, as the server's own copy fought them.
     int KillsWitnessed
+    // Pools seeded from the clock: the system's randomness failed.
+    int RollSeedsFromClock
     // Soft cap on concurrent player areas per server process (--max-players).
     int Limit = HellfeatherAreaRuns.DefaultLimit
     // Seconds spent moving runs out of the list and back, and how many times,
@@ -68,6 +80,10 @@ HellfeatherAreaRuns
     #int Arrived = 1
     #int TripFailed = 2
     #float AutosaveSeconds = 120.0
+    // Steps of her area between frames of its enemies to her client: 20 Hz.
+    #int StepsPerFrame = 3
+    // World units past the distance enemies sleep at that a frame still shows.
+    #float FrameMargin = 4.0
 
     int Count(HellfeatherAreaRuns& areas) { return (int)areas.Runs.Len }
 
@@ -181,6 +197,18 @@ HellfeatherAreaRuns
         if result == 1 { areas.RecordsLoaded++ }
         if result == 2 { areas.RecordsMade++ }
         areas.Opened++
+        // Her enemies come in a stream of this area's own: a new one makes her
+        // client let the old stream's enemies go.
+        areas.Runs[slot].Stream = (uint32)areas.Opened
+        // Her blows' rolls come from a pool of her own, seeded from the
+        // system's randomness and never sent (Sim/HitRolls.dk).
+        uint32 [2] seedBits
+        if !Crypto.Random((byte*)&seedBits[0], 8) {
+            areas.RollSeedsFromClock++
+            seedBits[0] = (uint32)(QuaxelNet.NowTicks() & (long)0x7FFFFFFF)
+            seedBits[1] = (uint32)areas.Opened * (uint32)2654435761
+        }
+        areas.Runs[slot].Game.BeginHitRolls((uint)(seedBits[0] ^ seedBits[1]))
         return slot
     }
 
@@ -206,11 +234,15 @@ HellfeatherAreaRuns
         run.Active = true
         run.ClientId = clientId
         run.CharacterId = characterId
-        run.LastActionSeq = (uint8)0
+        run.LastActionSeq = (uint32)0
         run.RecordVersion = version
         run.SinceSave = 0.0
         run.RecordToSend = true
         run.ItemSeq = (uint16)0
+        // Her ground is sent whole as she joins, even when it is empty.
+        run.GroundSign = 0
+        TrackGround(run)
+        run.GroundToSend = true
         run.StepSeconds = 0.0
         run.WorstStepSeconds = 0.0
         run.StepCount = 0
@@ -224,8 +256,9 @@ HellfeatherAreaRuns
     }
 
     // An item action her client sent, done again in her area. However it
-    // comes out, her client then gets her items as they are here.
-    bool DoItem(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, int slot, HellfeatherItemAction action)
+    // comes out, her client then gets her items as they are here. Gold a
+    // trade moved goes to the ledger.
+    bool DoItem(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, int slot, HellfeatherItemAction action, QuaxelLedgerService& ledger)
     {
         bool done = false
         if IsActive(areas, slot) {
@@ -233,6 +266,8 @@ HellfeatherAreaRuns
             run :: areas.Runs[slot]
             NoteMove(areas, at)
             done = run.Game.DoItemAction(sharedWorld, action)
+            SyncGoldToLedger(run, ledger)
+            TrackGround(run)
             run.ItemSeq = action.Seq
             run.RecordToSend = true
             at = QuaxelNet.NowTicks()
@@ -278,7 +313,85 @@ HellfeatherAreaRuns
         if !IsActive(areas, slot) || !areas.Runs[slot].RecordToSend { return false }
         areas.Runs[slot].RecordToSend = false
         outSeq = areas.Runs[slot].ItemSeq
-        return areas.Runs[slot].Game.WriteRecord(outRecord)
+        // Without the vault's sealed mods: those never leave the server.
+        return areas.Runs[slot].Game.WriteRecordForClient(outRecord)
+    }
+
+    // The ground of her area, when it changed since it was last sent: every
+    // entry with its drop id, place and exact item (ServerGround.dk).
+    bool TakeGroundToSend(HellfeatherAreaRuns& areas, int slot, uint8 []& outGround, uint16& outVersion)
+    {
+        if !IsActive(areas, slot) || !areas.Runs[slot].GroundToSend { return false }
+        areas.Runs[slot].GroundToSend = false
+        areas.Runs[slot].GroundVersion++
+        outVersion = areas.Runs[slot].GroundVersion
+        return areas.Runs[slot].Game.WriteGroundSnapshot(outGround)
+    }
+
+    // For live tests (--area-test-enemies): enemies of the weakest kind in a
+    // ring around where she stands in her area, woken as she comes near like
+    // any others. Returns how many were added.
+    int SpawnTestEnemies(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, int slot, int count, float distance)
+    {
+        if !IsActive(areas, slot) || count <= 0 { return 0 }
+        int added = 0
+        vec3 at = areas.Runs[slot].Game.PlayerPlace.Position
+        for n : 0; n < count; n++ {
+            float angle = (float)n * 6.2831853 / (float)count
+            vec3 spot = at + vec3(Math.Cos(angle) * distance, 0.0, Math.Sin(angle) * distance)
+            if areas.Runs[slot].Game.SpawnTestEnemy(sharedWorld, spot) >= 0 { added++ }
+        }
+        return added
+    }
+
+    // Every StepsPerFrame steps of her area, the frame of its enemies to send
+    // her (Sim/ActorMirror.dk): all of them she could see, nearest first. None
+    // mid-trip. The frame's tick is her area's step count, which only grows.
+    // Her game events, a message at a time: blocks of her coming presses'
+    // rolls first, then the blows of hers the server answered for. False when
+    // none are left.
+    bool TakeGameEvent(HellfeatherAreaRuns& areas, int slot, uint8 [256]& data, int& length)
+    {
+        if !IsActive(areas, slot) || areas.Runs[slot].Game.TripPending { return false }
+        if areas.Runs[slot].Game.TakeRollEvent(areas.Runs[slot].Stream, data, length) { return true }
+        return areas.Runs[slot].Game.TakeHitEvent(data, length)
+    }
+
+    bool TakeActorFrame(HellfeatherAreaRuns& areas, int slot, QuaxelGameDatagram []& out)
+    {
+        if !IsActive(areas, slot) || areas.Runs[slot].Game.TripPending { return false }
+        areas.Runs[slot].FrameSteps++
+        if areas.Runs[slot].FrameSteps < HellfeatherAreaRuns.StepsPerFrame { return false }
+        areas.Runs[slot].FrameSteps = 0
+        uint32 tick = (uint32)areas.Runs[slot].StepCount
+        float radius = areas.Runs[slot].Game.Spawner.Table.Rules.SleepRadius + HellfeatherAreaRuns.FrameMargin
+        vec3 viewer = areas.Runs[slot].Game.PlayerPlace.Position
+        return areas.Runs[slot].Game.WriteActorFrame(areas.Runs[slot].Stream, tick, viewer, radius, areas.Runs[slot].ItemSeq, out) > 0
+    }
+
+    // After anything her area did: what is new on its ground gets a drop id,
+    // and a changed ground is flagged to send. When the ground or what she
+    // carries changed by itself (gold she walked over, a thief), her record
+    // is flagged too.
+    -TrackGround(HellfeatherAreaRun& run)
+    {
+        uint32 next = run.NextDropId
+        run.Game.AssignDropIds(next)
+        run.NextDropId = next
+        int sign = run.Game.GroundSignature()
+        if sign != run.GroundSign {
+            run.GroundSign = sign
+            run.GroundToSend = true
+        }
+    }
+
+    -int CarriedSignature(HellfeatherSim& game)
+    {
+        int sign = game.Inventory.Items.Gold * 31 + game.Inventory.Items.Portals
+        sign = sign * 31 + (int)game.Inventory.Items.Bag.Len
+        for entry : game.Inventory.Items.Bag { sign = sign * 17 + entry.Item.Value + entry.Mods.Amount() }
+        for slot : HellfeatherSlot { sign = sign * 13 + game.Inventory.Items.Equipped[slot].Value }
+        return sign
     }
 
     // The player left: her character is saved, her area stops, and its sim is
@@ -302,7 +415,14 @@ HellfeatherAreaRuns
         long at = QuaxelNet.NowTicks()
         run :: areas.Runs[slot]
         NoteMove(areas, at)
+        int levelBefore = run.Game.Passives.Level.Level
+        int carriedBefore = CarriedSignature(run.Game)
         int moved = StepRun(run, sharedWorld, position, cmd, ledger, fed, kills)
+        // A new level restocks every merchant here; her client gets the
+        // shelves, her level and her experience from her record. So does
+        // what she carries when it changed by itself.
+        if run.Game.Passives.Level.Level != levelBefore || CarriedSignature(run.Game) != carriedBefore { run.RecordToSend = true }
+        TrackGround(run)
         at = QuaxelNet.NowTicks()
         areas.Runs[slot] :: run
         NoteMove(areas, at)
@@ -466,10 +586,11 @@ HellfeatherAreaRuns
         return areas.Runs[slot].Game.Terrain.StepPlayerMove(state, cmd, dt)
     }
 
-    // A reply a player chose, checked in their own area (see
-    // HellfeatherQuestService.OnTalk). When the ledger moves a step, hydrates
-    // her sim from the ledger, applies server-witnessed reply grants, syncs
-    // gold, flags her record to send, and saves immediately.
+    // A reply a player chose, checked and played in their own area (see
+    // HellfeatherQuestService.OnReply): what she said and to whom changes her
+    // copy's story as it does offline, with the reply's grants. When it was
+    // played, hydrates her sim from the ledger, syncs gold, flags her record
+    // to send, and saves immediately.
     int Talk(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, int slot, HellfeatherQuestService& quests, QuaxelLedgerService& ledger, vec3 position, QuaxelQuestTalk talk)
     {
         if !IsActive(areas, slot) { return 0 }
@@ -477,17 +598,19 @@ HellfeatherAreaRuns
         run :: areas.Runs[slot]
         NoteMove(areas, at)
         // Counted by the quest service, like every talk.
-        int moved = quests.OnTalk(run.Game, ledger, run.CharacterId, position, talk)
-        if moved > 0 {
+        bool played = false
+        int moved = quests.OnReply(run.Game, sharedWorld, ledger, run.CharacterId, position, talk, played)
+        if played {
             HellfeatherQuestBook.ApplyLedgerToSim(ledger, run.CharacterId, run.Game)
-            if IsValid((HellfeatherReply)(int)talk.Choice) { run.Game.EarnReply(sharedWorld, (HellfeatherReply)(int)talk.Choice) }
             SyncGoldToLedger(run, ledger)
             run.RecordToSend = true
         }
+        // A reply may lay something at her feet (a reward her bag had no room for).
+        TrackGround(run)
         at = QuaxelNet.NowTicks()
         areas.Runs[slot] :: run
         NoteMove(areas, at)
-        if moved > 0 { SaveSlot(areas, slot, ledger) }
+        if played { SaveSlot(areas, slot, ledger) }
         return moved
     }
 }
@@ -540,7 +663,7 @@ T{
         swing.Buttons = (uint16)QuaxelCommandButtons.Primary
         swing.AimYaw = QuaxelPlayerCommand.QuantizeYaw(0.0)
         for i : 0; i < 600 && areas.Runs[0].Game.Enemies[enemy].Health > 0; i++ {
-            if i % 30 == 0 { swing.ActionSeq = (uint8)((int)swing.ActionSeq + 1) }
+            if i % 30 == 0 { swing.ActionSeq++ }
             HellfeatherAreaRuns.Step(areas, sharedWorld, run, at, swing, ledger)
         }
         T.IsTrue(areas.Runs[0].Game.Enemies[enemy].Health <= 0)
@@ -590,7 +713,7 @@ T{
         HellfeatherItemAction stow
         stow.Seq = (uint16)4
         stow.Kind = HellfeatherItemActionKind.Stow
-        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, sharedWorld, run, stow))
+        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, sharedWorld, run, stow, ledger))
         T.IsTrue(HellfeatherAreaRuns.TakeRecordToSend(areas, run, sent, seq))
         T.AreEqual(seq, (uint16)4)
         // The same character can't play in two areas at once.
@@ -756,5 +879,403 @@ T{
         QuaxelFiles.Remove(dbFile)
         QuaxelFiles.Remove(dbFile + "-wal")
         QuaxelFiles.Remove(dbFile + "-shm")
+    }
+}
+T{
+    // What she said and to whom is played in her server copy and kept in her
+    // record across a restart, as an offline save keeps it: Edda telling her
+    // of the hoard, even when she only says farewell. A reply the
+    // conversation never offered changes nothing, and a reply is granted
+    // once, not again when repeated.
+    TalksAreRememberedInHerRecordAcrossServerRestart()
+    {
+        string dbFile = ".duck/talk-memory-test.db"
+        QuaxelFiles.Remove(dbFile)
+        QuaxelFiles.Remove(dbFile + "-wal")
+        QuaxelFiles.Remove(dbFile + "-shm")
+        string url = "sqlite:" + dbFile
+
+        HellfeatherSim shared()
+        QuaxelModelLibrary* library()
+        QuaxelWorld sharedWorld()
+        sharedWorld.Library = library
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(sharedWorld))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(sharedWorld, shared)
+
+        uint64 hero = (uint64)778
+        {
+            QuaxelLedgerService ledger1
+            T.IsTrue(ledger1.OpenDatabase(url))
+            HellfeatherQuestService quests1
+            T.IsTrue(quests1.Start(shared, ledger1))
+            HellfeatherAreaRuns areas1
+            int slot = HellfeatherAreaRuns.Open(areas1, sharedWorld, tpl, (uint32)1, hero, ledger1)
+            T.AreEqual(slot, 0)
+            T.IsFalse(areas1.Runs[0].Game.Quests.HoardTold)
+
+            // Edda, and only a farewell: no quest moves, but she has been told.
+            int edda = areas1.Runs[0].Game.People.FindPerson(HellfeatherPerson.Edda)
+            T.IsTrue(edda >= 0)
+            vec3 eddaPos = areas1.Runs[0].Game.People.Spots[edda].Feet
+            QuaxelQuestTalk farewell
+            farewell.Subject = HellfeatherQuestIds.Person(HellfeatherPerson.Edda)
+            farewell.Choice = HellfeatherQuestIds.Reply(HellfeatherReply.Leave)
+            T.AreEqual(HellfeatherAreaRuns.Talk(areas1, sharedWorld, slot, quests1, ledger1, eddaPos, farewell), 0)
+            T.IsTrue(areas1.Runs[0].Game.Quests.HoardTold)
+            T.IsTrue(areas1.Runs[0].RecordToSend)
+
+            // Jessa's boots claimed at Edda's: never offered there and no
+            // quest step, so nothing is played and nothing given.
+            QuaxelQuestTalk boots
+            boots.Subject = farewell.Subject
+            boots.Choice = HellfeatherQuestIds.Reply(HellfeatherReply.TakeBoots)
+            int notOfferedBefore = quests1.RepliesNotOffered
+            int playedBefore = quests1.RepliesPlayed
+            T.AreEqual(HellfeatherAreaRuns.Talk(areas1, sharedWorld, slot, quests1, ledger1, eddaPos, boots), 0)
+            T.AreEqual(quests1.RepliesNotOffered, notOfferedBefore + 1)
+            T.AreEqual(quests1.RepliesPlayed, playedBefore)
+            T.IsFalse(areas1.Runs[0].Game.Quests.BootsTaken)
+            T.AreEqual(areas1.Runs[0].Game.Inventory.Items.CountOf(HellfeatherItems.JessasWaterwalkers), 0)
+
+            // Matthew's commission is played once: the story and its 25 gold.
+            int matthew = areas1.Runs[0].Game.People.FindPerson(HellfeatherPerson.Matthew)
+            T.IsTrue(matthew >= 0)
+            vec3 matPos = areas1.Runs[0].Game.People.Spots[matthew].Feet
+            QuaxelQuestTalk commission
+            commission.Subject = HellfeatherQuestIds.Person(HellfeatherPerson.Matthew)
+            commission.Choice = HellfeatherQuestIds.Reply(HellfeatherReply.TakeCommission)
+            T.AreEqual(HellfeatherAreaRuns.Talk(areas1, sharedWorld, slot, quests1, ledger1, matPos, commission), 1)
+            T.AreEqual(areas1.Runs[0].Game.Quests.Moult, 1)
+            T.AreEqual(areas1.Runs[0].Game.Inventory.Items.Gold, 25)
+            // Sent again, it is no longer offered and the ledger has it done.
+            T.AreEqual(HellfeatherAreaRuns.Talk(areas1, sharedWorld, slot, quests1, ledger1, matPos, commission), 0)
+            T.AreEqual(areas1.Runs[0].Game.Inventory.Items.Gold, 25)
+            ledger1.CloseDatabase()
+        }
+
+        {
+            QuaxelLedgerService ledger2
+            T.IsTrue(ledger2.OpenDatabase(url))
+            HellfeatherQuestService quests2
+            T.IsTrue(quests2.Start(shared, ledger2))
+            HellfeatherAreaRuns areas2
+            int slot = HellfeatherAreaRuns.Open(areas2, sharedWorld, tpl, (uint32)2, hero, ledger2)
+            T.AreEqual(slot, 0)
+            T.IsTrue(areas2.Runs[0].Game.Quests.HoardTold)
+            T.IsFalse(areas2.Runs[0].Game.Quests.BootsTaken)
+            T.AreEqual(areas2.Runs[0].Game.Quests.Moult, 1)
+            T.AreEqual(areas2.Runs[0].Game.Inventory.Items.Gold, 25)
+
+            // Her client joining gets the same from her record.
+            uint8 [] record
+            uint16 seq = (uint16)0
+            areas2.Runs[0].RecordToSend = true
+            T.IsTrue(HellfeatherAreaRuns.TakeRecordToSend(areas2, slot, record, seq))
+            HellfeatherSim client()
+            T.IsTrue(client.LoadRecord(record))
+            T.IsTrue(client.Quests.HoardTold)
+            T.AreEqual(client.Quests.Moult, 1)
+
+            QuaxelLedgerAuditReport audit
+            ledger2.Ledger.RunInvariantAudit(0.0, audit)
+            T.IsTrue(audit.IsClean())
+            ledger2.CloseDatabase()
+        }
+
+        QuaxelFiles.Remove(dbFile)
+        QuaxelFiles.Remove(dbFile + "-wal")
+        QuaxelFiles.Remove(dbFile + "-shm")
+    }
+
+    // Everything her save keeps that only she decides goes through the
+    // server online: passives, action bar, cutscenes and tips seen, taking a
+    // reward, trading at a shop, buying a home. Her client then gets it all
+    // back in her record, the merchants' shelves too.
+    WhatOnlyHerSaveKeptIsKeptOnline()
+    {
+        HellfeatherSim shared()
+        QuaxelModelLibrary* library()
+        QuaxelWorld sharedWorld()
+        sharedWorld.Library = library
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(sharedWorld))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(sharedWorld, shared)
+
+        QuaxelLedgerService ledger
+        HellfeatherQuestService quests
+        T.IsTrue(quests.Start(shared, ledger))
+        HellfeatherAreaRuns areas
+        int slot = HellfeatherAreaRuns.Open(areas, sharedWorld, tpl, (uint32)1, (uint64)779, ledger)
+        T.AreEqual(slot, 0)
+
+        // A level brings a point; the first passive next to the start is taken.
+        areas.Runs[0].Game.GainExperience(2000)
+        T.IsTrue(areas.Runs[0].Game.Passives.Points() > 0)
+        int passive = -1
+        for i : 1; i < HellfeatherPassiveTree.Count && passive < 0; i++ {
+            if areas.Runs[0].Game.Passives.Tree.CanAllocate(i, 1) { passive = i }
+        }
+        T.IsTrue(passive > 0)
+        HellfeatherItemAction take
+        take.Seq = (uint16)1
+        take.Kind = HellfeatherItemActionKind.AllocatePassive
+        take.A = passive
+        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, take, ledger))
+        T.IsTrue(areas.Runs[0].Game.Passives.Tree.Allocated[passive])
+
+        // A slot gets a known action; an unknown one is refused.
+        HellfeatherItemAction assign
+        assign.Seq = (uint16)2
+        assign.Kind = HellfeatherItemActionKind.AssignAction
+        assign.A = HellfeatherActionSlot.F.Value
+        assign.B = HellfeatherAction.HealthPotion.Value
+        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, assign, ledger))
+        assign.A = HellfeatherActionSlot.Two.Value
+        assign.B = HellfeatherAction.SummonCrows.Value
+        T.IsFalse(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, assign, ledger))
+
+        // A cutscene and a tip seen.
+        HellfeatherItemAction seen
+        seen.Kind = HellfeatherItemActionKind.SeeCutscene
+        seen.A = HellfeatherCutscene.Opening.Value
+        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, seen, ledger))
+        seen.Kind = HellfeatherItemActionKind.SeeTip
+        seen.A = 0
+        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, seen, ledger))
+        seen.Kind = HellfeatherItemActionKind.AskTopic
+        seen.A = HellfeatherTopic.EddaRookery.Value
+        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, seen, ledger))
+
+        // A reward waiting with Matthew: one ring taken onto her hand.
+        areas.Runs[0].Game.OfferReward(HellfeatherPerson.Matthew, HellfeatherItems.Ring, HellfeatherItems.GarnetRing, HellfeatherItems.None, true)
+        HellfeatherItemAction reward
+        reward.Kind = HellfeatherItemActionKind.TakeReward
+        reward.A = HellfeatherPerson.Matthew.Value
+        reward.B = 1
+        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, reward, ledger))
+        T.AreEqual(areas.Runs[0].Game.Inventory.Items.Held, HellfeatherItems.GarnetRing)
+        T.IsFalse(areas.Runs[0].Game.HasReward(HellfeatherPerson.Matthew))
+
+        // Far from Marra she sells nothing; at her shelves the ring is sold.
+        HellfeatherItemAction sell
+        sell.Kind = HellfeatherItemActionKind.ShopSell
+        sell.A = HellfeatherMerchant.Marra.Value
+        T.IsFalse(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, sell, ledger))
+        int marra = areas.Runs[0].Game.People.FindPerson(HellfeatherPerson.Marra)
+        T.IsTrue(marra >= 0)
+        areas.Runs[0].Game.PlayerPlace.Position = areas.Runs[0].Game.People.Spots[marra].Feet
+        int goldBefore = areas.Runs[0].Game.Inventory.Items.Gold
+        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, sell, ledger))
+        T.AreEqual(areas.Runs[0].Game.Inventory.Items.Held, HellfeatherItems.None)
+        int goldAfterSale = areas.Runs[0].Game.Inventory.Items.Gold
+        T.IsTrue(goldAfterSale > goldBefore)
+        long ledgerGold = ledger.Ledger.GetBalance((uint64)779, (uint32)1)
+        T.AreEqual((int)ledgerGold, goldAfterSale)
+
+        // ... and bought back from the shelf, the last entry.
+        int ringAt = -1
+        for i : 0; i < areas.Runs[0].Game.Shop.Shop.Stock.Len; i++ {
+            if areas.Runs[0].Game.Shop.Shop.Stock[i].Item == HellfeatherItems.GarnetRing { ringAt = i }
+        }
+        T.IsTrue(ringAt >= 0)
+        HellfeatherItemAction buy
+        buy.Seq = (uint16)9
+        buy.Kind = HellfeatherItemActionKind.ShopBuy
+        buy.A = HellfeatherMerchant.Marra.Value
+        buy.B = ringAt
+        areas.Runs[0].Game.Inventory.Items.Gold += 1000
+        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, buy, ledger))
+        T.AreEqual(areas.Runs[0].Game.Inventory.Items.CountOf(HellfeatherItems.GarnetRing), 1)
+
+        // Her client, from her record: all of it, and Marra's shelves as the
+        // server has them.
+        uint8 [] record
+        uint16 seq = (uint16)0
+        areas.Runs[0].RecordToSend = true
+        T.IsTrue(HellfeatherAreaRuns.TakeRecordToSend(areas, slot, record, seq))
+        T.AreEqual((int)seq, 9)
+        HellfeatherSim client()
+        client.GameNetRole = QuaxelNetRole.Client
+        QuaxelWorld clientWorld()
+        T.IsTrue(client.PrepareSim(clientWorld))
+        T.IsTrue(client.LoadItems(record))
+        T.IsTrue(client.Passives.Tree.Allocated[passive])
+        T.AreEqual(client.Actions.Slots.Assigned[HellfeatherActionSlot.F], HellfeatherAction.HealthPotion)
+        T.IsTrue((client.Quests.CutscenesSeen & (1 << HellfeatherCutscene.Opening.Value)) != 0)
+        T.IsTrue((client.Quests.TutorialSeen & 1) != 0)
+        T.IsTrue(client.TopicAsked(HellfeatherTopic.EddaRookery))
+        T.AreEqual(client.Inventory.Items.CountOf(HellfeatherItems.GarnetRing), 1)
+        T.IsFalse(client.HasReward(HellfeatherPerson.Matthew))
+        client.OpenShop(HellfeatherMerchant.Marra)
+        T.AreEqual((int)client.Shop.Shop.Stock.Len, (int)areas.Runs[0].Game.Shop.Shop.Stock.Len)
+        for i : 0; i < client.Shop.Shop.Stock.Len; i++ { T.AreEqual(client.Shop.Shop.Stock[i].Item, areas.Runs[0].Game.Shop.Shop.Stock[i].Item) }
+
+        // A correction never takes back story she is ahead on.
+        client.Quests.Moult = 2
+        client.Quests.HoardTold = true
+        T.IsTrue(client.LoadItems(record))
+        T.AreEqual(client.Quests.Moult, 2)
+        T.IsTrue(client.Quests.HoardTold)
+    }
+
+    // Only the server makes items online. Its ground reaches her client whole,
+    // exact items and all; she takes from it, drops onto it and identifies
+    // only through the server; her client never holds a find's sealed mods;
+    // and nothing out of her reach or not on the server's ground is hers.
+    TheServerMakesEveryItemAndHerClientOnlyShowsThem()
+    {
+        HellfeatherSim shared()
+        QuaxelModelLibrary* library()
+        QuaxelWorld sharedWorld()
+        sharedWorld.Library = library
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(sharedWorld))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(sharedWorld, shared)
+        QuaxelLedgerService ledger
+        HellfeatherQuestService quests
+        T.IsTrue(quests.Start(shared, ledger))
+        HellfeatherAreaRuns areas
+        int slot = HellfeatherAreaRuns.Open(areas, sharedWorld, tpl, (uint32)1, (uint64)781, ledger)
+        T.AreEqual(slot, 0)
+
+        // Her ground is sent as she joins, even empty.
+        uint8 [] ground
+        uint16 version = (uint16)0
+        T.IsTrue(HellfeatherAreaRuns.TakeGroundToSend(areas, slot, ground, version))
+        T.IsFalse(HellfeatherAreaRuns.TakeGroundToSend(areas, slot, ground, version))
+
+        HellfeatherSim client()
+        client.GameNetRole = QuaxelNetRole.Client
+        QuaxelWorld clientWorld()
+        T.IsTrue(client.PrepareSim(clientWorld))
+        T.IsTrue(client.ServerOwnsGround())
+        vec3 her = areas.Runs[0].Game.PlayerPlace.Position
+        client.PlayerPlace.Position = her
+
+        // A rare find drops on the server beside her, unidentified: its mods
+        // go into the server's vault. Anything that changes her area tracks it.
+        HellfeatherItemMods rolled = HellfeatherItemMods.RollAs(HellfeatherItems.Ring, HellfeatherRarity.Rare, 7)
+        rolled.Unidentified = true
+        HellfeatherItemMods sealed = areas.Runs[0].Game.Authority.Seal(HellfeatherItems.Ring, rolled)
+        T.IsTrue(areas.Runs[0].Game.Ground.PlaceWith(sharedWorld, HellfeatherItems.Ring, sealed, her + vec3(0.5, 0.0, 0.0)))
+        T.IsTrue(areas.Runs[0].Game.Ground.PlaceGold(sharedWorld, 40, her + vec3(0.0, 0.0, 0.5)))
+        T.IsTrue(areas.Runs[0].Game.Ground.PlaceWith(sharedWorld, HellfeatherItems.GarnetRing, rolled, her + vec3(25.0, 0.0, 0.0)))
+        HellfeatherItemAction nothing
+        T.IsFalse(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, nothing, ledger))
+        uint32 ringId = areas.Runs[0].Game.Ground.Entries[0].ServerDropId
+        uint32 goldId = areas.Runs[0].Game.Ground.Entries[1].ServerDropId
+        uint32 farId = areas.Runs[0].Game.Ground.Entries[2].ServerDropId
+        T.IsTrue(ringId != (uint32)0 && goldId != (uint32)0 && farId != (uint32)0)
+
+        // Her client lays the server's ground out: the ring's rarity and its
+        // ticket, none of its mods.
+        T.IsTrue(HellfeatherAreaRuns.TakeGroundToSend(areas, slot, ground, version))
+        T.IsTrue(client.ApplyGroundSnapshot(clientWorld, ground))
+        T.AreEqual((int)client.Ground.Entries.Len, 3)
+        int ringAt = client.Ground.IndexOfDrop(ringId)
+        T.IsTrue(ringAt >= 0)
+        T.AreEqual(client.Ground.Entries[ringAt].Item, HellfeatherItems.Ring)
+        T.AreEqual(client.Ground.Entries[ringAt].Mods.Rarity, HellfeatherRarity.Rare)
+        T.AreEqual(client.Ground.Entries[ringAt].Mods.Count, 0)
+        T.AreEqual(client.Ground.Entries[ringAt].Amount, 0)
+        T.AreEqual(client.Ground.Entries[client.Ground.IndexOfDrop(goldId)].Amount, 40)
+        // Applied again, nothing doubles.
+        T.IsTrue(client.ApplyGroundSnapshot(clientWorld, ground))
+        T.AreEqual((int)client.Ground.Entries.Len, 3)
+
+        // Gold she walks over is the server's to pick up, not her client's.
+        int clientGold = client.Inventory.Items.Gold
+        client.StepGoldPickup(clientWorld)
+        T.AreEqual(client.Inventory.Items.Gold, clientGold)
+        T.AreEqual((int)client.Ground.Entries.Len, 3)
+
+        // Taking the ring: her client only asks, once.
+        T.IsTrue(client.TakeFromGround(clientWorld, ringAt))
+        T.IsTrue(client.TakeFromGround(clientWorld, ringAt))
+        T.AreEqual(client.Inventory.Items.CountOf(HellfeatherItems.Ring), 0)
+        T.AreEqual((int)client.ItemActionsToSend.Len, 1)
+        HellfeatherItemAction take = client.ItemActionsToSend[0]
+        T.AreEqual(take.Kind, HellfeatherItemActionKind.GroundPickUp)
+        client.ItemActionsToSend.Clear()
+        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, take, ledger))
+        T.AreEqual(areas.Runs[0].Game.Inventory.Items.CountOf(HellfeatherItems.Ring), 1)
+        // The far one is not hers to take, and a made-up drop is nothing.
+        HellfeatherItemAction reach
+        reach.Kind = HellfeatherItemActionKind.GroundPickUp
+        reach.A = (int)farId
+        T.IsFalse(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, reach, ledger))
+        reach.A = 999999
+        T.IsFalse(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, reach, ledger))
+        T.AreEqual(areas.Runs[0].Game.Inventory.Items.CountOf(HellfeatherItems.GarnetRing), 0)
+
+        // The ground goes back to her client without the ring; her record
+        // brings the ring, sealed, and none of the vault.
+        T.IsTrue(HellfeatherAreaRuns.TakeGroundToSend(areas, slot, ground, version))
+        T.IsTrue(client.ApplyGroundSnapshot(clientWorld, ground))
+        T.IsTrue(client.Ground.IndexOfDrop(ringId) < 0)
+        T.IsTrue(client.Ground.IndexOfDrop(farId) >= 0)
+        uint8 [] record
+        uint16 seq = (uint16)0
+        T.IsTrue(HellfeatherAreaRuns.TakeRecordToSend(areas, slot, record, seq))
+        T.IsTrue(client.LoadItems(record))
+        int bagAt = -1
+        for i : 0; i < client.Inventory.Items.Bag.Len; i++ {
+            if client.Inventory.Items.Bag[i].Item == HellfeatherItems.Ring { bagAt = (int)i }
+        }
+        T.IsTrue(bagAt >= 0)
+        T.IsTrue(client.Inventory.Items.Bag[bagAt].Mods.Unidentified)
+        T.AreEqual(client.Inventory.Items.Bag[bagAt].Mods.Count, 0)
+        T.AreEqual(client.Authority.SealTickets.Len, (long)0)
+        T.AreEqual(areas.Runs[0].Game.Authority.SealTickets.Len, (long)1)
+
+        // Identifying: her client asks, the server reveals from its vault.
+        T.IsTrue(client.IdentifyFind(bagAt))
+        T.AreEqual(client.Inventory.Items.Bag[bagAt].Mods.Count, 0)
+        HellfeatherItemAction identify = client.ItemActionsToSend[0]
+        client.ItemActionsToSend.Clear()
+        T.AreEqual(identify.Kind, HellfeatherItemActionKind.Identify)
+        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, identify, ledger))
+        T.IsFalse(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, identify, ledger))
+        T.IsTrue(HellfeatherAreaRuns.TakeRecordToSend(areas, slot, record, seq))
+        T.IsTrue(client.LoadItems(record))
+        T.IsFalse(client.Inventory.Items.Bag[bagAt].Mods.Unidentified)
+        T.AreEqual(client.Inventory.Items.Bag[bagAt].Mods.Count, rolled.Count)
+        T.AreEqual(client.Inventory.Items.Bag[bagAt].Mods.Values[0], rolled.Values[0])
+
+        // Dropping: her client asks and lets go; the server lays it down and
+        // her client sees it on the next ground.
+        client.Inventory.Items.Held = HellfeatherItems.HealthPotion
+        areas.Runs[0].Game.Inventory.Items.Held = HellfeatherItems.HealthPotion
+        T.IsTrue(client.DropHeld(clientWorld))
+        T.AreEqual(client.Inventory.Items.Held, HellfeatherItems.None)
+        T.AreEqual((int)client.Ground.Entries.Len, 2)
+        HellfeatherItemAction drop = client.ItemActionsToSend[0]
+        client.ItemActionsToSend.Clear()
+        T.AreEqual(drop.Kind, HellfeatherItemActionKind.GroundDrop)
+        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, sharedWorld, slot, drop, ledger))
+        T.AreEqual(areas.Runs[0].Game.Inventory.Items.Held, HellfeatherItems.None)
+        T.IsTrue(HellfeatherAreaRuns.TakeGroundToSend(areas, slot, ground, version))
+        T.IsTrue(client.ApplyGroundSnapshot(clientWorld, ground))
+        bool potion = false
+        for entry : client.Ground.Entries { if entry.Item == HellfeatherItems.HealthPotion && entry.ServerDropId != (uint32)0 { potion = true } }
+        T.IsTrue(potion)
+
+        // Something on her client's ground the server never made cannot be taken.
+        T.IsTrue(client.Ground.Place(clientWorld, HellfeatherItems.BattleAxe, her))
+        int own = (int)client.Ground.Entries.Len - 1
+        T.IsFalse(client.TakeFromGround(clientWorld, own))
+        T.AreEqual((int)client.ItemActionsToSend.Len, 0)
+        // ... and the next ground takes it away.
+        areas.Runs[0].GroundToSend = true
+        T.IsTrue(HellfeatherAreaRuns.TakeGroundToSend(areas, slot, ground, version))
+        T.IsTrue(client.ApplyGroundSnapshot(clientWorld, ground))
+        for entry : client.Ground.Entries { T.AreNotEqual(entry.Item, HellfeatherItems.BattleAxe) }
     }
 }

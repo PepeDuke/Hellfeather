@@ -64,20 +64,44 @@ HellfeatherSaveSummary
 HellfeatherSaveFields
 {
     bool Reading
+    // Reading only moves progress forward: the larger number, true over
+    // false, the bits of both. For an online correction, where the server
+    // can only add to what her client already did (Multiplayer.md 25.5).
+    bool Merging
+    // Writing her record for her client online: the vault's sealed mods are
+    // left out, so a client never knows a find's mods before the server
+    // identifies it.
+    bool ForClient
     QuaxelJsonWriter Out
     QuaxelJson In
     int Node = -1
 
     Int(string key, int& value)
     {
-        if Reading { value = In.Int(Node, key, value) }
+        if Reading {
+            int read = In.Int(Node, key, value)
+            value = Merging ? Math.Max(value, read) | read
+        }
         else { Out.Int(key, value) }
     }
 
     Bool(string key, bool& value)
     {
-        if Reading { value = In.Bool(Node, key, value) }
+        if Reading {
+            bool read = In.Bool(Node, key, value)
+            value = Merging ? (value || read) | read
+        }
         else { Out.Bool(key, value) }
+    }
+
+    // A number that is a set of bits, as cutscenes seen.
+    Bits(string key, int& value)
+    {
+        if Reading {
+            int read = In.Int(Node, key, value)
+            value = Merging ? (value | read) | read
+        }
+        else { Out.Int(key, value) }
     }
 }
 
@@ -461,8 +485,9 @@ HellfeatherSim
         io.Bool("wardenWoke", q.WardenWoke)
         io.Int("framesCut", q.FramesCut)
         io.Bool("pilgrimsTold", q.PilgrimsTold)
-        io.Int("cutscenesSeen", q.CutscenesSeen)
-        io.Int("tutorialSeen", q.TutorialSeen)
+        io.Bits("cutscenesSeen", q.CutscenesSeen)
+        io.Bits("tutorialSeen", q.TutorialSeen)
+        io.Bits("topicsAsked", q.TopicsAsked)
     }
 
     // Gear saved in a slot it no longer goes in, as a wand from before wands
@@ -669,9 +694,11 @@ HellfeatherSim
 
 HellfeatherSim
 {
-    // Online corrections: her items, rewards, and progression from her record,
-    // as the server has them: the bag, what she wears, her belt and quiver,
-    // gold, portals, her chest, the vault, XP/level, and NPC reward offers.
+    // Online corrections: everything her record keeps, as the server has it.
+    // Her items, chest and vault, level, passives, runes, action bar, rewards
+    // and every merchant's shelves are taken as they are. Her quests and lit
+    // waypoints only move forward, so a reply of hers the server has not
+    // played yet is not taken back.
     bool LoadItems(uint8 []& packed)
     {
         HellfeatherSaveFields io
@@ -682,9 +709,33 @@ HellfeatherSim
         LoadHome(io.In)
         LoadProgress(io.In)
         LoadRunes(io.In)
+        LoadActions(io.In)
         LoadRewards(io.In)
+        io.Node = io.In.Find(0, "quests")
+        if io.Node >= 0 {
+            HellfeatherQuests quests = Quests
+            io.Merging = true
+            QuestFields(io, quests)
+            io.Merging = false
+            // Whether the checkpoint's Cuffs still stand is the server's to say.
+            quests.CheckpointFight = io.In.Bool(io.Node, "checkpointFight", quests.CheckpointFight)
+            Quests = quests
+            SyncQuestSpots()
+        }
+        SavedLit.Clear()
+        for entry : io.In.First(io.In.Find(0, "litWaypoints")); entry >= 0; entry = io.In.Next(entry) { SavedLit += (string)io.In.AsText(entry) }
+        ApplySavedWaypoints()
+        LoadShelves(io.In)
         SyncRuneSkills()
         return true
+    }
+
+    // Every merchant's shelves from her record, with the one she trades with
+    // shown. A record without them leaves the shelves as they are.
+    -LoadShelves(QuaxelJson& json)
+    {
+        if !Shop.Shop.ReadShelves(json, Trading.Value) { return }
+        Shop.Shop.ForFeathers = Trading == HellfeatherMerchant.Ravens
     }
 }
 
@@ -819,7 +870,9 @@ HellfeatherSim
         io.Out.BeginObject("authority")
         io.Out.Int("nextSeal", (int)Authority.NextSeal)
         io.Out.BeginArray("sealed")
-        for i : 0; i < Authority.SealTickets.Len; i++ { HellfeatherSaves.WriteItem(io.Out, "", Authority.SealItems[i], Authority.SealedMods[i], false, 0, 0) }
+        if !io.ForClient {
+            for i : 0; i < Authority.SealTickets.Len; i++ { HellfeatherSaves.WriteItem(io.Out, "", Authority.SealItems[i], Authority.SealedMods[i], false, 0, 0) }
+        }
         io.Out.EndArray()
         io.Out.EndObject()
 
@@ -846,6 +899,10 @@ HellfeatherSim
             if waypoint.Lit { io.Out.Text("", (name)waypoint.Name) }
         }
         io.Out.EndArray()
+
+        // Every merchant's shelves, so her client trades from the server's
+        // online. Offline a game stocks its own shelves as it starts.
+        Shop.Shop.WriteShelves(io.Out, Trading.Value)
         io.Out.EndObject()
     }
 
@@ -869,6 +926,7 @@ HellfeatherSim
         io.Reading = true
         if !HellfeatherSaves.ParseSnapshot(packed, io.In) { return false }
         LoadFields(io)
+        LoadShelves(io.In)
         SyncQuestSpots()
         ApplySavedWaypoints()
         SyncRuneSkills()
@@ -908,6 +966,18 @@ HellfeatherSim
     {
         HellfeatherSaveFields io
         RecordGeneration++
+        WriteCharacter(io, RecordGeneration, 0)
+        outPacked.Clear()
+        QuaxelGzip.Compress(io.Out.Bytes, outPacked)
+        return outPacked.Len > 0
+    }
+
+    // Her record as the server sends it to her client: the same, without
+    // the vault's sealed mods. Never stored: the ledger keeps WriteRecord's.
+    bool WriteRecordForClient(uint8 []& outPacked)
+    {
+        HellfeatherSaveFields io
+        io.ForClient = true
         WriteCharacter(io, RecordGeneration, 0)
         outPacked.Clear()
         QuaxelGzip.Compress(io.Out.Bytes, outPacked)

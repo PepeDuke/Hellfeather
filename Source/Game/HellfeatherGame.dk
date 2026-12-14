@@ -258,6 +258,7 @@ HellfeatherSim
 
     -RespawnEnemy(QuaxelWorld& world, int index)
     {
+        if !EnemiesRunHere() { return }
         Enemies[index].Health = Enemies[index].MaxHealth
         Enemies[index].Cooldown = 0.0
         Enemies[index].Phase = 0
@@ -283,6 +284,12 @@ HellfeatherSim
         if item == HellfeatherItems.None { return false }
         if InCoopInstance && GameNetRole == QuaxelNetRole.Client {
             if !OnlineRequestLootDrop(item) { return false }
+            Inventory.Items.ClearHeld()
+            return true
+        }
+        // Online the server lays it down and sends the ground back.
+        if ServerOwnsGround() {
+            LogItemAction(HellfeatherItemActionKind.GroundDrop, 0, 0)
             Inventory.Items.ClearHeld()
             return true
         }
@@ -396,8 +403,11 @@ HellfeatherSim
         long now = 0
         QuaxelPlatform.ReadClock(now)
         Spawner.LootRandom.Begin(PinWorldSeed ? RunSeed(2) | (uint)(now & (long)0x7FFFFFFF))
-        PopulateEnemies()
-        AddUniques()
+        // Online her client rolls none: it mirrors the server's.
+        if EnemiesRunHere() {
+            PopulateEnemies()
+            AddUniques()
+        }
         return UpdateSpawns(world, PlayerPlace.Position)
     }
 
@@ -433,19 +443,29 @@ HellfeatherSim
     // and a blow while Mardra channels her ring staggers her and lands twice over.
     -int Taken(QuaxelWorld& world, int i, vec3 origin, int damage)
     {
+        int taken = TakenBy(i, origin, damage)
+        if Enemies[i].Move == HellfeatherMove.Brood && Enemies[i].Phase == 1 {
+            Enemies[i].Stagger = 2.5
+            NextPhase(i, 0)
+            Banner.Show("The ring flares. Mardra staggers", 2.0)
+        }
+        return taken
+    }
+
+    // The rule alone of what a blow of damage from origin does to enemy i,
+    // changing nothing: a raised shield facing the blow halves it, Mardra
+    // brooding takes it double. Her client predicts with it (Sim/HitRolls.dk);
+    // the facing is data, so the server's enemies, with no models, shield too.
+    int TakenBy(int i, vec3 origin, int damage)
+    {
         HellfeatherMove move = Enemies[i].Move
-        if move == HellfeatherMove.Shield && Enemies[i].VisualNode != 0 {
+        if move == HellfeatherMove.Shield {
             vec3 facing = Enemies[i].Facing
             vec3 at = Enemies[i].Place.Position
             vec3 toward = Math.Normalize(vec3(origin.X - at.X, 0.0, origin.Z - at.Z))
             if facing.X * toward.X + facing.Z * toward.Z > 0.5 { return damage / 2 }
         }
-        if move == HellfeatherMove.Brood && Enemies[i].Phase == 1 {
-            Enemies[i].Stagger = 2.5
-            NextPhase(i, 0)
-            Banner.Show("The ring flares. Mardra staggers", 2.0)
-            return damage * 2
-        }
+        if move == HellfeatherMove.Brood && Enemies[i].Phase == 1 { return damage * 2 }
         return damage
     }
 
@@ -453,6 +473,7 @@ HellfeatherSim
     // (EnemyTable.RollKillLoot) and laid on the ground around it.
     DropLoot(QuaxelWorld& world, int index)
     {
+        if !EnemiesRunHere() { return }
         if Enemies[index].LootDropped { return }
         HellfeatherLootRequest request = LootRequest(index)
         QuaxelRandom rolls = Authority.LendRolls()
@@ -513,6 +534,18 @@ HellfeatherSim
         if !Ground.InReach(index, PlayerPlace.Position) { return false }
         if InCoopInstance && GameNetRole == QuaxelNetRole.Client && Ground.Entries[index].ServerDropId != (uint32)0 {
             return OnlineRequestLootPickup(Ground.Entries[index].ServerDropId)
+        }
+        // Online the server takes it and her client is sent the outcome: the
+        // item in her record, and the ground without it. Something on her
+        // client's ground the server never made cannot be taken.
+        if ServerOwnsGround() {
+            uint32 dropId = Ground.Entries[index].ServerDropId
+            if dropId == (uint32)0 || dropId > (uint32)2147483647 { return false }
+            if !Ground.Entries[index].Requested {
+                Ground.Entries[index].Requested = true
+                LogItemAction(HellfeatherItemActionKind.GroundPickUp, (int)dropId, 0)
+            }
+            return true
         }
         if TakeFromGroundInto(world, index) { return true }
         Ground.Refuse(index)
@@ -621,6 +654,7 @@ HellfeatherSim
     // statuses end.
     -SlayEnemy(QuaxelWorld& world, int i)
     {
+        if !EnemiesRunHere() { return }
         Actions.Slots.CountKill()
         Enemies[i].Health = 0
         Enemies[i].RespawnTimer = RespawnSeconds()
@@ -641,8 +675,9 @@ HellfeatherSim
         PlayerHealth = PlayerMaxHealth()
         PlayerMana = PlayerMaxMana()
         LevelsPending += gained
-        // Every merchant's shelves, the hoard's too, are stocked afresh.
-        RestockMerchants()
+        // Every merchant's shelves, the hoard's too, are stocked afresh. Online
+        // the server's copy of her restocks, and her record brings the shelves.
+        if GameNetRole != QuaxelNetRole.Client { RestockMerchants() }
     }
 
     // New wares for every merchant. A shop open at the time shows its new shelves.
@@ -653,9 +688,10 @@ HellfeatherSim
         if open != HellfeatherMerchant.None { OpenShop(open) }
     }
 
+    // Online only the server hurts her (ActorMirror.dk, TakeServerPlayer).
     -DamagePlayer(QuaxelWorld& world, int amount)
     {
-        if PlayerHealth <= 0 || PlayerInvulnerable() { return }
+        if MirrorsEnemies() || PlayerHealth <= 0 || PlayerInvulnerable() { return }
         PlayerHealth -= amount
         ShowSound(world, HellfeatherSound.PlayerHurt)
         Bleed(world, PlayerNode, PlayerPlace.Position, PlayerHealth <= 0)
@@ -663,8 +699,14 @@ HellfeatherSim
         FallPlayer(world)
     }
 
+    // The enemy rules, where they run (EnemiesRunHere): her client only
+    // mirrors the server's enemies.
     -UpdateEnemies(QuaxelWorld& world, float deltaSeconds)
     {
+        if !EnemiesRunHere() {
+            StepMirroredEnemies(world, deltaSeconds)
+            return
+        }
         vec3 player = PlayerPlace.Position
         for i : 0; i < Enemies.Len; i++ {
             if !Enemies[i].Awake { continue }
@@ -694,7 +736,11 @@ HellfeatherSim
         action : RequestedAction
         if action == HellfeatherAction.None || HellfeatherAction.IsSwing(action) { return }
         RequestedAction = HellfeatherAction.None
-        if TryUseSkill(world, action, direction) { return }
+        // A skill's blows as she casts it are hers, from her press's rolls.
+        BeginRolls(PressedAction)
+        bool usedSkill = TryUseSkill(world, action, direction)
+        EndRolls()
+        if usedSkill { return }
         // Frostbitten, she cannot dash.
         if action == HellfeatherAction.Dash && PlayerAfflictions.Hobbled() {
             Banner.Show("Too frostbitten to dash", 1.0)
@@ -705,10 +751,18 @@ HellfeatherSim
         if action == HellfeatherAction.HealthPotion { ShowSound(world, HellfeatherSound.PotionDrink) }
         else if action == HellfeatherAction.ManaPotion { ShowSound(world, HellfeatherSound.ManaDrink) }
         else if action == HellfeatherAction.Dash { ShowSound(world, HellfeatherSound.Dash) }
-        if action == HellfeatherAction.HealthPotion { PlayerHealth = Math.Min(PlayerMaxHealth(), PlayerHealth + PlayerAfflictions.Healed(HealthPotionHeal())) }
-        else if action == HellfeatherAction.ManaPotion { PlayerMana = Math.Min(PlayerMaxMana(), PlayerMana + ManaPotionRestore()) }
+        if HellfeatherAction.IsPotion(action) { DrinkPotion(action) }
         else if action == HellfeatherAction.WarCry { Shout(world, direction) }
         else if action == HellfeatherAction.Dash { StartDash(world, direction) }
+    }
+
+    // What a potion does. Online her client drinks at once, and the server's
+    // copy of her drinks the same as her item action reaches it, as only the
+    // server's health for her counts (Sim/ActorMirror.dk).
+    DrinkPotion(HellfeatherAction action)
+    {
+        if action == HellfeatherAction.HealthPotion { PlayerHealth = Math.Min(PlayerMaxHealth(), PlayerHealth + PlayerAfflictions.Healed(HealthPotionHeal())) }
+        else if action == HellfeatherAction.ManaPotion { PlayerMana = Math.Min(PlayerMaxMana(), PlayerMana + ManaPotionRestore()) }
     }
 
     -Shout(QuaxelWorld& world, vec3 direction)
@@ -753,15 +807,29 @@ HellfeatherSim
             if cleave && !InSweep(world, i, origin) { continue }
             if !cleave && !InAttackArc(world, i, origin) { continue }
             Enemies[i].Provoked = true
+            // Her client shows a blow ahead only from the server's rolls for
+            // her press; without them the server's frames show what it did.
+            if MirrorsEnemies() && !HitRolls.Has(RollAction) {
+                HitRollsMissing++
+                landed = true
+                continue
+            }
             // Each blow rolls its own damage, unless the enemy's armor turns it.
             int damage = RollStrike(world, i, range)
             if damage < 0 { continue }
+            // Her client shows the blow at once; the server's word follows.
+            if MirrorsEnemies() {
+                PredictHit(world, i, origin, Enemies[i].Afflictions.Worsened(TakenBy(i, origin, damage + fire + cold + lightning)))
+                landed = true
+                continue
+            }
             // What it suffers already: a shocked or frozen enemy takes more,
             // a shocked one staggers and passes some of the blow on.
             int blow = Enemies[i].Afflictions.Worsened(Taken(world, i, origin, damage + fire + cold + lightning))
             float stagger = Enemies[i].Afflictions.StaggerOnHit()
             float arc = Enemies[i].Afflictions.ArcShare()
             Enemies[i].Health -= blow
+            NoteHit(i, blow)
             landed = true
             if shards { PlayerHealth = Math.Min(PlayerMaxHealth(), PlayerHealth + Math.Max(0, PlayerAfflictions.Healed(2))) }
             bool slain = Enemies[i].Health <= 0

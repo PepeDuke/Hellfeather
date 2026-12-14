@@ -1,0 +1,451 @@
+// What the server sends her client about its actors (Multiplayer.md section
+// 26): a frame of views at 20 Hz, as many datagrams (parts) as it needs, the
+// nearest actors first. Each view carries everything her client shows of the
+// actor, so her client never works an actor's state out for itself. A frame
+// whose every part arrived is also the roster: an actor it leaves out has
+// gone from what she can see.
+//
+// Datagram layout (QuaxelPacketKind.GameState):
+//   u8 version, u8 what (Actors), u32 server tick, u8 part, u8 parts,
+//   her view (health, daze, statuses, hindrance), u8 count, then count
+//   views, each led by its kind's byte: an enemy, or a body (an enemy's shot,
+//   a summon) as Sim/BodyMirror.dk shows it.
+HellfeatherActorKind : uint8
+#@{
+    None,
+    Enemy,
+    Body
+}
+
+// What a mirrored body is, so her client builds its model.
+HellfeatherBodyLook : uint8
+#@{
+    None,
+    Spit,
+    Bolt,
+    Skeleton,
+    Crow
+}
+
+HellfeatherActorFlags
+#{
+    #int Awake = 1
+    #int Alive = 2
+    #int Provoked = 4
+    #int Fled = 8
+    #int Freed = 16
+    #int Respawns = 32
+    #int LootDropped = 64
+    #int PosePlaying = 128
+    #int CorpseRaised = 256
+}
+
+// A frame's header: which frame and part it is, and her own state, which
+// enemies alone change (their blows, their statuses on her, the daze).
+HellfeatherFrameHeader
+{
+    int Version
+    int What
+    // Which run of enemies the frame is of: her area since she joined it, or
+    // a co-op instance. Ticks count within a stream.
+    uint32 Stream
+    uint32 Tick
+    int Part
+    int Parts
+    int Health
+    float Dazed
+    float [3] Meter
+    float [3] BurstLeft
+    // The last of her item actions the server had done (Sim.ItemSeq): her
+    // client knows from it whether a potion she drank has reached it yet.
+    uint16 ItemSeq
+    // Her hindrance (Act II's slows, roots, bleeds, marks and rot).
+    float SlowSeconds
+    int SlowPercent
+    float RootSeconds
+    float BleedSeconds
+    int BleedPerSecond
+    float MarkSeconds
+    float RotSeconds
+    int Count
+}
+
+// A body as her client shows it: an enemy's shot or a summon.
+HellfeatherBodyView
+{
+    uint32 NetId
+    HellfeatherBodyLook Look
+    // The look's own detail (a skeleton's model, HellfeatherSkeletonLooks).
+    int LookArg
+    vec3 Position
+    vec3 Velocity
+    vec3 Facing
+    bool Playing
+    int Clip
+    int Frame
+    float Elapsed
+    float Speed
+    int Health
+    int MaxHealth
+}
+
+// One enemy as her client shows it.
+HellfeatherEnemyView
+{
+    uint32 NetId
+    int Kind
+    vec3 Position
+    vec3 Facing
+    vec3 Aim
+    int Health
+    int MaxHealth
+    int Damage
+    HellfeatherMove Move
+    int Phase
+    float PhaseTime
+    float Stagger
+    float FeedSeconds
+    int Fight
+    int Flags
+    // Its clip clock (QuaxelAnimator), without the animation, which is her
+    // client's own index for the kind's model.
+    int Clip
+    int Frame
+    float Elapsed
+    float Speed
+    // Each element's meter and the seconds left of its burst.
+    float [3] Meter
+    float [3] BurstLeft
+
+    bool Has(int flag) { return (Flags & flag) != 0 }
+}
+
+HellfeatherActorView
+#{
+    // Raised whenever a view's bytes change: a client of another version reads
+    // no frame of this one rather than misreading it.
+    #int Version = 2
+    // What a GameState datagram holds.
+    #int Actors = 1
+    // Bytes before the first view, and of one view of each kind with its kind byte.
+    #int HeaderBytes = 46
+    #int EnemyBytes = 63
+    #int BodyBytes = 39
+
+    // Writes the header with Count 0; the count is its last byte, set once the
+    // views are written.
+    WriteHeader(QuaxelPacketWriter& w, HellfeatherFrameHeader h)
+    {
+        w.WriteU8((uint8)HellfeatherActorView.Version)
+        w.WriteU8((uint8)HellfeatherActorView.Actors)
+        w.WriteU32(h.Stream)
+        w.WriteU32(h.Tick)
+        w.WriteU8((uint8)h.Part)
+        w.WriteU8((uint8)h.Parts)
+        w.WriteI32(h.Health)
+        w.WriteU16(Centis(h.Dazed))
+        for s : 0; s < 3; s++ {
+            w.WriteU16((uint16)Math.Clamp((int)Math.Round(h.Meter[s] * 10000.0), 0, 65535))
+            w.WriteU16(Centis(h.BurstLeft[s]))
+        }
+        w.WriteU16(h.ItemSeq)
+        w.WriteU16(Centis(h.SlowSeconds))
+        w.WriteU8((uint8)Math.Clamp(h.SlowPercent, 0, 100))
+        w.WriteU16(Centis(h.RootSeconds))
+        w.WriteU16(Centis(h.BleedSeconds))
+        w.WriteU16((uint16)Math.Clamp(h.BleedPerSecond, 0, 65535))
+        w.WriteU16(Centis(h.MarkSeconds))
+        w.WriteU16(Centis(h.RotSeconds))
+        w.WriteU8((uint8)0)
+    }
+
+    // Reads a header. False when short; the version is the caller's to check.
+    bool ReadHeader(QuaxelPacketReader& r, uint8 [1200]& data, HellfeatherFrameHeader& h)
+    {
+        h.Version = (int)r.ReadU8(data)
+        h.What = (int)r.ReadU8(data)
+        h.Stream = r.ReadU32(data)
+        h.Tick = r.ReadU32(data)
+        h.Part = (int)r.ReadU8(data)
+        h.Parts = (int)r.ReadU8(data)
+        h.Health = r.ReadI32(data)
+        h.Dazed = Uncentis(r.ReadU16(data))
+        for s : 0; s < 3; s++ {
+            h.Meter[s] = (float)r.ReadU16(data) / 10000.0
+            h.BurstLeft[s] = Uncentis(r.ReadU16(data))
+        }
+        h.ItemSeq = r.ReadU16(data)
+        h.SlowSeconds = Uncentis(r.ReadU16(data))
+        h.SlowPercent = (int)r.ReadU8(data)
+        h.RootSeconds = Uncentis(r.ReadU16(data))
+        h.BleedSeconds = Uncentis(r.ReadU16(data))
+        h.BleedPerSecond = (int)r.ReadU16(data)
+        h.MarkSeconds = Uncentis(r.ReadU16(data))
+        h.RotSeconds = Uncentis(r.ReadU16(data))
+        h.Count = (int)r.ReadU8(data)
+        return !r.Failed
+    }
+
+    WriteEnemy(QuaxelPacketWriter& w, HellfeatherEnemyView v)
+    {
+        w.WriteU8((uint8)HellfeatherActorKind.Enemy)
+        w.WriteU32(v.NetId)
+        w.WriteU16((uint16)Math.Clamp(v.Kind, 0, 65535))
+        WriteSpot(w, v.Position)
+        w.WriteU16(QuaxelPlayerCommand.QuantizeYaw(Math.Atan2(v.Facing.X, v.Facing.Z)))
+        w.WriteU16(QuaxelPlayerCommand.QuantizeYaw(Math.Atan2(v.Aim.X, v.Aim.Z)))
+        w.WriteI32(v.Health)
+        w.WriteI32(v.MaxHealth)
+        w.WriteU16((uint16)Math.Clamp(v.Damage, 0, 65535))
+        w.WriteU8((uint8)v.Move.Value)
+        w.WriteU8((uint8)Math.Clamp(v.Phase, 0, 255))
+        w.WriteU16(Centis(v.PhaseTime))
+        w.WriteU16(Centis(v.Stagger))
+        w.WriteU16(Centis(v.FeedSeconds))
+        w.WriteU8((uint8)Math.Clamp(v.Fight, 0, 255))
+        w.WriteU16((uint16)v.Flags)
+        w.WriteU8((uint8)Math.Clamp(v.Clip, 0, 255))
+        w.WriteU16((uint16)Math.Clamp(v.Frame, 0, 65535))
+        w.WriteU16((uint16)Math.Clamp((int)Math.Round(v.Elapsed * 10000.0), 0, 65535))
+        w.WriteI16((int16)Math.Clamp((int)Math.Round(v.Speed * 1000.0), -32767, 32767))
+        for s : 0; s < 3; s++ {
+            w.WriteU16((uint16)Math.Clamp((int)Math.Round(v.Meter[s] * 10000.0), 0, 65535))
+            w.WriteU16(Centis(v.BurstLeft[s]))
+        }
+    }
+
+    // Reads an enemy view after its kind byte. False on a short or bad view.
+    bool ReadEnemy(QuaxelPacketReader& r, uint8 [1200]& data, HellfeatherEnemyView& v)
+    {
+        v.NetId = r.ReadU32(data)
+        v.Kind = (int)r.ReadU16(data)
+        v.Position = ReadSpot(r, data)
+        float facing = QuaxelPlayerCommand.UnquantizeYaw(r.ReadU16(data))
+        v.Facing = vec3(Math.Sin(facing), 0.0, Math.Cos(facing))
+        float aim = QuaxelPlayerCommand.UnquantizeYaw(r.ReadU16(data))
+        v.Aim = vec3(Math.Sin(aim), 0.0, Math.Cos(aim))
+        v.Health = r.ReadI32(data)
+        v.MaxHealth = r.ReadI32(data)
+        v.Damage = (int)r.ReadU16(data)
+        int move = (int)r.ReadU8(data)
+        v.Phase = (int)r.ReadU8(data)
+        v.PhaseTime = Uncentis(r.ReadU16(data))
+        v.Stagger = Uncentis(r.ReadU16(data))
+        v.FeedSeconds = Uncentis(r.ReadU16(data))
+        v.Fight = (int)r.ReadU8(data)
+        v.Flags = (int)r.ReadU16(data)
+        v.Clip = (int)r.ReadU8(data)
+        v.Frame = (int)r.ReadU16(data)
+        v.Elapsed = (float)r.ReadU16(data) / 10000.0
+        v.Speed = (float)r.ReadI16(data) / 1000.0
+        for s : 0; s < 3; s++ {
+            v.Meter[s] = (float)r.ReadU16(data) / 10000.0
+            v.BurstLeft[s] = Uncentis(r.ReadU16(data))
+        }
+        if r.Failed || !IsValid((HellfeatherMove)move) { return false }
+        v.Move = (HellfeatherMove)move
+        return true
+    }
+
+    WriteBody(QuaxelPacketWriter& w, HellfeatherBodyView v)
+    {
+        w.WriteU8((uint8)HellfeatherActorKind.Body)
+        w.WriteU32(v.NetId)
+        w.WriteU8((uint8)v.Look.Value)
+        w.WriteU8((uint8)Math.Clamp(v.LookArg, 0, 255))
+        WriteSpot(w, v.Position)
+        w.WriteI16(Millis(v.Velocity.X))
+        w.WriteI16(Millis(v.Velocity.Y))
+        w.WriteI16(Millis(v.Velocity.Z))
+        w.WriteU16(QuaxelPlayerCommand.QuantizeYaw(Math.Atan2(v.Facing.X, v.Facing.Z)))
+        w.WriteU8((uint8)(v.Playing ? 1 | 0))
+        w.WriteU8((uint8)Math.Clamp(v.Clip, 0, 255))
+        w.WriteU16((uint16)Math.Clamp(v.Frame, 0, 65535))
+        w.WriteU16((uint16)Math.Clamp((int)Math.Round(v.Elapsed * 10000.0), 0, 65535))
+        w.WriteI16((int16)Math.Clamp((int)Math.Round(v.Speed * 1000.0), -32767, 32767))
+        w.WriteI16((int16)Math.Clamp(v.Health, -32767, 32767))
+        w.WriteU16((uint16)Math.Clamp(v.MaxHealth, 0, 65535))
+    }
+
+    // Reads a body view after its kind byte. False on a short or bad view.
+    bool ReadBody(QuaxelPacketReader& r, uint8 [1200]& data, HellfeatherBodyView& v)
+    {
+        v.NetId = r.ReadU32(data)
+        int look = (int)r.ReadU8(data)
+        v.LookArg = (int)r.ReadU8(data)
+        v.Position = ReadSpot(r, data)
+        float vx = (float)r.ReadI16(data) / 1000.0
+        float vy = (float)r.ReadI16(data) / 1000.0
+        float vz = (float)r.ReadI16(data) / 1000.0
+        v.Velocity = vec3(vx, vy, vz)
+        float facing = QuaxelPlayerCommand.UnquantizeYaw(r.ReadU16(data))
+        v.Facing = vec3(Math.Sin(facing), 0.0, Math.Cos(facing))
+        v.Playing = r.ReadU8(data) != (uint8)0
+        v.Clip = (int)r.ReadU8(data)
+        v.Frame = (int)r.ReadU16(data)
+        v.Elapsed = (float)r.ReadU16(data) / 10000.0
+        v.Speed = (float)r.ReadI16(data) / 1000.0
+        v.Health = (int)r.ReadI16(data)
+        v.MaxHealth = (int)r.ReadU16(data)
+        if r.Failed || !IsValid((HellfeatherBodyLook)look) { return false }
+        v.Look = (HellfeatherBodyLook)look
+        return v.Look != HellfeatherBodyLook.None
+    }
+
+    -WriteSpot(QuaxelPacketWriter& w, vec3 at)
+    {
+        w.WriteI32((int)Math.Round(at.X * 1000.0))
+        w.WriteI32((int)Math.Round(at.Y * 1000.0))
+        w.WriteI32((int)Math.Round(at.Z * 1000.0))
+    }
+
+    -vec3 ReadSpot(QuaxelPacketReader& r, uint8 [1200]& data)
+    {
+        float x = (float)r.ReadI32(data) * 0.001
+        float y = (float)r.ReadI32(data) * 0.001
+        float z = (float)r.ReadI32(data) * 0.001
+        return vec3(x, y, z)
+    }
+
+    // A speed in thousandths, within ±32 units a second.
+    -int16 Millis(float value) { return (int16)Math.Clamp((int)Math.Round(value * 1000.0), -32767, 32767) }
+
+    -uint16 Centis(float seconds) { return (uint16)Math.Clamp((int)Math.Round(seconds * 100.0), 0, 65535) }
+
+    -float Uncentis(uint16 value) { return (float)value / 100.0 }
+}
+T{
+    AnEnemyViewCrossesTheWireAsItWasSent()
+    {
+        HellfeatherEnemyView v
+        v.NetId = (uint32)70001
+        v.Kind = 7
+        v.Position = vec3(12.345, 0.5, -98.765)
+        v.Facing = vec3(1.0, 0.0, 0.0)
+        v.Aim = vec3(0.0, 0.0, -1.0)
+        v.Health = 1234567
+        v.MaxHealth = 2000000
+        v.Damage = 41
+        v.Move = HellfeatherMove.Charge
+        v.Phase = 3
+        v.PhaseTime = 1.25
+        v.Stagger = 0.5
+        v.Fight = 4
+        v.Flags = HellfeatherActorFlags.Awake | HellfeatherActorFlags.Alive | HellfeatherActorFlags.PosePlaying
+        v.Clip = 2
+        v.Frame = 5
+        v.Elapsed = 0.031
+        v.Speed = 1.8
+        v.Meter[1] = 0.75
+        v.BurstLeft[1] = 2.5
+        QuaxelPacketWriter w
+        HellfeatherFrameHeader h
+        h.Stream = (uint32)77
+        h.Tick = (uint32)900
+        h.Parts = 1
+        h.Health = 88
+        h.Dazed = 1.5
+        h.Meter[2] = 0.5
+        h.ItemSeq = (uint16)321
+        HellfeatherActorView.WriteHeader(w, h)
+        HellfeatherActorView.WriteEnemy(w, v)
+        T.AreEqual(w.Length, HellfeatherActorView.HeaderBytes + HellfeatherActorView.EnemyBytes)
+        QuaxelPacketReader r
+        r.Begin(w.Length)
+        HellfeatherFrameHeader hh
+        T.IsTrue(HellfeatherActorView.ReadHeader(r, w.Data, hh))
+        T.AreEqual(r.Cursor, HellfeatherActorView.HeaderBytes)
+        T.AreEqual(hh.Version, HellfeatherActorView.Version)
+        T.AreEqual(hh.Stream, (uint32)77)
+        T.AreEqual(hh.Tick, (uint32)900)
+        T.AreEqual(hh.Health, 88)
+        T.IsTrue(hh.Dazed (0.01)== 1.5)
+        T.IsTrue(hh.Meter[2] (0.0001)== 0.5)
+        T.AreEqual(hh.ItemSeq, (uint16)321)
+        T.AreEqual((int)r.ReadU8(w.Data), (int)HellfeatherActorKind.Enemy.Value)
+        HellfeatherEnemyView got
+        T.IsTrue(HellfeatherActorView.ReadEnemy(r, w.Data, got))
+        T.AreEqual(got.NetId, (uint32)70001)
+        T.AreEqual(got.Kind, 7)
+        T.IsTrue(got.Position.X (0.001)== 12.345 && got.Position.Z (0.001)== -98.765)
+        T.IsTrue(got.Facing.X (0.001)== 1.0)
+        T.IsTrue(got.Aim.Z (0.001)== -1.0)
+        T.AreEqual(got.Health, 1234567)
+        T.AreEqual(got.MaxHealth, 2000000)
+        T.AreEqual(got.Move, HellfeatherMove.Charge)
+        T.AreEqual(got.Phase, 3)
+        T.IsTrue(got.PhaseTime (0.01)== 1.25)
+        T.IsTrue(got.Has(HellfeatherActorFlags.Alive))
+        T.IsFalse(got.Has(HellfeatherActorFlags.Fled))
+        T.AreEqual(got.Frame, 5)
+        T.IsTrue(got.Elapsed (0.0001)== 0.031)
+        T.IsTrue(got.Speed (0.001)== 1.8)
+        T.IsTrue(got.Meter[1] (0.0001)== 0.75)
+        T.IsTrue(got.BurstLeft[1] (0.01)== 2.5)
+    }
+
+    // A body view and her hindrance cross as they were sent.
+    ABodyViewAndHerHindranceCrossTheWire()
+    {
+        HellfeatherBodyView v
+        v.NetId = (uint32)90001
+        v.Look = HellfeatherBodyLook.Skeleton
+        v.LookArg = 5
+        v.Position = vec3(-4.5, 1.25, 7.75)
+        v.Velocity = vec3(14.0, -0.5, -3.25)
+        v.Facing = vec3(0.0, 0.0, -1.0)
+        v.Playing = true
+        v.Clip = 3
+        v.Frame = 12
+        v.Elapsed = 0.02
+        v.Speed = 1.5
+        v.Health = -3
+        v.MaxHealth = 220
+        HellfeatherFrameHeader h
+        h.Parts = 1
+        h.SlowSeconds = 1.75
+        h.SlowPercent = 40
+        h.RootSeconds = 1.5
+        h.BleedSeconds = 3.0
+        h.BleedPerSecond = 6
+        h.MarkSeconds = 2.25
+        h.RotSeconds = 0.5
+        QuaxelPacketWriter w
+        HellfeatherActorView.WriteHeader(w, h)
+        HellfeatherActorView.WriteBody(w, v)
+        T.AreEqual(w.Length, HellfeatherActorView.HeaderBytes + HellfeatherActorView.BodyBytes)
+        QuaxelPacketReader r
+        r.Begin(w.Length)
+        HellfeatherFrameHeader hh
+        T.IsTrue(HellfeatherActorView.ReadHeader(r, w.Data, hh))
+        T.IsTrue(hh.SlowSeconds (0.01)== 1.75 && hh.RootSeconds (0.01)== 1.5 && hh.MarkSeconds (0.01)== 2.25 && hh.RotSeconds (0.01)== 0.5 && hh.BleedSeconds (0.01)== 3.0)
+        T.AreEqual(hh.SlowPercent, 40)
+        T.AreEqual(hh.BleedPerSecond, 6)
+        T.AreEqual((int)r.ReadU8(w.Data), (int)HellfeatherActorKind.Body.Value)
+        HellfeatherBodyView got
+        T.IsTrue(HellfeatherActorView.ReadBody(r, w.Data, got))
+        T.AreEqual(got.NetId, (uint32)90001)
+        T.AreEqual(got.Look, HellfeatherBodyLook.Skeleton)
+        T.AreEqual(got.LookArg, 5)
+        T.IsTrue(got.Position.X (0.001)== -4.5 && got.Position.Y (0.001)== 1.25)
+        T.IsTrue(got.Velocity.X (0.001)== 14.0 && got.Velocity.Z (0.001)== -3.25)
+        T.IsTrue(got.Facing.Z (0.001)== -1.0)
+        T.IsTrue(got.Playing)
+        T.AreEqual(got.Frame, 12)
+        T.AreEqual(got.Health, -3)
+        T.AreEqual(got.MaxHealth, 220)
+    }
+
+    AShortViewIsRefused()
+    {
+        HellfeatherEnemyView v
+        v.Move = HellfeatherMove.Peck
+        QuaxelPacketWriter w
+        HellfeatherActorView.WriteEnemy(w, v)
+        QuaxelPacketReader r
+        r.Begin(w.Length - 3)
+        r.ReadU8(w.Data)
+        HellfeatherEnemyView got
+        T.IsFalse(HellfeatherActorView.ReadEnemy(r, w.Data, got))
+    }
+}

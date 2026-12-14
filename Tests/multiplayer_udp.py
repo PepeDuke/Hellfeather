@@ -14,6 +14,7 @@ Verifies:
   - Clean disconnect & server shutdown with peakPeers == 2
 """
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -69,6 +70,7 @@ def main() -> None:
                 "--secrets", str(secrets),
                 # Both test clients register from this one machine.
                 "--registrations-per-day", "2",
+                "--area-test-enemies", "6",
             ],
             cwd=ROOT,
             stdout=subprocess.PIPE,
@@ -88,7 +90,7 @@ def main() -> None:
                     "--port", str(port),
                     "--client-id", "1",
                     "--seed", "7",
-                    "--net-smoke", "110",
+                    "--net-smoke", "170",
                 ],
                 cwd=ROOT,
                 stdout=subprocess.PIPE,
@@ -103,7 +105,7 @@ def main() -> None:
                     "--port", str(port),
                     "--client-id", "2",
                     "--seed", "7",
-                    "--net-smoke", "110",
+                    "--net-smoke", "170",
                 ],
                 cwd=ROOT,
                 stdout=subprocess.PIPE,
@@ -149,7 +151,9 @@ def main() -> None:
             for out in (srv_out,):
                 assert pepper not in out, "The pepper reached the server's output"
             # Client 1 moved an item in her bag: the server did both actions again.
-            assert "itemActions=2 itemActionsRefused=0" in srv_out, f"Server did not do the item actions:\n{srv_out}"
+            # Two are the item move; tips she saw go as item actions too.
+            done = [int(n) for n in re.findall(r"itemActions=(\d+) itemActionsRefused=0", srv_out)]
+            assert done and max(done) >= 2 and "itemActionsRefused=0" in srv_out and not re.search(r"itemActionsRefused=[1-9]", srv_out), f"Server did not do the item actions:\n{srv_out}"
             assert "auditClean=1" in srv_out, f"Ledger audit was not clean on shutdown:\n{srv_out}"
             # The log says who came, who registered and why a request was refused,
             # and never holds a password or an email address.
@@ -174,6 +178,20 @@ def main() -> None:
             for name, line in (("Client 1", c1_line), ("Client 2", c2_line)):
                 assert "groundsMatched=0" not in line and "groundsMatched=" in line, f"{name}'s ground was never checked against the server's:\n{line}"
             assert "groundMismatches=0" in srv_line, f"A client's ground differed from the server's:\n{srv_out}"
+            # Her enemies are the server's alone: both clients mirrored the test
+            # enemies the server put by them, and added none of their own.
+            for name, line in (("Client 1", c1_line), ("Client 2", c2_line)):
+                mirrored = int(re.search(r" mirrored=(\d+)", line).group(1))
+                assert mirrored >= 1, f"{name} never showed one of the server's enemies:\n{line}"
+                assert " mirrorRefused=0" in line, f"{name} refused frames from the server:\n{line}"
+            # Client 2 swung at them: her client showed each blow at once from
+            # the server's roll blocks, and the server's word agreed.
+            hits = {k: int(re.search(rf" {k}=(\d+)", c2_line).group(1)) for k in ("hitsPredicted", "hitsConfirmed", "hitsCorrected", "hitsUnpredicted", "hitRollsMissing")}
+            assert hits["hitsPredicted"] >= 1 and hits["hitsConfirmed"] >= 1, f"Client 2's blows were not shown ahead and confirmed:\n{c2_line}"
+            assert hits["hitRollsMissing"] == 0, f"Client 2 swung without the press's roll block:\n{c2_line}"
+            assert " gameEventsRefused=0" in c1_line + c2_line and " gameEventsDropped=0" in srv_line, "Game events were refused or dropped"
+            frames = int(re.search(r" actorFrames=(\d+)", srv_line).group(1))
+            assert frames >= 20, f"The server sent too few enemy frames:\n{srv_line}"
             assert "GROUND_MISMATCH" not in srv_out + c1_out + c2_out, "Ground mismatch reported"
             print(f"Live 3-process Hellfeather UDP test PASSED on 127.0.0.1:{port}!")
             print(f"  Server:   {srv_line}")

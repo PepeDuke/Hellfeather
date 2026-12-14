@@ -1,0 +1,525 @@
+// Her blows online (Multiplayer.md section 26). Their rolls come from a pool
+// the server makes ahead of her actions (QuaxelRollPool): the server's copy of
+// her takes them from it, and her client from the blocks the server sent, so
+// both work out the same blow from the same roll, whatever order things
+// happen in. Her client shows the blow at once (PredictHit) and the server's
+// word follows (HearGameEvent): the server alone takes the health, and an
+// enemy falls on her client only when the server's frame says it fell.
+// Offline her rolls come from CombatRandom as before.
+HellfeatherPredictedHit
+{
+    uint32 Action
+    uint32 Enemy
+    // What her client showed: the blow, or -1 for a miss.
+    int Blow
+    float Age
+}
+
+HellfeatherHitNote
+{
+    uint32 Action
+    uint32 Enemy
+    int Blow
+}
+
+HellfeatherSim
+{
+    // The server's pool on its copy of her; the blocks it sent, on her client.
+    QuaxelRollPool HitRolls
+    // The newest of her presses, as the commands count them (ActionSeq).
+    uint32 ActionIndex
+    // The server: the newest block sent to her client. Her client: the pool
+    // its blocks are from (the server's area stream), to drop old ones.
+    uint32 RollsSentThrough
+    uint32 RollStream
+    // The action of the command that pressed the last one.
+    uint32 PressedAction
+    // The action whose rolls her blows take now, and whether a blow now is one
+    // of hers (a swing, a skill as she casts it, her thrust or her arrows).
+    uint32 RollAction
+    bool RollActive
+    uint32 SwingRollAction
+    uint32 ThrustRollAction
+    -uint32 RollCursorAction
+    -int RollCursor
+    // Her client: blows shown ahead of the server, waiting for its word.
+    HellfeatherPredictedHit [] PredictedHits
+    int HitsPredicted
+    int HitsConfirmed
+    int HitsCorrected
+    int HitsUnconfirmed
+    int HitsUnpredicted
+    // Her client: a blow of hers had no block to roll from.
+    int HitRollsMissing
+    // The server: her blows since they were last sent to her client, and the
+    // oldest let go when nothing took them in time (MaxHitNotes).
+    HellfeatherHitNote [] HitNotes
+    int HitNotesDropped
+}
+#{
+    // A hit enemy takes a pair of slots by its id (a dodge roll, then a
+    // damage roll), so both sides give it the same rolls whatever else the
+    // blow hits; rolls not about one enemy (a thrust, an arrow) come after.
+    #int EnemySlotPairs = 12
+    #int FirstSequentialSlot = 24
+    // Seconds her client waits for the server's word on a blow it showed.
+    #float HitWaitSeconds = 1.5
+    #int MaxHitNotes = 256
+
+    // The event bytes of a GameEvent message: hits the server confirms, and
+    // blocks of the roll pool.
+    #int HitEvent = 1
+    #int RollEvent = 2
+    #int HitNoteBytes = 12
+    #int RollBlockBytes = 68
+}
+
+HellfeatherSim
+{
+    // Whether her blows take their rolls from the pool: on the server's copy of
+    // her and on her client.
+    bool PoolRolls() { return GameNetRole == QuaxelNetRole.Server || MirrorsEnemies() }
+
+    // A command's presses: the newest count moves ActionIndex on, a replayed
+    // older command does not. On the server a count far behind means her client
+    // started counting again (a new process), and the pool starts over there.
+    NoteCommandActions(uint32 seq)
+    {
+        if seq > ActionIndex {
+            ActionIndex = seq
+            return
+        }
+        if GameNetRole != QuaxelNetRole.Server || seq + (uint32)QuaxelRollPool.Capacity >= ActionIndex { return }
+        ActionIndex = seq
+        HitRolls.Restart(seq)
+        RollsSentThrough = seq
+    }
+
+    // The server's copy of her starts her pool from a secret seed of its own.
+    BeginHitRolls(uint seed)
+    {
+        HitRolls.Begin(seed)
+        RollsSentThrough = ActionIndex
+        HitRolls.Restart(ActionIndex)
+    }
+
+    // A roll for her blow from slot of the current action's block. Offline,
+    // or with no action, CombatRoll as before. On her client a missing block
+    // is counted, and the blow is not shown ahead of the server.
+    float HitRoll(int slot)
+    {
+        if !PoolRolls() || !RollActive || RollAction == (uint32)0 { return CombatRoll() }
+        float unit = 0.0
+        if HitRolls.TryRoll(RollAction, slot, unit) { return unit }
+        if MirrorsEnemies() {
+            HitRollsMissing++
+            return CombatRoll()
+        }
+        HitRolls.MakeThrough(RollAction)
+        if HitRolls.TryRoll(RollAction, slot, unit) { return unit }
+        return CombatRoll()
+    }
+
+    // The next roll of the current action not about one enemy.
+    float NextHitRoll()
+    {
+        if RollCursorAction != RollAction {
+            RollCursorAction = RollAction
+            RollCursor = 0
+        }
+        int slot = HellfeatherSim.FirstSequentialSlot + RollCursor
+        RollCursor = Math.Min(RollCursor + 1, QuaxelRollPool.RollsPerBlock - 1 - HellfeatherSim.FirstSequentialSlot)
+        return HitRoll(slot)
+    }
+
+    // The first of enemy i's pair of slots.
+    int EnemyRollSlot(int i) { return 2 * (int)(Enemies[i].NetId % (uint32)HellfeatherSim.EnemySlotPairs) }
+
+    // Starts the rolls of an action of hers: the next blows are hers, from its block.
+    BeginRolls(uint32 action)
+    {
+        RollAction = action
+        RollActive = true
+    }
+
+    EndRolls() { RollActive = false }
+
+    // A blow of hers landed on (or missed, -1) enemy i. The server notes it for
+    // her client; her client keeps what it showed until the server's word.
+    NoteHit(int i, int blow)
+    {
+        if !RollActive || RollAction == (uint32)0 || Enemies[i].NetId == (uint32)0 { return }
+        if GameNetRole == QuaxelNetRole.Server {
+            if HitRolls.Has(RollAction) {
+                HellfeatherHitNote note
+                note.Action = RollAction
+                note.Enemy = Enemies[i].NetId
+                note.Blow = blow
+                if HitNotes.Len >= (long)HellfeatherSim.MaxHitNotes {
+                    HitNotes -= [0]
+                    HitNotesDropped++
+                }
+                HitNotes += note
+            }
+            return
+        }
+        if !MirrorsEnemies() || !HitRolls.Has(RollAction) { return }
+        HellfeatherPredictedHit hit
+        hit.Action = RollAction
+        hit.Enemy = Enemies[i].NetId
+        hit.Blow = blow
+        PredictedHits += hit
+        HitsPredicted++
+    }
+
+    // Her client shows her blow on enemy i at once: the blood, its flinch, and
+    // its health bar down by the blow until the server's frames say otherwise.
+    // It never falls here: only the server's frame fells it.
+    -PredictHit(QuaxelWorld& world, int i, vec3 origin, int blow)
+    {
+        NoteHit(i, blow)
+        if blow <= 0 { return }
+        if Enemies[i].PredictedLoss <= 0 { Enemies[i].PredictedFrom = Enemies[i].Health }
+        Enemies[i].PredictedLoss += blow
+        Enemies[i].PredictedSeconds = HellfeatherSim.HitWaitSeconds
+        Bleed(world, Enemies[i].Node, origin, false)
+        if !Attacking(world, i) { EnemyPlay(world, i, "hit") }
+    }
+
+    // The health her client shows for enemy i: the server's, less her blows
+    // it has not answered for yet.
+    int ShownEnemyHealth(int i)
+    {
+        if Enemies[i].PredictedLoss <= 0 { return Enemies[i].Health }
+        return Math.Max(0, Math.Min(Enemies[i].Health, Enemies[i].PredictedFrom - Enemies[i].PredictedLoss))
+    }
+
+    // Her client, each step: blows the server has not answered for in time
+    // stop showing; and once the server's own health for an enemy has come
+    // down to what she was shown, the shown loss is the server's and goes.
+    -AgePredictedHits(float deltaSeconds)
+    {
+        for k : (int)PredictedHits.Len - 1; k >= 0; k-- {
+            PredictedHits[k].Age += deltaSeconds
+            if PredictedHits[k].Age < HellfeatherSim.HitWaitSeconds { continue }
+            HitsUnconfirmed++
+            SettlePrediction(k, -1)
+        }
+        for i : 0; i < Enemies.Len; i++ {
+            if Enemies[i].PredictedLoss <= 0 { continue }
+            Enemies[i].PredictedSeconds -= deltaSeconds
+            bool reached = Enemies[i].Health <= Enemies[i].PredictedFrom - Enemies[i].PredictedLoss
+            if reached || Enemies[i].PredictedSeconds <= 0.0 { Enemies[i].PredictedLoss = 0 }
+        }
+    }
+
+    // A shown blow is settled: the server's blow for it (-1 for none) takes
+    // its place in what her client shows until the frames catch up.
+    -SettlePrediction(int k, int serverBlow)
+    {
+        int i = FindEnemy(PredictedHits[k].Enemy)
+        if i >= 0 && Enemies[i].PredictedLoss > 0 {
+            int change = Math.Max(0, serverBlow) - Math.Max(0, PredictedHits[k].Blow)
+            Enemies[i].PredictedLoss = Math.Max(0, Enemies[i].PredictedLoss + change)
+        }
+        PredictedHits -= [k]
+    }
+
+    // A GameEvent message from the server (HellfeatherSim.HitEvent and the
+    // like). False when it is not one this game reads.
+    bool HearGameEvent(uint8 [256]& data, int length)
+    {
+        if length < 1 { return false }
+        int kind = (int)data[0]
+        int cursor = 1
+        if kind == HellfeatherSim.HitEvent {
+            while cursor + HellfeatherSim.HitNoteBytes <= length {
+                uint32 action = ReadEventU32(data, cursor)
+                uint32 enemy = ReadEventU32(data, cursor)
+                int blow = (int)ReadEventU32(data, cursor)
+                HearHit(action, enemy, blow)
+            }
+            return true
+        }
+        if kind == HellfeatherSim.RollEvent {
+            if length < 5 { return true }
+            // Blocks of another pool (her area opened again) replace the old.
+            uint32 stream = ReadEventU32(data, cursor)
+            if stream != RollStream {
+                HitRolls.Forget()
+                RollStream = stream
+            }
+            while cursor + HellfeatherSim.RollBlockBytes <= length {
+                uint32 action = ReadEventU32(data, cursor)
+                uint16 [32] rolls
+                for s : 0; s < QuaxelRollPool.RollsPerBlock; s++ {
+                    rolls[s] = (uint16)((int)data[cursor] | ((int)data[cursor + 1] << 8))
+                    cursor += 2
+                }
+                HitRolls.Keep(action, rolls)
+            }
+            return true
+        }
+        return false
+    }
+
+    // The server's word on a blow of hers: the same as her client showed, or
+    // put right; or one her client never showed.
+    -HearHit(uint32 action, uint32 enemy, int blow)
+    {
+        for k : 0; k < PredictedHits.Len; k++ {
+            if PredictedHits[k].Action != action || PredictedHits[k].Enemy != enemy { continue }
+            if PredictedHits[k].Blow == blow { HitsConfirmed++ }
+            else { HitsCorrected++ }
+            SettlePrediction((int)k, blow)
+            return
+        }
+        HitsUnpredicted++
+    }
+
+    -uint32 ReadEventU32(uint8 [256]& data, int& cursor)
+    {
+        uint32 value = (uint32)data[cursor] | ((uint32)data[cursor + 1] << 8) | ((uint32)data[cursor + 2] << 16) | ((uint32)data[cursor + 3] << 24)
+        cursor += 4
+        return value
+    }
+
+    -WriteEventU32(uint8 [256]& data, int& cursor, uint32 value)
+    {
+        data[cursor] = (uint8)(value & (uint32)255)
+        data[cursor + 1] = (uint8)((value >> 8) & (uint32)255)
+        data[cursor + 2] = (uint8)((value >> 16) & (uint32)255)
+        data[cursor + 3] = (uint8)((value >> 24) & (uint32)255)
+        cursor += 4
+    }
+
+    // The server: the next message of her noted hits, as many as fit. False
+    // when none are left.
+    bool TakeHitEvent(uint8 [256]& data, int& length)
+    {
+        if HitNotes.Len == 0 { return false }
+        data[0] = (uint8)HellfeatherSim.HitEvent
+        int cursor = 1
+        while HitNotes.Len > 0 && cursor + HellfeatherSim.HitNoteBytes <= 256 {
+            WriteEventU32(data, cursor, HitNotes[0].Action)
+            WriteEventU32(data, cursor, HitNotes[0].Enemy)
+            WriteEventU32(data, cursor, (uint32)HitNotes[0].Blow)
+            HitNotes -= [0]
+        }
+        length = cursor
+        return true
+    }
+
+    // The server: blocks of her next presses she has not been sent, a message
+    // at a time, up to Window past the newest press. Her client never holds
+    // more than the Window ahead. False when none are left to send.
+    bool TakeRollEvent(uint32 stream, uint8 [256]& data, int& length)
+    {
+        uint32 through = ActionIndex + (uint32)QuaxelRollPool.Window
+        HitRolls.MakeThrough(through)
+        if RollsSentThrough >= through { return false }
+        // Blocks further back than the window are past use.
+        if through - RollsSentThrough > (uint32)QuaxelRollPool.Window { RollsSentThrough = through - (uint32)QuaxelRollPool.Window }
+        data[0] = (uint8)HellfeatherSim.RollEvent
+        int cursor = 1
+        WriteEventU32(data, cursor, stream)
+        int blocks = 0
+        while RollsSentThrough < through && cursor + HellfeatherSim.RollBlockBytes <= 256 {
+            uint32 action = RollsSentThrough + (uint32)1
+            uint16 [32] rolls
+            if !HitRolls.Block(action, rolls) { break }
+            WriteEventU32(data, cursor, action)
+            for s : 0; s < QuaxelRollPool.RollsPerBlock; s++ {
+                data[cursor] = (uint8)((int)rolls[s] & 255)
+                data[cursor + 1] = (uint8)(((int)rolls[s] >> 8) & 255)
+                cursor += 2
+            }
+            RollsSentThrough = action
+            blocks++
+        }
+        length = cursor
+        return blocks > 0
+    }
+
+    // For tests: her blow of physical damage on enemy i, from beside it.
+    bool HitForTest(QuaxelWorld& world, int i, int physical) { return DamageEnemyDirect(world, i, Enemies[i].Place.Position + vec3(1.0, 0.0, 0.0), physical, 0, 0, 0, false) }
+}
+T{
+    // The server's blocks reach her client in messages; both then give the
+    // same rolls for a press, her client holds only the window ahead, and a
+    // new pool (her area opened again) replaces the old blocks.
+    TheClientRollsAsTheServerFromTheBlocksSent()
+    {
+        HellfeatherSim server()
+        server.GameNetRole = QuaxelNetRole.Server
+        server.BeginHitRolls((uint)4242)
+        server.NoteCommandActions((uint32)3)
+        HellfeatherSim client()
+        client.GameNetRole = QuaxelNetRole.Client
+        uint8 [256] data
+        int length = 0
+        int messages = 0
+        while server.TakeRollEvent((uint32)9, data, length) {
+            T.IsTrue(client.HearGameEvent(data, length))
+            messages++
+        }
+        T.AreEqual(messages, 3)
+        T.IsFalse(client.HitRolls.Has((uint32)3))
+        for a : 4; a <= 11; a++ { T.IsTrue(client.HitRolls.Has((uint32)a)) }
+        T.IsFalse(client.HitRolls.Has((uint32)12))
+        server.BeginRolls((uint32)5)
+        client.BeginRolls((uint32)5)
+        for s : 0; s < QuaxelRollPool.RollsPerBlock; s++ { T.IsTrue(server.HitRoll(s) (0.0)== client.HitRoll(s)) }
+        server.EndRolls()
+        client.EndRolls()
+        // Past the window her client has no roll, and says so.
+        client.BeginRolls((uint32)12)
+        client.HitRoll(0)
+        client.EndRolls()
+        T.AreEqual(client.HitRollsMissing, 1)
+        // Nothing more until she presses again; then the next block goes.
+        T.IsFalse(server.TakeRollEvent((uint32)9, data, length))
+        server.NoteCommandActions((uint32)4)
+        T.IsTrue(server.TakeRollEvent((uint32)9, data, length))
+        T.IsTrue(client.HearGameEvent(data, length))
+        T.IsTrue(client.HitRolls.Has((uint32)12))
+        // Her area opened again: another pool, and the old blocks go.
+        HellfeatherSim reopened()
+        reopened.GameNetRole = QuaxelNetRole.Server
+        reopened.BeginHitRolls((uint)777)
+        reopened.NoteCommandActions((uint32)4)
+        T.IsTrue(reopened.TakeRollEvent((uint32)10, data, length))
+        T.IsTrue(client.HearGameEvent(data, length))
+        T.IsFalse(client.HitRolls.Has((uint32)12))
+        T.IsTrue(client.HitRolls.Has((uint32)5))
+    }
+
+    // Her client counting from 0 again (a new process) starts the server's
+    // pool over there, so the blocks she is sent are of presses she will make.
+    APoolStartsOverWhenHerCountDoes()
+    {
+        HellfeatherSim server()
+        server.GameNetRole = QuaxelNetRole.Server
+        server.BeginHitRolls((uint)5)
+        server.NoteCommandActions((uint32)500)
+        uint8 [256] data
+        int length = 0
+        while server.TakeRollEvent((uint32)1, data, length) { }
+        server.NoteCommandActions((uint32)2)
+        T.AreEqual(server.ActionIndex, (uint32)2)
+        HellfeatherSim client()
+        client.GameNetRole = QuaxelNetRole.Client
+        while server.TakeRollEvent((uint32)1, data, length) { T.IsTrue(client.HearGameEvent(data, length)) }
+        for a : 3; a <= 10; a++ { T.IsTrue(client.HitRolls.Has((uint32)a)) }
+    }
+
+    // Offline her blows roll from CombatRandom as before, press or no press.
+    OfflineBlowsRollAsBefore()
+    {
+        HellfeatherSim a()
+        HellfeatherSim b()
+        a.BeginRolls((uint32)3)
+        for n : 0; n < 6; n++ { T.IsTrue(a.HitRoll(n) (0.0)== b.CombatRoll()) }
+        a.EndRolls()
+        T.AreEqual(a.HitsPredicted, 0)
+    }
+
+    // Her blow shows on her client at once, and changes nothing there but
+    // what she sees; the server's word settles it: the same, put right, or
+    // never come.
+    AShownBlowIsSettledByTheServer()
+    {
+        QuaxelWorld world()
+        HellfeatherSim server()
+        server.GameNetRole = QuaxelNetRole.Server
+        server.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(server.Spawner.Load(world))
+        HellfeatherSim client()
+        client.GameNetRole = QuaxelNetRole.Client
+        client.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(client.Spawner.Load(world))
+        int a = server.SpawnTestEnemy(world, vec3(2.0, 0.0, 0.0))
+        T.IsTrue(a >= 0)
+        for e : 0; e < server.Spawner.Encounters.Len; e++ { T.IsTrue(server.ShowEnemyForTest(world, e)) }
+        server.Enemies[a].Health = 200
+        server.Enemies[a].MaxHealth = 200
+        QuaxelGameDatagram [] frame
+        T.AreEqual(server.WriteActorFrame((uint32)1, (uint32)3, vec3(0.0, 0.0, 0.0), 50.0, (uint16)0, frame), 1)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 1)
+        int ca = client.FindEnemy(server.Enemies[a].NetId)
+        T.IsTrue(ca >= 0)
+        uint8 [256] data
+        int length = 0
+        server.BeginHitRolls((uint)31)
+        while server.TakeRollEvent((uint32)1, data, length) { T.IsTrue(client.HearGameEvent(data, length)) }
+
+        // Not one of her blows (a summon's, a burn): nothing shows.
+        T.IsFalse(client.HitForTest(world, ca, 10))
+        T.AreEqual(client.HitsPredicted, 0)
+
+        // Press 1: the same blow on both.
+        server.BeginRolls((uint32)1)
+        client.BeginRolls((uint32)1)
+        T.IsTrue(server.HitForTest(world, a, 10))
+        T.IsTrue(client.HitForTest(world, ca, 10))
+        server.EndRolls()
+        client.EndRolls()
+        int dealt = 200 - server.Enemies[a].Health
+        T.IsTrue(dealt > 0)
+        T.AreEqual(client.Enemies[ca].Health, 200)
+        T.AreEqual(client.ShownEnemyHealth(ca), 200 - dealt)
+        T.AreEqual(client.HitsPredicted, 1)
+        T.IsTrue(server.TakeHitEvent(data, length))
+        T.IsFalse(server.TakeHitEvent(data, length))
+        T.IsTrue(client.HearGameEvent(data, length))
+        T.AreEqual(client.HitsConfirmed, 1)
+        T.AreEqual(client.PredictedHits.Len, (long)0)
+        // Until the frame says so, she still sees the blow; then the server's health.
+        T.AreEqual(client.ShownEnemyHealth(ca), 200 - dealt)
+        T.AreEqual(server.WriteActorFrame((uint32)1, (uint32)6, vec3(0.0, 0.0, 0.0), 50.0, (uint16)0, frame), 1)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 1)
+        client.UpdateEnemiesForTest(world, 1.0 / 60.0)
+        T.AreEqual(client.Enemies[ca].PredictedLoss, 0)
+        T.AreEqual(client.ShownEnemyHealth(ca), 200 - dealt)
+
+        // Press 2: the server's blow differs (another rule had changed it).
+        server.BeginRolls((uint32)2)
+        client.BeginRolls((uint32)2)
+        T.IsTrue(server.HitForTest(world, a, 30))
+        T.IsTrue(client.HitForTest(world, ca, 10))
+        server.EndRolls()
+        client.EndRolls()
+        int before = 200 - dealt
+        int second = before - server.Enemies[a].Health
+        T.IsTrue(server.TakeHitEvent(data, length))
+        T.IsTrue(client.HearGameEvent(data, length))
+        T.AreEqual(client.HitsCorrected, 1)
+        T.AreEqual(client.ShownEnemyHealth(ca), before - second)
+
+        // Press 3: no word comes; the shown blow goes after the wait.
+        T.AreEqual(server.WriteActorFrame((uint32)1, (uint32)9, vec3(0.0, 0.0, 0.0), 50.0, (uint16)0, frame), 1)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 1)
+        client.UpdateEnemiesForTest(world, 1.0 / 60.0)
+        int now = client.Enemies[ca].Health
+        client.BeginRolls((uint32)3)
+        T.IsTrue(client.HitForTest(world, ca, 10))
+        client.EndRolls()
+        T.IsTrue(client.ShownEnemyHealth(ca) < now)
+        for n : 0; n < 120; n++ { client.UpdateEnemiesForTest(world, 1.0 / 60.0) }
+        T.AreEqual(client.HitsUnconfirmed, 1)
+        T.AreEqual(client.ShownEnemyHealth(ca), now)
+        // Her client never felled or changed it.
+        T.AreEqual(client.Enemies[ca].Health, now)
+        T.IsTrue(client.Enemies[ca].Health > 0)
+        // A swing's dodge and damage rolls are the enemy's pair of the press's
+        // block: her client rolls what the server rolls, press after press.
+        for press : 4; press <= 8; press++ {
+            server.BeginRolls((uint32)press)
+            client.BeginRolls((uint32)press)
+            T.AreEqual(server.RollStrike(world, a, server.AxeDamage()), client.RollStrike(world, ca, client.AxeDamage()))
+            server.EndRolls()
+            client.EndRolls()
+        }
+        T.AreEqual(client.HitRollsMissing, 0)
+    }
+}

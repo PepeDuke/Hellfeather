@@ -5,7 +5,7 @@ Hellfeather.exe clients (--coop-smoke 300) over encrypted UDP v2:
   - Both register/login and create characters
   - Client 1 creates a party (/party create 1), Client 2 joins (/party join 1),
     Client 1 launches (/party launch) -> both enter shared co-op instance (InstanceHandoff)
-  - Both receive 20 Hz EnemyState batches and spawn real voxel enemy rigs
+  - Both mirror the instance's enemies from 20 Hz actor frames (GameState)
   - Client 1 attacks replicated enemy -> server lag-comp validates & broadcasts HitConfirm
   - Client 1 drops an item from its bag on the ground -> PUBLIC drop appears on BOTH clients
     -> Client 2 picks it up -> GroundLoot(Despawn) arrives on BOTH clients
@@ -133,6 +133,11 @@ def main() -> None:
             srv_line = srv_lines[-1]
             assert extract_metric(srv_line, "coopOpened") == 1, f"Expected coopOpened=1: {srv_line}"
             assert extract_metric(srv_line, "coopHits") >= 1, f"Expected coopHits>=1: {srv_line}"
+            assert extract_metric(srv_line, "coopActorFrames") >= 20, f"Expected coopActorFrames>=20: {srv_line}"
+            for line in (c1_lines[-1], c2_lines[-1]):
+                assert extract_metric(line, "frames") >= 10, f"Expected frames>=10: {line}"
+                assert extract_metric(line, "refusedFrames") == 0, f"Expected refusedFrames=0: {line}"
+                assert extract_metric(line, "peakEnemies") >= 1, f"Expected peakEnemies>=1: {line}"
             assert extract_metric(srv_line, "coopPublicDrops") >= 1, f"Expected coopPublicDrops>=1: {srv_line}"
             assert extract_metric(srv_line, "coopDropsClaimed") >= 1, f"Expected coopDropsClaimed>=1: {srv_line}"
             assert extract_metric(srv_line, "auditClean") == 1, f"Expected auditClean=1: {srv_line}"

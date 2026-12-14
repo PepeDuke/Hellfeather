@@ -1,0 +1,143 @@
+// The ground online. Only the server makes items (Multiplayer.md section 25,
+// item 6): in her solo area, what lies on the ground is what the server's
+// copy of her has there. Each entry has the server's drop id; her client is
+// sent the whole ground whenever it changes, exact mods and all, and lays
+// its own out to match. Taking from it and dropping onto it are item
+// actions the server does again and checks, so an item exists online only
+// once the server has made it.
+
+HellfeatherGroundItem
+{
+    // A pickup of hers is on its way to the server: not asked again.
+    bool Requested
+}
+
+HellfeatherGroundItems
+{
+    // The entry with a server drop id, or -1.
+    int IndexOfDrop(uint32 dropId)
+    {
+        if dropId == (uint32)0 { return -1 }
+        for i : 0; i < Entries.Len; i++ {
+            if Entries[i].ServerDropId == dropId { return (int)i }
+        }
+        return -1
+    }
+}
+
+HellfeatherSaves
+#{
+    // The fragmented transfer that carries the ground of her area: 0x7FFE in
+    // its low half (a chunk resync's id is a chunk's coordinates, and no
+    // chunk lies 32766 out), and in its high half the snapshot's number.
+    uint32 GroundTransfer(uint16 version) { return (uint32)0x7FFE | ((uint32)version << (uint32)16) }
+
+    bool IsGroundTransfer(uint32 transferId) { return (transferId & (uint32)0xFFFF) == (uint32)0x7FFE }
+
+    #string GroundFormat = "Hellfeather ground"
+}
+
+HellfeatherSim
+{
+    // Her client online in her solo area: the server's copy has the ground,
+    // and hers only shows it. In a co-op instance the instance has it.
+    bool ServerOwnsGround() { return GameNetRole == QuaxelNetRole.Client && !InCoopInstance }
+
+    // Gives every entry without a server drop id the next one. On the server.
+    AssignDropIds(uint32& next)
+    {
+        for i : 0; i < Ground.Entries.Len; i++ {
+            if Ground.Entries[i].ServerDropId != (uint32)0 { continue }
+            if next == (uint32)0 { next = (uint32)1 }
+            Ground.Entries[i].ServerDropId = next
+            next++
+        }
+    }
+
+    // A number that changes whenever an entry comes, goes or its amount
+    // does, to know when the ground must be sent again.
+    int GroundSignature()
+    {
+        int sign = (int)Ground.Entries.Len
+        for entry : Ground.Entries {
+            sign = sign * 31 + (int)(entry.ServerDropId & (uint32)0x3FFFFFFF)
+            sign = sign * 17 + entry.Amount
+        }
+        return sign
+    }
+
+    // The whole ground, packed: each entry's drop id, place and amount, and
+    // the item as a save writes it, mods and all.
+    bool WriteGroundSnapshot(uint8 []& outPacked)
+    {
+        QuaxelJsonWriter out
+        out.BeginObject("")
+        out.Text("format", (name)HellfeatherSaves.GroundFormat)
+        out.BeginArray("ground")
+        for entry : Ground.Entries {
+            if entry.ServerDropId == (uint32)0 { continue }
+            out.BeginObject("")
+            // Split in halves: the writer's numbers are ints.
+            out.Int("idHigh", (int)((entry.ServerDropId >> (uint32)16) & (uint32)65535))
+            out.Int("idLow", (int)(entry.ServerDropId & (uint32)65535))
+            out.Number("x", (double)entry.Position.X, 3)
+            out.Number("y", (double)entry.Position.Y, 3)
+            out.Number("z", (double)entry.Position.Z, 3)
+            out.Int("amount", entry.Amount)
+            HellfeatherSaves.WriteItem(out, "item", entry.Item, entry.Mods, false, 0, 0)
+            out.EndObject()
+        }
+        out.EndArray()
+        out.EndObject()
+        outPacked.Clear()
+        QuaxelGzip.Compress(out.Bytes, outPacked)
+        return outPacked.Len > 0
+    }
+
+    // Lays her client's ground out as the server's snapshot has it: what is
+    // gone goes, what is new is placed, an amount that changed changes.
+    // Entries of her client's own, which online should not exist, go too.
+    // False when the snapshot cannot be read; the ground then stays.
+    bool ApplyGroundSnapshot(QuaxelWorld& world, uint8 []& packed)
+    {
+        uint8 [] text
+        QuaxelJson json
+        if !QuaxelGzip.Decompress(packed, text) || !json.Parse(text) { return false }
+        if json.Text(0, "format") != (name)HellfeatherSaves.GroundFormat { return false }
+        uint32 [] ids
+        int list = json.Find(0, "ground")
+        for node : json.First(list); node >= 0; node = json.Next(node) { ids += SnapshotDropId(json, node) }
+        for i : (int)Ground.Entries.Len - 1; i >= 0; i-- {
+            uint32 id = Ground.Entries[i].ServerDropId
+            bool kept = false
+            for other : ids { if other == id && id != (uint32)0 { kept = true } }
+            if !kept { Ground.Remove(world, i) }
+        }
+        for node : json.First(list); node >= 0; node = json.Next(node) {
+            uint32 id = SnapshotDropId(json, node)
+            if id == (uint32)0 { continue }
+            int amount = json.Int(node, "amount", 0)
+            int at = Ground.IndexOfDrop(id)
+            if at >= 0 {
+                Ground.Entries[at].Amount = amount
+                continue
+            }
+            HellfeatherItems item = HellfeatherItems.None
+            HellfeatherItemMods mods
+            if !HellfeatherSaves.ReadItem(json, json.Find(node, "item"), item, mods) { continue }
+            vec3 place = vec3((float)json.NumberOf(node, "x", 0.0), (float)json.NumberOf(node, "y", 0.0), (float)json.NumberOf(node, "z", 0.0))
+            if !Ground.PlaceWith(world, item, mods, place) { continue }
+            int last = (int)Ground.Entries.Len - 1
+            Ground.Entries[last].Amount = amount
+            Ground.Entries[last].ServerDropId = id
+        }
+        return true
+    }
+
+    -uint32 SnapshotDropId(QuaxelJson& json, int node)
+    {
+        uint32 high = (uint32)Math.Clamp(json.Int(node, "idHigh", 0), 0, 65535)
+        uint32 low = (uint32)Math.Clamp(json.Int(node, "idLow", 0), 0, 65535)
+        return (high << (uint32)16) | low
+    }
+}

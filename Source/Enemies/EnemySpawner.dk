@@ -37,6 +37,21 @@ EnemyController
     bool PeckLanded
     // The quest fight it belongs to (HellfeatherQuestFight), 0 for none.
     int Fight
+    // Its id for the session (Sim/EnemyAuthority.dk): given as it joins the
+    // level, kept on trips, and the key her client mirrors it by online.
+    uint32 NetId
+    // MaxHealth as it joined, before a party's size scaled it.
+    int BaseMaxHealth
+    // The party member it goes after in a co-op instance, -1 for none.
+    int TargetMember = -1
+    // The server tick it fell on, 0 while it stands.
+    uint32 DeathTick
+    // On her client: health her own blows are shown to have taken and the
+    // server has not yet answered for, and seconds the showing lasts.
+    int PredictedLoss
+    float PredictedSeconds
+    // Her client: its health when the first blow not yet answered for landed.
+    int PredictedFrom
 }
 
 EnemySpawnRules
@@ -468,15 +483,11 @@ HellfeatherSim
     PopulateEnemies()
     {
         for i : 0; i < Spawner.Table.Placements.Len; i++ {
-            EnemyEncounter encounter
-            encounter.Center = vec3(Spawner.Table.Placements[i].X, 0.0, Spawner.Table.Placements[i].Z)
-            encounter.First = (int)Enemies.Len
-            encounter.Count = 1
-            encounter.Group = -1
+            int encounter = OpenEncounter(vec3(Spawner.Table.Placements[i].X, 0.0, Spawner.Table.Placements[i].Z), -1)
+            if encounter < 0 { return }
             EnemyController placed = MakeEnemy(Spawner.Table.Placements[i].KindIndex, Spawner.Table.Placements[i].X, Spawner.Table.Placements[i].Z)
             placed.Respawns = Spawner.Table.Placements[i].Respawns
-            Enemies += placed
-            Spawner.Encounters += encounter
+            AddMember(encounter, placed)
         }
         if Spawner.Table.Groups.Len == 0 { return }
         vec3 start = Terrain.WorldPoint(Terrain.Layout.Sites[Terrain.SpawnSiteIndex].X, Terrain.Layout.Sites[Terrain.SpawnSiteIndex].Z)
@@ -534,26 +545,23 @@ HellfeatherSim
             for n : 0; n < rolled; n++ { kinds += Spawner.Table.Members[m].KindIndex }
         }
         if kinds.Len == 0 { return }
-        EnemyEncounter encounter
-        encounter.Center = center
-        encounter.First = (int)Enemies.Len
-        encounter.Count = (int)kinds.Len
-        encounter.Group = group
+        int encounter = OpenEncounter(center, group)
+        if encounter < 0 { return }
         // Evenly around a ring, so that members do not start inside each other.
         float turn = random.Range(0.0, 6.2831853)
         float slice = 6.2831853 / (float)kinds.Len
         for i : 0; i < kinds.Len; i++ {
             float distance = kinds.Len == 1 ? 0.0 | Spawner.Table.Groups[group].Spread * random.Range(0.5, 1.0)
             float angle = turn + (float)i * slice + random.Range(-0.2, 0.2)
-            Enemies += MakeEnemy(kinds[i], center.X + Math.Cos(angle) * distance, center.Z + Math.Sin(angle) * distance)
+            AddMember(encounter, MakeEnemy(kinds[i], center.X + Math.Cos(angle) * distance, center.Z + Math.Sin(angle) * distance))
         }
-        Spawner.Encounters += encounter
     }
 
     // Wakes the groups near the player and puts distant ones back to sleep.
     // Returns false on a failed world call.
     bool UpdateSpawns(QuaxelWorld& world, vec3 player)
     {
+        if !EnemiesRunHere() { return true }
         for i : 0; i < Spawner.Encounters.Len; i++ {
             float distance = Math.Hypot(Spawner.Encounters[i].Center.X - player.X, Spawner.Encounters[i].Center.Z - player.Z)
             if !Spawner.Encounters[i].Awake {
@@ -627,34 +635,46 @@ HellfeatherSim
             // A member with nowhere to stand sits this visit out.
             if !FindOpenSpot(x, z, radius) { continue }
             Enemies[i].Home = vec3(x, Terrain.GroundY(x, z) + radius, z)
-            if !Spawner.EnsureModel(world, Enemies[i].Kind) { return false }
             Enemies[i].Place = QuaxelTransform.Make(Enemies[i].Home, vec3(1.0, 1.0, 1.0))
-            if !MakesNodes() {
-                WakeEnemyUnseen(world, i)
-                continue
-            }
-            int node = world.CreateNode()
-            world.AttachTransform(node, Enemies[i].Place)
-            world.SetCatchesEffects(node, false)
-            // Its sounds come from where it stands.
-            world.SetAudioSource(node, HellfeatherSounds.EnemySource())
-            int visual = world.CreateChild(node)
-            float cell = Spawner.Table.Kinds[Enemies[i].Kind].VoxelSize
-            float halfHeight = (float)Spawner.Table.Kinds[Enemies[i].Kind].Height * cell * 0.5
-            QuaxelTransform look = QuaxelTransform.Make(vec3(0.0, halfHeight - radius, 0.0), vec3(cell, cell, cell))
-            world.AttachTransform(visual, look)
-            Enemies[i].Facing = vec3(look.FacingX, 0.0, look.FacingZ)
-            if !world.AttachAnimator(visual, Spawner.Table.Kinds[Enemies[i].Kind].Animation) || !world.PlayClip(visual, "idle") { return false }
-            QuaxelAnimator pose = world.StartAnimator(Spawner.Table.Kinds[Enemies[i].Kind].Animation)
-            world.PlayOn(pose, "idle")
-            Enemies[i].Pose = pose
-            Enemies[i].Node = node
-            Enemies[i].VisualNode = visual
-            Enemies[i].Awake = true
-            // The ground it stands on owns it: it shows with that ground, and
-            // goes when that ground is let go (see EnemyUnloaded).
-            Enemies[i].Grounded = Terrain.Own(world, node)
+            if !ShowEnemy(world, i, true) { return false }
         }
+        return true
+    }
+
+    // Wakes enemy i where its Place stands: its model's nodes where this game
+    // draws, and its clip clock either way. Grounded hands its node (or key)
+    // to the terrain, which lets it go with the ground (EnemyUnloaded); her
+    // client's mirrored enemies are not grounded, as the server's frames say
+    // when they go. False on a failed world call.
+    -bool ShowEnemy(QuaxelWorld& world, int i, bool grounded)
+    {
+        float radius = Enemies[i].Radius
+        if !Spawner.EnsureModel(world, Enemies[i].Kind) { return false }
+        if !MakesNodes() {
+            WakeEnemyUnseen(world, i, grounded)
+            return true
+        }
+        int node = world.CreateNode()
+        world.AttachTransform(node, Enemies[i].Place)
+        world.SetCatchesEffects(node, false)
+        // Its sounds come from where it stands.
+        world.SetAudioSource(node, HellfeatherSounds.EnemySource())
+        int visual = world.CreateChild(node)
+        float cell = Spawner.Table.Kinds[Enemies[i].Kind].VoxelSize
+        float halfHeight = (float)Spawner.Table.Kinds[Enemies[i].Kind].Height * cell * 0.5
+        QuaxelTransform look = QuaxelTransform.Make(vec3(0.0, halfHeight - radius, 0.0), vec3(cell, cell, cell))
+        world.AttachTransform(visual, look)
+        Enemies[i].Facing = vec3(look.FacingX, 0.0, look.FacingZ)
+        if !world.AttachAnimator(visual, Spawner.Table.Kinds[Enemies[i].Kind].Animation) || !world.PlayClip(visual, "idle") { return false }
+        QuaxelAnimator pose = world.StartAnimator(Spawner.Table.Kinds[Enemies[i].Kind].Animation)
+        world.PlayOn(pose, "idle")
+        Enemies[i].Pose = pose
+        Enemies[i].Node = node
+        Enemies[i].VisualNode = visual
+        Enemies[i].Awake = true
+        // The ground it stands on owns it: it shows with that ground, and
+        // goes when that ground is let go (see EnemyUnloaded).
+        Enemies[i].Grounded = grounded && Terrain.Own(world, node)
         return true
     }
 
@@ -664,7 +684,7 @@ HellfeatherSim
     // False if no enemy had that node.
     // Wakes enemy i as WakeEncounter does, with no nodes: its clock and
     // facing as a drawn one's, and the terrain holding it by key.
-    -WakeEnemyUnseen(QuaxelWorld& world, int i)
+    -WakeEnemyUnseen(QuaxelWorld& world, int i, bool grounded)
     {
         float cell = Spawner.Table.Kinds[Enemies[i].Kind].VoxelSize
         float halfHeight = (float)Spawner.Table.Kinds[Enemies[i].Kind].Height * cell * 0.5
@@ -676,6 +696,8 @@ HellfeatherSim
         Enemies[i].Node = 0
         Enemies[i].VisualNode = 0
         Enemies[i].Awake = true
+        Enemies[i].Grounded = false
+        if !grounded { return }
         HoldKeys++
         Enemies[i].Key = HellfeatherHoldKeys.Kind * HellfeatherHoldKeys.Enemy + HoldKeys
         Enemies[i].Grounded = Terrain.Hold(Enemies[i].Key, Enemies[i].Place.Position)

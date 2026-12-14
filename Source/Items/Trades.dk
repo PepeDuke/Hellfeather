@@ -1,0 +1,125 @@
+// Trading at a shop: what the shop window asks for, carried out. The same on
+// the server's copy of her, which does each trade her client reports as an
+// item action (ItemActions.dk), so her purse and the shelves are the server's.
+
+HellfeatherSim
+{
+    // Carries out the buy or sell the shop window asked for this frame.
+    ApplyShopRequests()
+    {
+        int index = Shop.BuyRequest
+        bool sell = Shop.SellRequest
+        bool reroll = Shop.RerollRequest
+        Shop.BuyRequest = -1
+        Shop.SellRequest = false
+        Shop.RerollRequest = false
+        if reroll && Shop.Shop.ForFeathers {
+            if Purse() < HellfeatherShop.RerollPrice { Shop.Say("Not enough feathers") }
+            else {
+                grant : SettleAmount(HellfeatherGrantKind.HoardReroll, 0)
+                Shop.Shop.RerollHoardSeeded(grant.Seed)
+                LogItemAction(HellfeatherItemActionKind.ShopReroll, Trading.Value, 0)
+                QueueUiSound(HellfeatherSound.UiPanel)
+                Banner.Show("The ravens bring new bundles", 2.0)
+            }
+        }
+        if index >= 0 && index < Shop.Shop.Stock.Len {
+            HellfeatherShopResult quote = Shop.Shop.Quote(index, Purse())
+            if quote == HellfeatherShopResult.TooPoor { Shop.Say(Shop.Shop.ForFeathers ? "Not enough feathers" | "Not enough gold") }
+            else if quote == HellfeatherShopResult.Done && Shop.Shop.ForFeathers {
+                if BuyFromHoard(index) { LogItemAction(HellfeatherItemActionKind.ShopBuy, Trading.Value, index) }
+            }
+            else if quote == HellfeatherShopResult.Done {
+                item : Shop.Shop.Stock[index].Item
+                mods : Shop.Shop.Stock[index].Mods
+                // Portals go to their count, not the bag.
+                if item == HellfeatherItems.RavenPortal {
+                    if Inventory.Items.AddPortals(1) {
+                        Settle(HellfeatherGrantKind.ShopBuy, item, mods, 0)
+                        Shop.Shop.Take(index)
+                        LogItemAction(HellfeatherItemActionKind.ShopBuy, Trading.Value, index)
+                    } else {
+                        Shop.Say("You carry all the portals you can")
+                    }
+                } else if Inventory.Items.AddWith(item, mods) {
+                    Settle(HellfeatherGrantKind.ShopBuy, item, mods, 0)
+                    Shop.Shop.Take(index)
+                    LogItemAction(HellfeatherItemActionKind.ShopBuy, Trading.Value, index)
+                    TradeSound()
+                } else {
+                    Shop.Say("No room in your bag")
+                }
+            }
+        }
+        bool sold = false
+        if sell && Shop.Shop.ForFeathers { sold = SellAtHoard() }
+        else if sell && Inventory.Items.Held == HellfeatherItems.BlackFeather && BuysFeathers() { sold = SellFeathers() }
+        else if sell {
+            // The shelf takes it; what she is paid is the rules' price.
+            int paid = Shop.Shop.ReceiveWith(Inventory.Items.Held, Inventory.Items.HeldMods)
+            if paid > 0 {
+                Settle(HellfeatherGrantKind.ShopSell, Inventory.Items.Held, Inventory.Items.HeldMods, 0)
+                Inventory.Items.ClearHeld()
+                TradeSound()
+                sold = true
+            }
+        }
+        if sold { LogItemAction(HellfeatherItemActionKind.ShopSell, Trading.Value, 0) }
+    }
+
+    // Sells the feathers on the cursor to Edda, for gold. They go to her
+    // ravens, not onto her shelves.
+    -bool SellFeathers()
+    {
+        Settle(HellfeatherGrantKind.ShopSell, HellfeatherItems.BlackFeather, Inventory.Items.HeldMods, 0)
+        Inventory.Items.ClearHeld()
+        TradeSound()
+        return true
+    }
+
+    // Buys a wrapped find from the hoard: its rarity is rolled only now, and
+    // another find takes its place on the shelf. False when nothing was bought.
+    -bool BuyFromHoard(int index)
+    {
+        item : Shop.Shop.Stock[index].Item
+        if !Inventory.Items.HasRoomFor(item) {
+            Shop.Say("No room in your bag")
+            return false
+        }
+        // The authority rolls its rarity as it is bought.
+        HellfeatherItemMods plain
+        plain.Clear()
+        grant : Settle(HellfeatherGrantKind.HoardBuy, item, plain, 0)
+        if grant.ItemCount == 0 { return false }
+        mods : grant.ItemMods[0]
+        Inventory.Items.AddWith(item, mods)
+        TradeSound()
+        Shop.Shop.Take(index)
+        Shop.Shop.AddHoardFind()
+        HellfeatherItemKind kind = HellfeatherItems.Get(item)
+        if mods.Rarity == HellfeatherRarity.Rare { Banner.Show("A rare " + kind.Name + "!", 2.5) }
+        else if mods.Rarity == HellfeatherRarity.Magic { Banner.Show("A magic " + kind.Name, 2.0) }
+        else { Banner.Show("Just a plain " + kind.Name, 2.0) }
+        return true
+    }
+
+    // Sells the item on the cursor at the hoard. The ravens never take it:
+    // it goes onto the buyer's own shelves, to be bought back there.
+    -bool SellAtHoard()
+    {
+        if Inventory.Items.Held == HellfeatherItems.BlackFeather { return SellFeathers() }
+        buyer : HoardBuyer()
+        Shop.Shop.Stash(HellfeatherMerchant.Ravens)
+        Shop.Shop.Unstash(buyer)
+        Shop.Shop.ForFeathers = false
+        int paid = Shop.Shop.ReceiveWith(Inventory.Items.Held, Inventory.Items.HeldMods)
+        Shop.Shop.Stash(buyer)
+        Shop.Shop.Unstash(HellfeatherMerchant.Ravens)
+        Shop.Shop.ForFeathers = true
+        if paid <= 0 { return false }
+        Settle(HellfeatherGrantKind.ShopSell, Inventory.Items.Held, Inventory.Items.HeldMods, 0)
+        Inventory.Items.ClearHeld()
+        TradeSound()
+        return true
+    }
+}

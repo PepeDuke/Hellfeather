@@ -1,7 +1,9 @@
 // Item moves online (Multiplayer.md section 13). Everything she does to her
 // own items is one of these actions: lifting and dropping in the bag,
 // wearing, the belt and quiver, her chest, the rune board, and what an action
-// uses up (a potion, a feather skill's feathers, an arrow, a portal).
+// uses up (a potion, a feather skill's feathers, an arrow, a portal). So is
+// the rest of what her save keeps that only she decides: her passives, the
+// action bar, cutscenes and tips seen, taking a reward, and trading at a shop.
 //
 // Offline nothing changes: the panels and the game do what they always did.
 // Online her client does the same at once, so she sees it straight away, and
@@ -38,7 +40,28 @@ HellfeatherItemActionKind : int
     // What an action uses up: A is the action.
     UseAction,
     Shoot,
-    UsePortal
+    UsePortal,
+    // Her passive tree: take or give back the passive A.
+    AllocatePassive,
+    RefundPassive,
+    // The action bar: slot A gets action B.
+    AssignAction,
+    // What she has seen: cutscene A, tutorial tip A; and topic A she asked about.
+    SeeCutscene,
+    SeeTip,
+    AskTopic,
+    // From a reward waiting with person A, item B onto the cursor.
+    TakeReward,
+    // At merchant A's shop: buy shelf entry B, sell the held item, reroll
+    // the hoard.
+    ShopBuy,
+    ShopSell,
+    ShopReroll,
+    // The ground of her solo area: take the server's drop A, drop the held item.
+    GroundPickUp,
+    GroundDrop,
+    // Identify the find at A: a bag index, or -2 and down for what she wears.
+    Identify
 }
 
 HellfeatherItemAction
@@ -114,6 +137,10 @@ HellfeatherSim
         Inventory.ItemLog.Clear()
         for i : 0; i < Runes.ItemLog.Len; i++ { LogItemAction(Runes.ItemLog[i].Kind, Runes.ItemLog[i].A, Runes.ItemLog[i].B) }
         Runes.ItemLog.Clear()
+        for i : 0; i < Passives.ItemLog.Len; i++ { LogItemAction(Passives.ItemLog[i].Kind, Passives.ItemLog[i].A, Passives.ItemLog[i].B) }
+        Passives.ItemLog.Clear()
+        for i : 0; i < Actions.ItemLog.Len; i++ { LogItemAction(Actions.ItemLog[i].Kind, Actions.ItemLog[i].A, Actions.ItemLog[i].B) }
+        Actions.ItemLog.Clear()
     }
 }
 
@@ -173,6 +200,9 @@ HellfeatherSim
         if kind == HellfeatherItemActionKind.UseAction {
             if a < 0 || !IsValid((HellfeatherAction)a) { return false }
             SettleAction((HellfeatherAction)a)
+            // Her potion takes effect on the server's copy of her too: only its
+            // health for her counts online. Living, as her client drank it.
+            if GameNetRole == QuaxelNetRole.Server && PlayerHealth > 0 && HellfeatherAction.IsPotion((HellfeatherAction)a) { DrinkPotion((HellfeatherAction)a) }
             return true
         }
         if kind == HellfeatherItemActionKind.Shoot {
@@ -184,6 +214,59 @@ HellfeatherSim
             // through it; OpenPortal pays for it the same way.
             if NetPuppet { return OpenPortal(world) }
             SettlePortal()
+            return true
+        }
+        if kind == HellfeatherItemActionKind.AllocatePassive { return Passives.Tree.Allocate(a, Passives.Points()) }
+        if kind == HellfeatherItemActionKind.RefundPassive { return Passives.Tree.Refund(a) }
+        if kind == HellfeatherItemActionKind.AssignAction {
+            if a < 0 || b < 0 || !IsValid((HellfeatherActionSlot)a) || !IsValid((HellfeatherAction)b) { return false }
+            return Actions.Slots.Assign((HellfeatherActionSlot)a, (HellfeatherAction)b)
+        }
+        // Only she sees them, so her word is taken.
+        if kind == HellfeatherItemActionKind.SeeCutscene {
+            if a < 0 || !IsValid((HellfeatherCutscene)a) { return false }
+            Quests.CutscenesSeen |= 1 << a
+            return true
+        }
+        if kind == HellfeatherItemActionKind.SeeTip {
+            if a < 0 || !IsValid((HellfeatherTip)a) { return false }
+            MarkTip((HellfeatherTip)a)
+            return true
+        }
+        if kind == HellfeatherItemActionKind.GroundPickUp {
+            int index = Ground.IndexOfDrop((uint32)a)
+            if index < 0 { return false }
+            return TakeFromGround(world, index)
+        }
+        if kind == HellfeatherItemActionKind.GroundDrop { return DropHeld(world) }
+        if kind == HellfeatherItemActionKind.Identify { return IdentifyFind(a) }
+        if kind == HellfeatherItemActionKind.AskTopic {
+            if a < 0 || !IsValid((HellfeatherTopic)a) { return false }
+            MarkTopic((HellfeatherTopic)a)
+            return true
+        }
+        if kind == HellfeatherItemActionKind.TakeReward {
+            if a < 0 || !IsValid((HellfeatherPerson)a) { return false }
+            return TakeReward(RewardOf((HellfeatherPerson)a), b)
+        }
+        if kind == HellfeatherItemActionKind.ShopBuy || kind == HellfeatherItemActionKind.ShopSell || kind == HellfeatherItemActionKind.ShopReroll {
+            if a <= 0 || !IsValid((HellfeatherMerchant)a) { return false }
+            HellfeatherMerchant merchant = (HellfeatherMerchant)a
+            if !Shop.Open || Trading != merchant { OpenShop(merchant) }
+            if FarFromMerchant(world) { return false }
+            if kind == HellfeatherItemActionKind.ShopBuy {
+                if b < 0 || b >= Shop.Shop.Stock.Len { return false }
+                Shop.BuyRequest = b
+            }
+            if kind == HellfeatherItemActionKind.ShopSell {
+                if Inventory.Items.Held == HellfeatherItems.None { return false }
+                Shop.SellRequest = true
+            }
+            if kind == HellfeatherItemActionKind.ShopReroll {
+                if !Shop.Shop.ForFeathers { return false }
+                Shop.RerollRequest = true
+            }
+            ApplyShopRequests()
             return true
         }
         return false
