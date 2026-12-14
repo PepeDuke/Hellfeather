@@ -41,6 +41,20 @@ this should not be just the tool it ok the game data should be like this as well
 [] Rune bord, and shop should not have some scuffed window for tooltip it should be normally attached to the item when we hove over it like in invetory consolidate it into Global tooltip system and re-use it everywhere on all items.
 [] make sure the tooltip if too close to the bottom of the screen is attached by the bottom-left of the pop-up window ( do not guess messure the size)
 [] this tooltip system that takes all the information form real data should applly to runse as well
+improvments to the hp/mp orbs:
+	[] we want the number under the orb overlaying the numerical value (we already have good place for it there is kinda like a arrow under the orb so we can overlay it there)
+	[] the orb graphics - ok i like how thay look but thay are too static ok we have the brighter splatches i would like you to make a noise funtion that is simualr to that and we animate the orb volexs such that the splotes travel truout the orb making it maybe look mor like bubling in a way.
+	[] also round the voxel lerp to whole numbers (based on the number of voxels) we have now bopping of the voxels it some point whene i guess value is not whole
+
+[] extend the dialog and cutsene background/border bit more down it now has in certain resolution 1-2 px hole
+[] dialog typing needs imprvment we need to add some prasing that would for . and , we slow down bit the shoing speed. aslo can we do the animatio animation like a comming a bit from top to bottm, to make the typewriter animation more interesting.
+[] ok dash should move forward were the player is faceing not the mouse
+
+[] major re-work: ok wands, and bow needs it's own animation, and thay shuld provide it's own basic attack ok so for example fire want some light fire ball (weaker version of fire ball) and the idea is non of the basic attack cost mana, each basic attack should have bespoke icon and sound effects, we should aslo do this for melle weapons like mace should have diffrent attack then axe.
+[] arrow his souds rodonkilas fix it.
+[] arrow types should have effects or look deiffrently, you sohuld be able to visually see what arros you shoot and also the sound effects should be bespoke for each arrow
+
+
 
 
 Rune System re-work:
@@ -74,6 +88,10 @@ Rune crafting:
 	so we need maybe expand the qust in act 2 to get the blank runes to also get the thread, and have tutorial in a way to make the rune crtafting (USE EXISTING SINGLE SHOT TUTORIALS), and part of the qust should be to sucussfuly craft the A rune of any kind.
 
 
+mutliplyer introduced bugs also in offline mode:
+[] cutscenes are borken the player does is wigelling and on online it kicks you from server.
+[] nameplates moving from left-right are again broken not as bad as it was innitially but thay again are.
+[] waypoint fire sometimes flickes when moving accross chunks
 
 
 
