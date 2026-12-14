@@ -194,9 +194,11 @@ HellfeatherAreaRuns
         if ledger.ReadRecord(characterId, record, version) {
             if !run.Game.LoadRecord(record) { return 0 }
             if Length(nickname) > 0 { run.Game.SetNickname(nickname) }
+            HellfeatherQuestBook.ApplyLedgerToSim(ledger, characterId, run.Game)
             result = 1
         } else {
             if Length(nickname) > 0 { run.Game.SetNickname(nickname) }
+            HellfeatherQuestBook.ApplyLedgerToSim(ledger, characterId, run.Game)
             uint8 [] fresh
             if !run.Game.WriteRecord(fresh) || !ledger.WriteRecord(characterId, (uint64)0, fresh, version) { return 0 }
             result = 2
@@ -307,8 +309,23 @@ HellfeatherAreaRuns
         areas.SignalsFed += fed
         areas.KillsWitnessed += kills
         areas.StepsMoved += moved
-        if areas.Runs[slot].SinceSave >= HellfeatherAreaRuns.AutosaveSeconds { SaveSlot(areas, slot, ledger) }
+        if moved > 0 || areas.Runs[slot].SinceSave >= HellfeatherAreaRuns.AutosaveSeconds { SaveSlot(areas, slot, ledger) }
         return moved
+    }
+
+    -SyncGoldToLedger(HellfeatherAreaRun& run, QuaxelLedgerService& ledger)
+    {
+        int goldNow = run.Game.Inventory.Items.Gold
+        if goldNow != run.LastLedgerGold {
+            long delta = (long)(goldNow - run.LastLedgerGold)
+            uint64 goldTx = (uint64)0
+            if delta > 0 {
+                ledger.Ledger.CreditCurrency(run.CharacterId, (uint64)0, QuaxelClock.Seconds(), run.CharacterId, (uint32)1, delta, goldTx)
+            } else {
+                ledger.Ledger.DebitCurrency(run.CharacterId, (uint64)0, QuaxelClock.Seconds(), run.CharacterId, (uint32)1, -delta, goldTx)
+            }
+            run.LastLedgerGold = goldNow
+        }
     }
 
     -int StepRun(HellfeatherAreaRun& run, QuaxelWorld& sharedWorld, vec3 position, QuaxelPlayerCommand cmd, QuaxelLedgerService& ledger, int& fed, int& kills)
@@ -333,17 +350,11 @@ HellfeatherAreaRuns
             fed++
         }
         run.Game.QuestSignals.Clear()
-        int goldNow = run.Game.Inventory.Items.Gold
-        if goldNow != run.LastLedgerGold {
-            long delta = (long)(goldNow - run.LastLedgerGold)
-            uint64 goldTx = (uint64)0
-            if delta > 0 {
-                ledger.Ledger.CreditCurrency(run.CharacterId, (uint64)0, QuaxelClock.Seconds(), run.CharacterId, (uint32)1, delta, goldTx)
-            } else {
-                ledger.Ledger.DebitCurrency(run.CharacterId, (uint64)0, QuaxelClock.Seconds(), run.CharacterId, (uint32)1, -delta, goldTx)
-            }
-            run.LastLedgerGold = goldNow
+        if moved > 0 {
+            HellfeatherQuestBook.ApplyLedgerToSim(ledger, run.CharacterId, run.Game)
+            run.RecordToSend = true
         }
+        SyncGoldToLedger(run, ledger)
         return moved
     }
 
@@ -456,8 +467,10 @@ HellfeatherAreaRuns
     }
 
     // A reply a player chose, checked in their own area (see
-    // HellfeatherQuestService.OnTalk). Returns how many quest steps moved.
-    int Talk(HellfeatherAreaRuns& areas, int slot, HellfeatherQuestService& quests, QuaxelLedgerService& ledger, vec3 position, QuaxelQuestTalk talk)
+    // HellfeatherQuestService.OnTalk). When the ledger moves a step, hydrates
+    // her sim from the ledger, applies server-witnessed reply grants, syncs
+    // gold, flags her record to send, and saves immediately.
+    int Talk(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, int slot, HellfeatherQuestService& quests, QuaxelLedgerService& ledger, vec3 position, QuaxelQuestTalk talk)
     {
         if !IsActive(areas, slot) { return 0 }
         long at = QuaxelNet.NowTicks()
@@ -465,9 +478,16 @@ HellfeatherAreaRuns
         NoteMove(areas, at)
         // Counted by the quest service, like every talk.
         int moved = quests.OnTalk(run.Game, ledger, run.CharacterId, position, talk)
+        if moved > 0 {
+            HellfeatherQuestBook.ApplyLedgerToSim(ledger, run.CharacterId, run.Game)
+            if IsValid((HellfeatherReply)(int)talk.Choice) { run.Game.EarnReply(sharedWorld, (HellfeatherReply)(int)talk.Choice) }
+            SyncGoldToLedger(run, ledger)
+            run.RecordToSend = true
+        }
         at = QuaxelNet.NowTicks()
         areas.Runs[slot] :: run
         NoteMove(areas, at)
+        if moved > 0 { SaveSlot(areas, slot, ledger) }
         return moved
     }
 }
@@ -506,8 +526,10 @@ T{
         talk.Subject = HellfeatherQuestIds.Person(HellfeatherPerson.Matthew)
         talk.Choice = HellfeatherQuestIds.Reply(HellfeatherReply.TakeCommission)
         vec3 feet = areas.Runs[0].Game.People.Spots[matthew].Feet
-        T.AreEqual(HellfeatherAreaRuns.Talk(areas, run, quests, ledger, feet, talk), 1)
+        T.AreEqual(HellfeatherAreaRuns.Talk(areas, sharedWorld, run, quests, ledger, feet, talk), 1)
         T.IsTrue(ledger.HasDoneQuestStep((uint64)77, HellfeatherQuestBook.Quest(0), 0))
+        T.AreEqual(areas.Runs[0].Game.Quests.Moult, 1)
+        T.AreEqual(areas.Runs[0].Game.Inventory.Items.Gold, 25)
 
         // An enemy killed by her swings reaches the ledger as a witnessed kill.
         fighter :: areas.Runs[0]
@@ -629,5 +651,110 @@ T{
         T.AreEqual(HellfeatherAreaRuns.Open(areas, sharedWorld, tpl, (uint32)116, (uint64)216, ledger), -1)
         HellfeatherAreaRuns.Close(areas, (uint32)105, ledger)
         T.AreEqual(HellfeatherAreaRuns.Open(areas, sharedWorld, tpl, (uint32)116, (uint64)216, ledger), 5)
+    }
+}
+T{
+    // Individual quest steps (e.g. picking up Mat's commission) and partial
+    // kill counts persist in SQLite across a server restart, hydrate both
+    // the reopened server area and a freshly joined client, and keep the
+    // ledger economy audit clean.
+    QuestProgressPersistsAcrossServerRestartAndHydratesBothServerAndClient()
+    {
+        string dbFile = ".duck/quest-restart-test.db"
+        QuaxelFiles.Remove(dbFile)
+        QuaxelFiles.Remove(dbFile + "-wal")
+        QuaxelFiles.Remove(dbFile + "-shm")
+        string url = "sqlite:" + dbFile
+
+        HellfeatherSim shared()
+        QuaxelModelLibrary* library()
+        QuaxelWorld sharedWorld()
+        sharedWorld.Library = library
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(sharedWorld))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(sharedWorld, shared)
+
+        uint64 hero = (uint64)777
+
+        // Session 1: talk to Matthew (TakeCommission), talk to Reeve (TakeBounty),
+        // and record 3/12 partial feathered kills on FordRoad, then abruptly restart.
+        {
+            QuaxelLedgerService ledger1
+            T.IsTrue(ledger1.OpenDatabase(url))
+            HellfeatherQuestService quests1
+            T.IsTrue(quests1.Start(shared, ledger1))
+            HellfeatherAreaRuns areas1
+            int slot = HellfeatherAreaRuns.Open(areas1, sharedWorld, tpl, (uint32)1, hero, ledger1)
+            T.AreEqual(slot, 0)
+
+            int matthew = areas1.Runs[0].Game.People.FindPerson(HellfeatherPerson.Matthew)
+            T.IsTrue(matthew >= 0)
+            QuaxelQuestTalk matTalk
+            matTalk.Subject = HellfeatherQuestIds.Person(HellfeatherPerson.Matthew)
+            matTalk.Choice = HellfeatherQuestIds.Reply(HellfeatherReply.TakeCommission)
+            vec3 matPos = areas1.Runs[0].Game.People.Spots[matthew].Feet + vec3(0.5, 0.0, 0.0)
+            T.AreEqual(HellfeatherAreaRuns.Talk(areas1, sharedWorld, slot, quests1, ledger1, matPos, matTalk), 1)
+            T.AreEqual(areas1.Runs[0].Game.Quests.Moult, 1)
+            T.AreEqual(areas1.Runs[0].Game.Inventory.Items.Gold, 25)
+
+            int reeve = areas1.Runs[0].Game.People.FindPerson(HellfeatherPerson.Reeve)
+            T.IsTrue(reeve >= 0)
+            QuaxelQuestTalk reeveTalk
+            reeveTalk.Subject = HellfeatherQuestIds.Person(HellfeatherPerson.Reeve)
+            reeveTalk.Choice = HellfeatherQuestIds.Reply(HellfeatherReply.TakeBounty)
+            vec3 reevePos = areas1.Runs[0].Game.People.Spots[reeve].Feet
+            T.AreEqual(HellfeatherAreaRuns.Talk(areas1, sharedWorld, slot, quests1, ledger1, reevePos, reeveTalk), 1)
+            T.AreEqual(areas1.Runs[0].Game.Quests.Ford, 1)
+
+            uint32 fordRoad = HellfeatherQuestIds.Zone(HellfeatherZone.FordRoad.Value)
+            for k : 0; k < 3; k++ {
+                ledger1.OnKill(hero, HellfeatherQuestIds.Feathered, fordRoad)
+            }
+            ledger1.CloseDatabase()
+        }
+
+        // Session 2: brand new ledger & area server on the same SQLite database.
+        {
+            QuaxelLedgerService ledger2
+            T.IsTrue(ledger2.OpenDatabase(url))
+            HellfeatherQuestService quests2
+            T.IsTrue(quests2.Start(shared, ledger2))
+            HellfeatherAreaRuns areas2
+            int slot = HellfeatherAreaRuns.Open(areas2, sharedWorld, tpl, (uint32)2, hero, ledger2)
+            T.AreEqual(slot, 0)
+
+            // Server sim hydrated every individual step and partial count from SQLite.
+            T.AreEqual(areas2.Runs[0].Game.Quests.Moult, 1)
+            T.AreEqual(areas2.Runs[0].Game.Quests.Ford, 1)
+            T.AreEqual(areas2.Runs[0].Game.Quests.DucksCleared, 3)
+            T.AreEqual(areas2.Runs[0].Game.Inventory.Items.Gold, 25)
+
+            // Login snapshot queues notices that hydrate a fresh client's Quests.
+            int queued = ledger2.QueueQuestSnapshot(hero)
+            T.IsTrue(queued >= 2)
+            HellfeatherSim client()
+            uint64 who = (uint64)0
+            QuaxelQuestNotice notice
+            while quests2.NextNotice(ledger2, who, notice) {
+                T.AreEqual(who, hero)
+                client.HearQuestNotice(notice)
+            }
+            T.AreEqual(client.Quests.Moult, 1)
+            T.AreEqual(client.Quests.StateOf(0), HellfeatherQuestState.Active)
+            T.AreEqual(client.Quests.Ford, 1)
+            T.AreEqual(client.Quests.DucksCleared, 3)
+            T.AreEqual(client.Quests.StateOf(1), HellfeatherQuestState.Active)
+
+            QuaxelLedgerAuditReport audit
+            ledger2.Ledger.RunInvariantAudit(0.0, audit)
+            T.IsTrue(audit.IsClean())
+            ledger2.CloseDatabase()
+        }
+
+        QuaxelFiles.Remove(dbFile)
+        QuaxelFiles.Remove(dbFile + "-wal")
+        QuaxelFiles.Remove(dbFile + "-shm")
     }
 }

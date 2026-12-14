@@ -97,6 +97,9 @@ HellfeatherOnlineClient
     uint8 [] HeldRecord
     uint16 HeldRecordSeq
     bool HoldsRecord
+    // Quest notices received while on the menu's own world, replayed onto the
+    // server's world right after HeldRecord loads.
+    QuaxelQuestNotice [] HeldQuestNotices
     // Set for a client run in one process with its server (Multiplayer.md
     // section 19, phase 2): datagrams go over this simulated link instead of
     // the UDP socket, and the link's clock is the connection's.
@@ -491,6 +494,10 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         OnlineNet.HoldsRecord = false
         OnlineNet.HeldRecord.Clear()
         if !HearRecord(record, seq) { return false }
+        for qi : 0; qi < OnlineNet.HeldQuestNotices.Len; qi++ {
+            HearQuestNotice(OnlineNet.HeldQuestNotices[qi])
+        }
+        OnlineNet.HeldQuestNotices.Clear()
         OnlineNet.RecordsLoaded++
         Play(world)
         Print("ONLINE_ENTER_TIMING buildMs=" + QuaxelUi.FormatInt((int)((OnlineNet.NowSeconds() - HandoverAt) * 1000.0)) + " rttMs=" + QuaxelUi.FormatInt((int)OnlineNet.Client.Stats.RoundTripMs))
@@ -830,7 +837,10 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 HearCharacters(world, rel)
             } else if rel.Kind == QuaxelPacketKind.QuestUpdate {
                 QuaxelQuestNotice notice
-                if QuaxelQuestCodec.DecodeNotice(rel.Data, rel.Length, notice) { HearQuestNotice(notice) }
+                if QuaxelQuestCodec.DecodeNotice(rel.Data, rel.Length, notice) {
+                    if OnlineMenuOnly { OnlineNet.HeldQuestNotices += notice }
+                    else { HearQuestNotice(notice) }
+                }
             } else if rel.Kind == QuaxelPacketKind.Travel {
                 HellfeatherTravelAnswer heardTrip
                 if HellfeatherTravelCodec.DecodeAnswer(rel.Data, rel.Length, heardTrip) {
@@ -2268,6 +2278,152 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         bool ok = connected && encrypted && InCoopInstance && bodies >= 1 && ownerChanges >= 2 && sawLocalOwner && snaps == 0 && (maxCrateMoved > 0.15 || statesSent >= 1 || statesRecv >= 1)
         string summary = (ok ? "PHYSICS_SMOKE_OK" | "PHYSICS_SMOKE_FAILED") + " netId=" + QuaxelUi.FormatInt((int)NetClientId) + " encrypted=" + (encrypted ? "1" | "0") + " bodies=" + QuaxelUi.FormatInt(bodies) + " ownerChanges=" + QuaxelUi.FormatInt(ownerChanges) + " sawOwn=" + (sawLocalOwner ? "1" | "0") + " sent=" + QuaxelUi.FormatInt(statesSent) + " recv=" + QuaxelUi.FormatInt(statesRecv) + " witness=" + QuaxelUi.FormatInt(witnesses) + " snaps=" + QuaxelUi.FormatInt(snaps) + " movedCm=" + QuaxelUi.FormatInt((int)(maxCrateMoved * 100.0))
         Print(summary)
+        return ok
+    }
+
+    // End-to-end live encrypted UDP quest persistence smoke:
+    //   mode == "talk" : register, play, walk to Matthew, pick TakeCommission via real Answer(),
+    //                    verify QuestUpdate + 25 gold arrive from server.
+    //   mode == "relog": login to restarted server on same SQLite DB, play same character,
+    //                    verify login QuestUpdate snapshot + record restore Quests.Moult == 1 and Gold >= 25.
+    bool OnlineQuestSmokeVerify(QuaxelWorld& world, string mode)
+    {
+        if Length(ConnectHost) == 0 { return false }
+        if !Prepare(world) {
+            Print("QUEST_SMOKE_FAIL prepare")
+            return false
+        }
+        ForceShowNetOverlay = false
+        CutsceneVolumes.Clear()
+
+        bool isRelog = mode == "relog"
+        bool askedAccount = false
+        bool askedRoster = false
+        bool askedCreate = false
+        bool askedPlay = false
+        bool talked = false
+        int postTalkTicks = 0
+        int postRecordTicks = 0
+        int matthew = People.FindPerson(HellfeatherPerson.Matthew)
+        vec3 matFeet = matthew >= 0 ? People.Spots[matthew].Feet | HellfeatherActOneCast.MatthewAt()
+
+        QuaxelInputState input
+        QuaxelFixedStepper stepper
+        stepper.Configure(QuaxelNet.ClockFrequency(), Quaxel.FixedDeltaSeconds())
+        stepper.NetMode = true
+        stepper.Reset(QuaxelNet.NowTicks())
+        PumpFromFrame = true
+
+        long startTicks = QuaxelNet.NowTicks()
+        long freq = QuaxelNet.ClockFrequency()
+        int stepped = 0
+        int maxSteps = isRelog ? 240 | 540
+        bool goalMet = false
+
+        while stepped < maxSteps && !goalMet {
+            long nowTicks = QuaxelNet.NowTicks()
+            if freq > (long)0 && (double)(nowTicks - startTicks) / (double)freq > 25.0 { break }
+            int due = stepper.Advance(nowTicks, 4)
+            if due == 0 {
+                OnlineClientPump(world)
+                Sleep(0.002)
+                continue
+            }
+            for s : 0; s < due && stepped < maxSteps && !goalMet; s++ {
+                if !Account.LoggedIn {
+                    if OnlineNet.Client.State == QuaxelNetConnectionState.Connected && !askedAccount && AccountRequestLength == 0 {
+                        askedAccount = true
+                        if isRelog {
+                            Account.ShowLogin()
+                            Account.LoginName = "QuestHero"
+                            Account.LoginPassword = "feathers and ash"
+                            if Account.ReadyToSend() { HandleAccount(HellfeatherAccountAction.Login) }
+                        } else {
+                            Account.ShowRegister()
+                            Account.Email = "questhero@example.com"
+                            Account.UserName = "QuestHero"
+                            Account.Password = "feathers and ash"
+                            Account.Confirm = "feathers and ash"
+                            Account.AcceptedTerms = true
+                            if Account.ReadyToSend() { HandleAccount(HellfeatherAccountAction.Register) }
+                        }
+                    }
+                    input.Clear()
+                    Simulate(world, input, 1)
+                    continue
+                }
+                if !HasRecord {
+                    if !askedRoster && RosterRequestLength == 0 {
+                        askedRoster = true
+                        uint8 [256] listBuf
+                        AskRoster(listBuf, HellfeatherRosterCodec.EncodeList(listBuf))
+                    } else if !isRelog && RosterAnswers >= 1 && Characters.Rows.Len == 0 && RosterRequestLength == 0 && !askedCreate {
+                        askedCreate = true
+                        uint8 [256] makeBuf
+                        RosterAsked = "QuestHero"
+                        AskRoster(makeBuf, HellfeatherRosterCodec.EncodeCreate(RosterAsked, makeBuf))
+                    } else if Characters.Rows.Len > 0 && RosterRequestLength == 0 && !askedPlay {
+                        askedPlay = true
+                        uint8 [256] playBuf
+                        AskRoster(playBuf, HellfeatherRosterCodec.EncodePlay(Characters.Rows[0].CharacterId, playBuf))
+                    }
+                    input.Clear()
+                    Simulate(world, input, 1)
+                    continue
+                }
+
+                input.Clear()
+                if isRelog {
+                    postRecordTicks++
+                    if LedgerNotices > 0 && Quests.Moult == 1 && Inventory.Items.Gold >= 25 && postRecordTicks >= 15 {
+                        goalMet = true
+                    }
+                } else {
+                    if !talked {
+                        vec3 toMat = vec3(matFeet.X - PlayerPlace.Position.X, 0.0, matFeet.Z - PlayerPlace.Position.Z)
+                        float dist = Math.Hypot(toMat.X, toMat.Z)
+                        if dist <= HellfeatherSpots.Reach - 0.6 {
+                            if matthew < 0 { matthew = People.FindPerson(HellfeatherPerson.Matthew) }
+                            talked = true
+                            Talk.Spot = matthew
+                            Answer(world, HellfeatherReply.TakeCommission)
+                        } else {
+                            // Skirt east around the square's central waypoint fire before heading north to Matthew.
+                            vec3 goal = (PlayerPlace.Position.Z > -8.0 && PlayerPlace.Position.X < 3.5) ? vec3(4.5, 0.0, -6.0) | matFeet
+                            vec3 toGoal = vec3(goal.X - PlayerPlace.Position.X, 0.0, goal.Z - PlayerPlace.Position.Z)
+                            QuaxelCamera cam = world.GetCamera(CameraNode)
+                            vec3 wf = cam.Forward()
+                            vec3 wr = cam.Right()
+                            vec3 camFwd = Math.Normalize(vec3(wf.X, 0.0, wf.Z))
+                            vec3 camRight = Math.Normalize(vec3(wr.X, 0.0, wr.Z))
+                            float fDot = toGoal.X * camFwd.X + toGoal.Z * camFwd.Z
+                            float rDot = toGoal.X * camRight.X + toGoal.Z * camRight.Z
+                            if fDot > 0.25 { input.SetDown(QuaxelKey.W, true) }
+                            else if fDot < -0.25 { input.SetDown(QuaxelKey.S, true) }
+                            if rDot > 0.25 { input.SetDown(QuaxelKey.D, true) }
+                            else if rDot < -0.25 { input.SetDown(QuaxelKey.A, true) }
+                        }
+                    } else {
+                        postTalkTicks++
+                        if LedgerNotices > 0 && Inventory.Items.Gold >= 25 && postTalkTicks >= 20 {
+                            goalMet = true
+                        }
+                    }
+                }
+                Simulate(world, input, 1)
+                stepped++
+            }
+        }
+
+        int moult = Quests.Moult
+        bool active = Quests.StateOf(0) == HellfeatherQuestState.Active
+        uint32 lsteps = LedgerSteps[1]
+        int gold = Inventory.Items.Gold
+        int notices = LedgerNotices
+        bool ok = HasRecord && moult == 1 && active && lsteps == (uint32)1 && gold >= 25 && notices > 0
+        OnlineClientShutdown(world)
+        string tag = isRelog ? "QUEST_SMOKE_RELOG" | "QUEST_SMOKE_TALK"
+        Print(tag + (ok ? "_OK" | "_FAIL") + " moult=" + QuaxelUi.FormatInt(moult) + " active=" + (active ? "1" | "0") + " ledgerSteps=" + QuaxelUi.FormatInt((int)lsteps) + " gold=" + QuaxelUi.FormatInt(gold) + " notices=" + QuaxelUi.FormatInt(notices) + " talked=" + (talked ? "1" | "0") + " steps=" + QuaxelUi.FormatInt(stepped) + " px=" + QuaxelUi.FormatInt((int)PlayerPlace.Position.X) + " pz=" + QuaxelUi.FormatInt((int)PlayerPlace.Position.Z))
         return ok
     }
 }

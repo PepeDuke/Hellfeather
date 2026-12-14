@@ -197,8 +197,11 @@ HellfeatherCoopRuns
         if ledger.ReadRecord(member.CharacterId, record, version) {
             if !scratch.LoadRecord(record) { return false }
             if Length(member.Nickname) > 0 { scratch.SetNickname(member.Nickname) }
+            HellfeatherQuestBook.ApplyLedgerToSim(ledger, member.CharacterId, scratch)
+            scratch.WriteRecord(record)
         } else {
             if Length(member.Nickname) > 0 { scratch.SetNickname(member.Nickname) }
+            HellfeatherQuestBook.ApplyLedgerToSim(ledger, member.CharacterId, scratch)
             if !scratch.WriteRecord(record) || !ledger.WriteRecord(member.CharacterId, (uint64)0, record, version) { return false }
         }
         member.BaseRecord.Clear()
@@ -343,6 +346,7 @@ HellfeatherCoopRuns
             if !LoadMemberRecord(m, ledger) { return -1 }
             run.Members += ::m
         }
+        if count > 0 { HellfeatherQuestBook.ApplyLedgerToSim(ledger, charIds[0], run.Game) }
 
         InitEnemyTracking(run)
 
@@ -368,6 +372,58 @@ HellfeatherCoopRuns
     }
 
     int RealmAt(HellfeatherCoopRuns& runs, int slot) { return IsActive(runs, slot) ? runs.Runs[slot].Realm | -1 }
+
+    // A reply a co-op member chose, validated in the co-op instance's world.
+    // Advances the ledger, hydrates quest state, applies server-witnessed reply
+    // grants to that member's record, syncs gold, and saves immediately.
+    int Talk(HellfeatherCoopRuns& runs, QuaxelWorld& sharedWorld, int slot, uint32 clientId, HellfeatherQuestService& quests, QuaxelLedgerService& ledger, vec3 position, QuaxelQuestTalk talk)
+    {
+        if !IsActive(runs, slot) { return 0 }
+        run :: runs.Runs[slot]
+        int mIdx = FindMemberIndex(run, clientId)
+        if mIdx < 0 {
+            runs.Runs[slot] :: run
+            return 0
+        }
+        uint64 charId = run.Members[mIdx].CharacterId
+        int moved = quests.OnTalk(run.Game, ledger, charId, position, talk)
+        if moved > 0 {
+            runs.QuestStepsMoved += moved
+            HellfeatherQuestBook.ApplyLedgerToSim(ledger, charId, run.Game)
+            mem :: run.Members[mIdx]
+            HellfeatherSim scratch()
+            scratch.GameNetRole = QuaxelNetRole.Server
+            if mem.BaseRecord.Len > 0 { scratch.LoadRecord(mem.BaseRecord) }
+            if Length(mem.Nickname) > 0 { scratch.SetNickname(mem.Nickname) }
+            CopyInventory(scratch.Inventory.Items, mem.Items)
+            scratch.Passives.Level = mem.Level
+            HellfeatherQuestBook.ApplyLedgerToSim(ledger, charId, scratch)
+            if IsValid((HellfeatherReply)(int)talk.Choice) { scratch.EarnReply(sharedWorld, (HellfeatherReply)(int)talk.Choice) }
+            CopyInventory(mem.Items, scratch.Inventory.Items)
+            mem.Level = scratch.Passives.Level
+            int goldNow = mem.Items.Gold
+            if goldNow != mem.LastLedgerGold {
+                long delta = (long)(goldNow - mem.LastLedgerGold)
+                uint64 goldTx = (uint64)0
+                if delta > 0 {
+                    ledger.Ledger.CreditCurrency(charId, (uint64)0, QuaxelClock.Seconds(), charId, (uint32)1, delta, goldTx)
+                } else {
+                    ledger.Ledger.DebitCurrency(charId, (uint64)0, QuaxelClock.Seconds(), charId, (uint32)1, -delta, goldTx)
+                }
+                mem.LastLedgerGold = goldNow
+            }
+            uint8 [] updated
+            if scratch.WriteRecord(updated) {
+                mem.BaseRecord.Clear()
+                for b : updated { mem.BaseRecord += b }
+            }
+            mem.RecordToSend = true
+            if SaveMember(mem, ledger) { runs.RecordsSaved++ }
+            run.Members[mIdx] :: mem
+        }
+        runs.Runs[slot] :: run
+        return moved
+    }
 
     int MemberCountAt(HellfeatherCoopRuns& runs, int slot)
     {
