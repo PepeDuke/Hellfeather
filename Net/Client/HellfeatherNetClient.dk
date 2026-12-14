@@ -102,13 +102,14 @@ HellfeatherOnlineClient
     HellfeatherMoveState [] PastMoves
     uint32 [128] PastMoveTicks
 
-    bool CheckDesync(uint32 snapTick, QuaxelNetMoveState authState)
+    bool CheckDesync(uint32 snapTick, QuaxelNetMoveState authState, vec3 fallbackPos)
     {
         if !Client.Prediction.NeedsCorrection(snapTick, authState.Position, authState.TeleportCounter) {
             return false
         }
         QuaxelPredictedTick stored
         QuaxelNetMoveState clientState
+        clientState.Position = fallbackPos
         if Client.Prediction.TryGet(snapTick, stored) {
             clientState.Position = stored.Position
             clientState.Velocity = stored.Velocity
@@ -744,7 +745,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         QuaxelNetMoveState authState
         if OnlineNet.Client.ConsumeSnapshot(snapTick, authState) && Controllers.Len > 0 && PlayerPlaced {
             // While a trip is asked for, where the server has her is about to change.
-            if !TravelAsked && OnlineNet.CheckDesync(snapTick, authState) {
+            if !TravelAsked && OnlineNet.CheckDesync(snapTick, authState, PlayerPlace.Position) {
 
                 QuaxelTransform oldTr = PlayerPlace
                 vec3 oldPos = oldTr.Position
@@ -2196,6 +2197,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         CutsceneVolumes.Clear()
 
         bool isRelog = mode == "relog"
+        bool isLeave = mode == "leave"
         bool askedAccount = false
         bool askedRoster = false
         bool askedCreate = false
@@ -2216,12 +2218,12 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         long startTicks = QuaxelNet.NowTicks()
         long freq = QuaxelNet.ClockFrequency()
         int stepped = 0
-        int maxSteps = isRelog ? 240 | 540
+        int maxSteps = isLeave ? 960 | (isRelog ? 240 | 540)
         bool goalMet = false
 
         while stepped < maxSteps && !goalMet {
             long nowTicks = QuaxelNet.NowTicks()
-            if freq > (long)0 && (double)(nowTicks - startTicks) / (double)freq > 25.0 { break }
+            if freq > (long)0 && (double)(nowTicks - startTicks) / (double)freq > 35.0 { break }
             int due = stepper.Advance(nowTicks, 4)
             if due == 0 {
                 OnlineClientPump(world)
@@ -2272,7 +2274,24 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 }
 
                 input.Clear()
-                if isRelog {
+                if isLeave {
+                    // Walk straight south (+Z) through Ravenford's gate (Z = 24), over the
+                    // bridge (Z = 31.5), and past Z = 50 onto Ford Road.
+                    vec3 goal = vec3(0.0, 0.0, 62.0)
+                    vec3 toGoal = vec3(goal.X - PlayerPlace.Position.X, 0.0, goal.Z - PlayerPlace.Position.Z)
+                    QuaxelCamera cam = world.GetCamera(CameraNode)
+                    vec3 wf = cam.Forward()
+                    vec3 wr = cam.Right()
+                    vec3 camFwd = Math.Normalize(vec3(wf.X, 0.0, wf.Z))
+                    vec3 camRight = Math.Normalize(vec3(wr.X, 0.0, wr.Z))
+                    float fDot = toGoal.X * camFwd.X + toGoal.Z * camFwd.Z
+                    float rDot = toGoal.X * camRight.X + toGoal.Z * camRight.Z
+                    if fDot > 0.25 { input.SetDown(QuaxelKey.W, true) }
+                    else if fDot < -0.25 { input.SetDown(QuaxelKey.S, true) }
+                    if rDot > 0.25 { input.SetDown(QuaxelKey.D, true) }
+                    else if rDot < -0.25 { input.SetDown(QuaxelKey.A, true) }
+                    if PlayerPlace.Position.Z >= 50.0 { goalMet = true }
+                } else if isRelog {
                     postRecordTicks++
                     if LedgerNotices > 0 && Quests.Moult == 1 && Inventory.Items.Gold >= 25 && postRecordTicks >= 15 {
                         goalMet = true
@@ -2312,6 +2331,17 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 Simulate(world, input, 1)
                 stepped++
             }
+        }
+
+        if isLeave {
+            int corrections = OnlineNet.Client.Stats.Corrections
+            int maxCorrCm = (int)(OnlineNet.Client.Stats.MaxCorrectionMeters * 100.0)
+            int pz = (int)PlayerPlace.Position.Z
+            int px = (int)PlayerPlace.Position.X
+            bool leaveOk = HasRecord && PlayerPlace.Position.Z >= 50.0 && maxCorrCm <= 150
+            OnlineClientShutdown(world)
+            Print("LEAVE_TOWN_SMOKE" + (leaveOk ? "_OK" | "_FAIL") + " px=" + QuaxelUi.FormatInt(px) + " pz=" + QuaxelUi.FormatInt(pz) + " corrections=" + QuaxelUi.FormatInt(corrections) + " maxCorrCm=" + QuaxelUi.FormatInt(maxCorrCm) + " steps=" + QuaxelUi.FormatInt(stepped))
+            return leaveOk
         }
 
         int moult = Quests.Moult

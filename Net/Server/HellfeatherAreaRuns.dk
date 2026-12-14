@@ -575,14 +575,74 @@ HellfeatherAreaRuns
         return hash
     }
 
-    // One move step on a player's own area's ground: for a player on a level
-    // apart from the shared one, which the shared move step knows nothing of.
-    HellfeatherMoveStepResult Move(HellfeatherAreaRuns& areas, int slot, HellfeatherMoveState state, QuaxelPlayerCommand cmd, float dt)
+    // Exports a chunk delta from a player's area (for ChunkSync outside the shared hub window).
+    bool ExportChunkDeltaAt(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, int slot, int chunkX, int chunkZ, uint8 []& outDelta)
+    {
+        if !IsActive(areas, slot) { return false }
+        long at = QuaxelNet.NowTicks()
+        run :: areas.Runs[slot]
+        NoteMove(areas, at)
+        bool ok = run.Game.Terrain.ExportChunkDelta(sharedWorld, chunkX, chunkZ, outDelta)
+        at = QuaxelNet.NowTicks()
+        areas.Runs[slot] :: run
+        NoteMove(areas, at)
+        return ok
+    }
+
+    // Mirrors a shared-realm break into active areas on that realm whose chunk is resident,
+    // keeping area walkability and chunk hashes aligned with the shared hub ground.
+    ApplyBreakOnRealm(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, int realm, QuaxelBreakRequest req)
+    {
+        for s : 0; s < areas.Runs.Len; s++ {
+            if !areas.Runs[s].Active || areas.Runs[s].Game.Terrain.Realm.Value != realm { continue }
+            if !areas.Runs[s].Game.Terrain.IsReadyWithin(req.Origin, 0) { continue }
+            long at = QuaxelNet.NowTicks()
+            run :: areas.Runs[s]
+            NoteMove(areas, at)
+            run.Game.Terrain.ApplyBreak(sharedWorld, req)
+            at = QuaxelNet.NowTicks()
+            areas.Runs[s] :: run
+            NoteMove(areas, at)
+        }
+    }
+
+    // Ensures every chunk touched by a circle at `target` of radius `r` is resident
+    // so fast movement or dashes across chunk borders never hit an unloaded chunk wall.
+    -EnsureWalkChunks(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, int slot, vec3 target, float r)
+    {
+        vec3 c0 = vec3(target.X + r, target.Y, target.Z + r)
+        vec3 c1 = vec3(target.X - r, target.Y, target.Z - r)
+        vec3 c2 = vec3(target.X + r, target.Y, target.Z - r)
+        vec3 c3 = vec3(target.X - r, target.Y, target.Z + r)
+        bool need0 = !areas.Runs[slot].Game.Terrain.IsReadyWithin(c0, 0)
+        bool need1 = !areas.Runs[slot].Game.Terrain.IsReadyWithin(c1, 0)
+        bool need2 = !areas.Runs[slot].Game.Terrain.IsReadyWithin(c2, 0)
+        bool need3 = !areas.Runs[slot].Game.Terrain.IsReadyWithin(c3, 0)
+        if !need0 && !need1 && !need2 && !need3 { return }
+        long at = QuaxelNet.NowTicks()
+        run :: areas.Runs[slot]
+        NoteMove(areas, at)
+        if need0 { run.Game.Terrain.StreamFor(sharedWorld, c0, HellfeatherTravelCodec.ServerStreamSeconds) }
+        if need1 { run.Game.Terrain.StreamFor(sharedWorld, c1, HellfeatherTravelCodec.ServerStreamSeconds) }
+        if need2 { run.Game.Terrain.StreamFor(sharedWorld, c2, HellfeatherTravelCodec.ServerStreamSeconds) }
+        if need3 { run.Game.Terrain.StreamFor(sharedWorld, c3, HellfeatherTravelCodec.ServerStreamSeconds) }
+        at = QuaxelNet.NowTicks()
+        areas.Runs[slot] :: run
+        NoteMove(areas, at)
+    }
+
+    // One move step on a player's own streamed area ground (both Fenmarch and
+    // any level reached by travel). Guarantees chunks touched by the step are
+    // resident so leaving Ravenford or dashing across chunk borders never stalls.
+    HellfeatherMoveStepResult Move(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, int slot, HellfeatherMoveState state, QuaxelPlayerCommand cmd, float dt)
     {
         HellfeatherMoveStepResult unmoved
         unmoved.Next = state
         unmoved.BeforePosition = state.Position
         if !Has(areas, slot) { return unmoved }
+        HellfeatherMovePlan plan = HellfeatherMoveStep.Begin(state, cmd, dt)
+        vec3 target = vec3(plan.State.Position.X + plan.Displacement.X, plan.State.Position.Y, plan.State.Position.Z + plan.Displacement.Z)
+        EnsureWalkChunks(areas, sharedWorld, slot, target, state.PlayerRadius)
         return areas.Runs[slot].Game.Terrain.StepPlayerMove(state, cmd, dt)
     }
 
@@ -1277,5 +1337,58 @@ T{
         T.IsTrue(HellfeatherAreaRuns.TakeGroundToSend(areas, slot, ground, version))
         T.IsTrue(client.ApplyGroundSnapshot(clientWorld, ground))
         for entry : client.Ground.Entries { T.AreNotEqual(entry.Item, HellfeatherItems.BattleAxe) }
+    }
+}
+T{
+    // A solo online player on Fenmarch walks south through Ravenford's gate
+    // (Z = 24), across the bridge (Z = 31.5) and past the initial chunk border
+    // (Z = 32) onto Ford Road (Z >= 55) without hitting an unloaded chunk wall.
+    SoloPlayerWalksOutOfRavenfordPastTheBridgeWithoutHittingAnUnloadedWall()
+    {
+        HellfeatherSim shared()
+        QuaxelModelLibrary* library()
+        QuaxelWorld sharedWorld()
+        sharedWorld.Library = library
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(sharedWorld))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(sharedWorld, shared)
+        QuaxelLedgerService ledger
+        HellfeatherAreaRuns areas
+        int slot = HellfeatherAreaRuns.Open(areas, sharedWorld, tpl, (uint32)1, (uint64)505, ledger)
+        T.AreEqual(slot, 0)
+
+        HellfeatherMoveState state
+        state.Position = vec3(0.0, shared.Terrain.GroundY(0.0, 0.0) + shared.PlayerRadius(), 0.0)
+        state.MaxSpeed = shared.PlayerSpeed()
+        state.DashSpeed = shared.DashSpeed()
+        state.ThrustSpeed = HellfeatherRunes.ThrustSpeed
+        state.PlayerRadius = shared.PlayerRadius()
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+
+        // Sanity check: the unstreamed shared hub terrain DOES stop before Z = 32.
+        HellfeatherMoveState hubOnly = state
+        QuaxelPlayerCommand south
+        south.MoveX = QuaxelPlayerCommand.QuantizeAxis(0.0)
+        south.MoveZ = QuaxelPlayerCommand.QuantizeAxis(1.0)
+        for i : 0; i < 600; i++ {
+            south.Tick = (uint32)(i + 1)
+            HellfeatherMoveStepResult hRes = shared.Terrain.StepPlayerMove(hubOnly, south, dt)
+            hubOnly = hRes.Next
+        }
+        T.IsTrue(hubOnly.Position.Z < 32.0)
+
+        // On her own streamed area, she walks straight past the bridge (Z = 31.5)
+        // and across multiple newly streamed Fenmarch chunks (Z >= 55.0).
+        for i : 0; i < 900 && state.Position.Z < 55.0; i++ {
+            south.Tick = (uint32)(i + 1)
+            HellfeatherMoveStepResult res = HellfeatherAreaRuns.Move(areas, sharedWorld, slot, state, south, dt)
+            state = res.Next
+            HellfeatherAreaRuns.Step(areas, sharedWorld, slot, state.Position, south, ledger)
+        }
+        T.IsTrue(state.Position.Z >= 55.0)
+        // Chunk (0, 3) (Z in [48, 64)) is resident and hashable for GroundPrint.
+        T.IsTrue(HellfeatherAreaRuns.HashChunkAt(areas, sharedWorld, slot, 0, 3) != (uint64)0)
     }
 }

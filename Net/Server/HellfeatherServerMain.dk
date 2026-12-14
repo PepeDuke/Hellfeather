@@ -144,10 +144,12 @@ HellfeatherServerHelpers
         return (int)v
     }
 
-    bool ApplyAndBroadcastBreak(QuaxelWorld& world, HellfeatherSim& game, QuaxelNetServer& server, uint32& nextBreakId, int& breaksBroadcast, uint32 tick, uint32 sourceNetId, uint8 actionSeq, QuaxelBreakRequest req)
+    bool ApplyAndBroadcastBreak(QuaxelWorld& world, HellfeatherSim& game, HellfeatherAreaRuns& areas, QuaxelNetServer& server, uint32& nextBreakId, int& breaksBroadcast, uint32 tick, uint32 sourceNetId, uint8 actionSeq, QuaxelBreakRequest req)
     {
         QuaxelBreakResult br = game.Terrain.ApplyBreak(world, req)
         if !br.HitAnything || (br.VoxelsRemoved == 0 && br.TerrainColumnsCarved == 0) { return false }
+
+        HellfeatherAreaRuns.ApplyBreakOnRealm(areas, world, game.Terrain.Realm.Value, req)
 
         int cx = game.Terrain.ChunkCoordOf(req.Origin.X)
         int cz = game.Terrain.ChunkCoordOf(req.Origin.Z)
@@ -969,8 +971,12 @@ Main(string [] args)
                         if HellfeatherGroundPrintCodec.Decode(relMsg.Data, relMsg.Length, print) && print.Verdict == HellfeatherGroundPrintCodec.Asked {
                             uint64 ours = (uint64)0
                             int printArea = HellfeatherAreaRuns.Find(areas, peerClientId)
-                            if game.Terrain.Realm.Value == print.Realm { ours = game.Terrain.HashChunk(world, print.ChunkX, print.ChunkZ) }
-                            else if printArea >= 0 && HellfeatherAreaRuns.RealmAt(areas, printArea) == print.Realm { ours = HellfeatherAreaRuns.HashChunkAt(areas, world, printArea, print.ChunkX, print.ChunkZ) }
+                            if printArea >= 0 && HellfeatherAreaRuns.RealmAt(areas, printArea) == print.Realm {
+                                ours = HellfeatherAreaRuns.HashChunkAt(areas, world, printArea, print.ChunkX, print.ChunkZ)
+                            }
+                            if ours == (uint64)0 && game.Terrain.Realm.Value == print.Realm {
+                                ours = game.Terrain.HashChunk(world, print.ChunkX, print.ChunkZ)
+                            }
                             print.Verdict = HellfeatherGroundPrintCodec.VerdictFor(print, ours)
                             groundPrints++
                             if print.Verdict == HellfeatherGroundPrintCodec.Different {
@@ -985,7 +991,12 @@ Main(string [] args)
                         int rcx = HellfeatherServerHelpers.ReadI32(relMsg.Data, 0)
                         int rcz = HellfeatherServerHelpers.ReadI32(relMsg.Data, 4)
                         uint8 [] gzDelta
-                        if game.Terrain.ExportChunkDelta(world, rcx, rcz, gzDelta) {
+                        bool gotDelta = game.Terrain.ExportChunkDelta(world, rcx, rcz, gzDelta)
+                        if !gotDelta {
+                            int syncArea = HellfeatherAreaRuns.Find(areas, peerClientId)
+                            if syncArea >= 0 { gotDelta = HellfeatherAreaRuns.ExportChunkDeltaAt(areas, world, syncArea, rcx, rcz, gzDelta) }
+                        }
+                        if gotDelta {
                             uint32 tid = ((uint32)(uint16)(int16)rcx) | (((uint32)(uint16)(int16)rcz) << (uint32)16)
                             if server.StartChunkTransfer(peerClientId, tid, gzDelta) {
                                 chunkSyncsStarted++
@@ -1178,7 +1189,7 @@ Main(string [] args)
                 if server.GetLastCommandAt(p, cmd, guessed) {
                     peerStates[p] = HellfeatherServerMoves.TakeCommand(peerStates[p], cmd, guessed, dashTotal)
                     if peerCoopSlot[p] >= 0 {
-                        HellfeatherMoveStepResult cRes = HellfeatherCoopRuns.Move(coopRuns, peerCoopSlot[p], peerClientId, peerStates[p], cmd, dt)
+                        HellfeatherMoveStepResult cRes = HellfeatherCoopRuns.Move(coopRuns, world, peerCoopSlot[p], peerClientId, peerStates[p], cmd, dt)
                         peerStates[p] = cRes.Next
                         QuaxelNetMoveState cMove = peerStates[p].ToNetMoveState()
                         server.SetPeerMoveStateAt(p, cMove)
@@ -1187,14 +1198,16 @@ Main(string [] args)
                         HellfeatherCoopRuns.FeedMemberState(coopRuns, peerCoopSlot[p], peerClientId, peerStates[p].Position, peerStates[p].Velocity, cMove.Yaw, cmd, cLead, cInterp)
                         continue
                     }
-                    // On the shared level she moves on its ground; on a level
-                    // of her own (after a trip), on her area's.
+                    // Each player moves on her own area's streamed ground so she can
+                    // walk freely out of Ravenford across the full Fenmarch (while
+                    // still sharing chunk shapes via QuaxelTerrainShapes); peers
+                    // without an area (--hub-only) fall back to the shared hub ground.
                     int moveArea = HellfeatherAreaRuns.Find(areas, peerClientId)
                     int moveRealm = moveArea >= 0 ? HellfeatherAreaRuns.RealmAt(areas, moveArea) | -1
                     bool onShared = moveRealm < 0 || moveRealm == game.Terrain.Realm.Value
                     HellfeatherMoveStepResult res
-                    if onShared { res = game.Terrain.StepPlayerMove(peerStates[p], cmd, dt) }
-                    else { res = HellfeatherAreaRuns.Move(areas, moveArea, peerStates[p], cmd, dt) }
+                    if moveArea >= 0 { res = HellfeatherAreaRuns.Move(areas, world, moveArea, peerStates[p], cmd, dt) }
+                    else { res = game.Terrain.StepPlayerMove(peerStates[p], cmd, dt) }
                     peerStates[p] = res.Next
                     QuaxelNetMoveState netMove = peerStates[p].ToNetMoveState()
                     server.SetPeerMoveStateAt(p, netMove)
@@ -1217,7 +1230,7 @@ Main(string [] args)
                     // is hers, and her client keeps its own breaks there.
                     if res.DidDashStep && onShared {
                         QuaxelBreakRequest dashReq = HellfeatherBreakTable.MakeDash(res.BeforePosition, res.Next.Position, peerStates[p].DashDirection)
-                        HellfeatherServerHelpers.ApplyAndBroadcastBreak(world, game, server, nextBreakId, breaksBroadcast, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), dashReq)
+                        HellfeatherServerHelpers.ApplyAndBroadcastBreak(world, game, areas, server, nextBreakId, breaksBroadcast, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), dashReq)
                     }
 
                     if !guessed && cmd.ActionSeq != peerLastActionSeq[p] {
@@ -1226,21 +1239,21 @@ Main(string [] args)
                         vec3 aimDir = HellfeatherCommandBuilder.AimDirectionFromYaw(cmd.AimYaw)
                         if cmd.HasButton(QuaxelCommandButtons.Secondary) {
                             QuaxelBreakRequest cleaveReq = HellfeatherBreakTable.MakeCleaveArc(weaponCat, baseBreakPower, peerStates[p].Position, aimDir, cleaveReach, 100)
-                            HellfeatherServerHelpers.ApplyAndBroadcastBreak(world, game, server, nextBreakId, breaksBroadcast, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), cleaveReq)
+                            HellfeatherServerHelpers.ApplyAndBroadcastBreak(world, game, areas, server, nextBreakId, breaksBroadcast, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), cleaveReq)
                         } else if cmd.HasButton(QuaxelCommandButtons.Primary) {
                             vec3 base = peerStates[p].Position + vec3(0.0, 0.65, 0.0)
                             vec3 tip = base + aimDir * axeReach
                             QuaxelBreakRequest swingReq = HellfeatherBreakTable.MakeWeaponSwing(HellfeatherAction.Attack, weaponCat, baseBreakPower, base, tip, 0.32, aimDir, aimDir, 100)
-                            HellfeatherServerHelpers.ApplyAndBroadcastBreak(world, game, server, nextBreakId, breaksBroadcast, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), swingReq)
+                            HellfeatherServerHelpers.ApplyAndBroadcastBreak(world, game, areas, server, nextBreakId, breaksBroadcast, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), swingReq)
                         } else if cmd.HasButton(QuaxelCommandButtons.Ability2) {
                             QuaxelBreakRequest cryReq = HellfeatherBreakTable.MakeWarCry(peerStates[p].Position, warCryRadius, 100)
-                            HellfeatherServerHelpers.ApplyAndBroadcastBreak(world, game, server, nextBreakId, breaksBroadcast, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), cryReq)
+                            HellfeatherServerHelpers.ApplyAndBroadcastBreak(world, game, areas, server, nextBreakId, breaksBroadcast, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), cryReq)
                         } else if cmd.HasButton(QuaxelCommandButtons.Ability4) {
                             float castDist = cmd.AimDistance > (uint16)0 ? Math.Clamp((float)cmd.AimDistance * 0.01, 1.5, 14.0) | 2.5
                             vec3 targetPos = peerStates[p].Position + aimDir * castDist
                             targetPos.Y = game.Terrain.TerrainHeightAt(targetPos.X, targetPos.Z)
                             QuaxelBreakRequest fbReq = HellfeatherBreakTable.MakeFireballImpact(targetPos, 100, false)
-                            HellfeatherServerHelpers.ApplyAndBroadcastBreak(world, game, server, nextBreakId, breaksBroadcast, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), fbReq)
+                            HellfeatherServerHelpers.ApplyAndBroadcastBreak(world, game, areas, server, nextBreakId, breaksBroadcast, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), fbReq)
                         }
                     }
                 }
