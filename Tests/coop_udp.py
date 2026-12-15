@@ -138,6 +138,10 @@ def main() -> None:
                 assert extract_metric(line, "frames") >= 10, f"Expected frames>=10: {line}"
                 assert extract_metric(line, "refusedFrames") == 0, f"Expected refusedFrames=0: {line}"
                 assert extract_metric(line, "peakEnemies") >= 1, f"Expected peakEnemies>=1: {line}"
+                assert extract_metric(line, "stalls") == 0, f"Expected stalls=0: {line}"
+                assert extract_metric(line, "corrections") == 0, f"Expected corrections=0: {line}"
+            # Client 2's fireball is drawn on client 1's screen.
+            assert extract_metric(c1_lines[-1], "shotsShown") == 1, f"Expected shotsShown=1: {c1_lines[-1]}"
             assert extract_metric(srv_line, "coopPublicDrops") >= 1, f"Expected coopPublicDrops>=1: {srv_line}"
             assert extract_metric(srv_line, "coopDropsClaimed") >= 1, f"Expected coopDropsClaimed>=1: {srv_line}"
             assert extract_metric(srv_line, "auditClean") == 1, f"Expected auditClean=1: {srv_line}"

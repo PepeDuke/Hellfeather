@@ -36,6 +36,9 @@ HellfeatherMoveState
     // Mirrors active turn_180 pivot braking state and cooldown for exact acceleration parity.
     bool PivotBraking
     float TurnCooldown
+    // What an enemy's blow or pull moves her by this step, before her own
+    // move: all at once, as far as the ground lets her. Gone after the step.
+    vec3 Shove
 
     QuaxelNetMoveState ToNetMoveState()
     {
@@ -249,11 +252,24 @@ HellfeatherMoveStep
 
 HellfeatherTerrain : QuaxelTerrain
 {
+    // Where a shove takes a walker standing at At.
+    vec3 ShovedTo(vec3 at, vec3 shove, float radius)
+    {
+        vec3 moved = MoveCircle(at, shove, radius)
+        moved.Y = GroundY(moved.X, moved.Z) + radius
+        return moved
+    }
+
     // Calls the exact same pure MoveStep directly on HellfeatherGame.Terrain without
     // exposing a tracked container field by reference.
     HellfeatherMoveStepResult StepPlayerMove(HellfeatherMoveState state, QuaxelPlayerCommand cmd, float deltaSeconds)
     {
-        HellfeatherMovePlan plan = HellfeatherMoveStep.Begin(state, cmd, deltaSeconds)
+        HellfeatherMoveState from = state
+        if state.Shove.Length() > 0.0 {
+            from.Position = ShovedTo(state.Position, state.Shove, state.PlayerRadius)
+            from.Shove = vec3(0.0, 0.0, 0.0)
+        }
+        HellfeatherMovePlan plan = HellfeatherMoveStep.Begin(from, cmd, deltaSeconds)
         vec3 moved = MoveCircle(plan.State.Position, plan.Displacement, plan.State.PlayerRadius)
         float groundY = GroundY(moved.X, moved.Z)
         return HellfeatherMoveStep.Finish(plan, moved, groundY, deltaSeconds)
@@ -283,8 +299,27 @@ HellfeatherServerMoves
     HellfeatherMoveState ApplyScheduledEffects(HellfeatherMoveState state, QuaxelScheduledEffectQueue& queue, uint32 tick)
     {
         if queue.Count() <= 0 { return state }
-        return ApplyScheduledValues(state, queue.SpeedMultiplierAt(tick), queue.KnockbackImpulseAt(tick))
+        HellfeatherMoveState applied = ApplyScheduledValues(state, queue.SpeedMultiplierAt(tick), queue.KnockbackImpulseAt(tick))
+        applied.Shove = queue.ShoveAt(tick)
+        return applied
     }
+    // The most ticks of hers a correction replays.
+    #int ReplayTicks = 120
+
+    // The server puts her somewhere else (a trip, a co-op instance, getting up
+    // after a fall): standing still there. The count tells her client to go
+    // along at once rather than be corrected.
+    HellfeatherMoveState PutAt(HellfeatherMoveState state, vec3 at)
+    {
+        HellfeatherMoveState put = state
+        put.Position = at
+        put.Velocity = vec3(0.0, 0.0, 0.0)
+        put.DashSeconds = 0.0
+        put.ThrustSeconds = 0.0
+        put.TeleportCounter = (uint16)(((uint)state.TeleportCounter + (uint)1) & (uint)65535)
+        return put
+    }
+
     // Her client sets Dash only on the step her dash started (SimStep), so
     // it starts one here along her aim, as it did there; a guessed command
     // (hers was late) starts nothing. Her client's reconciliation replays

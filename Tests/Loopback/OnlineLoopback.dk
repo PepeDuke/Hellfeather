@@ -805,6 +805,17 @@ T{
                 srvEffects.Add(sl)
                 T.IsTrue(QuaxelCoopCodec.EncodeScheduledEffect(sl, sbuf, slen))
                 netServer.SendReliable((uint32)1, QuaxelPacketKind.ScheduledEffect, sbuf, slen)
+
+                // A pull, landing as she runs slowed.
+                QuaxelScheduledEffect pull
+                pull.Kind = QuaxelScheduledEffectKind.Shove
+                pull.TargetNetId = net.Client.LocalNetId
+                pull.StartTick = startTick + (uint32)10
+                pull.EndTick = pull.StartTick + (uint32)1
+                pull.Vector = vec3(-1.5, 0.0, 0.75)
+                srvEffects.Add(pull)
+                T.IsTrue(QuaxelCoopCodec.EncodeScheduledEffect(pull, sbuf, slen))
+                netServer.SendReliable((uint32)1, QuaxelPacketKind.ScheduledEffect, sbuf, slen)
             }
 
             if netServer.PeerSlotCount() > 0 && netServer.IsPeerConnectedAt(0) {
@@ -836,8 +847,8 @@ T{
             clientGame.Simulate(clientWorld, inState, 1)
         }
 
-        T.AreEqual(net.CoopScheduledEffectsReceived, 2)
-        // Both sides applied the scheduled knockback & slow on the exact same tick -> ZERO corrections!
+        T.AreEqual(net.CoopScheduledEffectsReceived, 3)
+        // Both sides applied the scheduled knockback, slow & pull on the exact same tick -> ZERO corrections!
         T.AreEqual(net.Client.Stats.Corrections, 0)
     }
 
@@ -1174,5 +1185,70 @@ T{
         T.IsTrue(srvBodies.IsClientFlagged(currentOwner))
         T.AreEqual(srvBodies.Bodies[0].OwnerKind, QuaxelBodyOwnerKind.Server)
         T.IsTrue((srvBodies.Bodies[0].ValidatedState.Position - safePosBeforeHack).Length() < 0.001)
+    }
+}
+
+HellfeatherLoopbackShots
+#{
+    #uint32 Caster = 2
+}
+T{
+    // A teammate's shot is drawn on her client, bursts on the enemy she sees
+    // in its way or goes at its range, and leaves no node behind. Her own echo
+    // isn't drawn twice.
+    ALoopbackTeammatesShotIsShownUntilItHitsOrEnds()
+    {
+        QuaxelWorld world()
+        HellfeatherGame game()
+        game.GameNetRole = QuaxelNetRole.Client
+        game.PinWorldSeed = true
+        game.WorldSeed = (uint)7
+        game.Screen = HellfeatherScreen.Playing
+        T.IsTrue(game.Prepare(world))
+        net : game.OnlineNet
+        net.Client.LocalNetId = (uint32)1
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+
+        QuaxelProjectileSpawnEvent ev
+        ev.ProjectileNetId = (uint32)50000
+        ev.OwnerNetId = (uint32)1
+        ev.SpawnTick = (uint32)5000
+        ev.Origin = game.PlayerPlace.Position
+        ev.Speed = 16.0
+        ev.Radius = 0.45
+        ev.MaxRange = 20.0
+        game.HearRemoteShot(world, ev)
+        T.AreEqual(net.RemoteShots.Len, (long)0)
+
+        ev.OwnerNetId = HellfeatherLoopbackShots.Caster
+        game.HearRemoteShot(world, ev)
+        T.AreEqual(net.RemoteShots.Len, (long)1)
+        int node = net.RemoteShots[0].Node
+        T.IsTrue(node > 0)
+        for i : 0; i < 30; i++ { game.StepRemoteShots(world, dt) }
+        T.AreEqual(net.RemoteShots.Len, (long)1)
+        QuaxelTransform flown = world.GetTransform(node)
+        T.IsTrue(Math.Abs(flown.Position.Z - ev.Origin.Z - 8.0) < 0.05)
+        for i : 0; i < 60; i++ { game.StepRemoteShots(world, dt) }
+        T.AreEqual(net.RemoteShots.Len, (long)0)
+        T.IsFalse(world.Exists(node))
+        T.AreEqual(net.RemoteShotsBurst, 0)
+
+        // The enemy comes as the server's frames bring it.
+        QuaxelWorld serverWorld()
+        HellfeatherSim server()
+        server.GameNetRole = QuaxelNetRole.Server
+        server.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(server.Spawner.Load(serverWorld))
+        T.IsTrue(server.SpawnTestEnemy(serverWorld, ev.Origin + vec3(0.0, 0.0, 5.0)) >= 0)
+        for e : 0; e < server.Spawner.Encounters.Len; e++ { T.IsTrue(server.ShowEnemyForTest(serverWorld, e)) }
+        QuaxelGameDatagram [] frame
+        server.WriteActorFrame((uint32)1, (uint32)30, ev.Origin, 50.0, (uint16)0, frame)
+        T.IsTrue(game.ApplyFrameForTest(world, frame, 99) >= 1)
+        T.IsTrue(game.MirroredEnemyCount() >= 1)
+        game.HearRemoteShot(world, ev)
+        for i : 0; i < 30; i++ { game.StepRemoteShots(world, dt) }
+        T.AreEqual(net.RemoteShots.Len, (long)0)
+        T.AreEqual(net.RemoteShotsBurst, 1)
     }
 }

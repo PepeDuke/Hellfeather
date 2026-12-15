@@ -205,6 +205,7 @@ Main(string [] args)
     string makeSecrets = ""
     int areaLimit = HellfeatherAreaRuns.DefaultLimit
     int areaTestEnemies = 0
+    string areaTestKind = ""
     int maxPeersPerIp = 8
     int registrationsPerDay = 1
     int layerSoftCap = 80
@@ -266,6 +267,9 @@ Main(string [] args)
             i++
         } else if args[i] == "--secrets" && i + 1 < args.Len {
             secretsFile = args[i + 1]
+            i++
+        } else if args[i] == "--area-test-kind" && i + 1 < args.Len {
+            areaTestKind = args[i + 1]
             i++
         } else if args[i] == "--area-test-enemies" && i + 1 < args.Len {
             // Live tests: this many enemies around each player as her area opens.
@@ -869,7 +873,7 @@ Main(string [] args)
                                     if opened < 0 { playing = HellfeatherRosterCode.ServerFull }
                                     else {
                                         playing = HellfeatherRosterCode.Ok
-                                        if areaTestEnemies > 0 { HellfeatherAreaRuns.SpawnTestEnemies(areas, world, opened, areaTestEnemies, 4.0) }
+                                        if areaTestEnemies > 0 { HellfeatherAreaRuns.SpawnTestEnemies(areas, world, opened, areaTestEnemies, 4.0, areaTestKind) }
                                         peerCharacters[p] = playId
                                         peerNicknames[p] = playNick
                                     }
@@ -1079,9 +1083,7 @@ Main(string [] args)
                                             hub.LeavePlayerAndNotify(mCids[m], server)
                                             peerCoopSlot[mp] = cSlot
                                             vec3 land = HellfeatherCoopRuns.MemberLandingPosition(coopRuns, cSlot, mCids[m])
-                                            peerStates[mp].Position = land
-                                            peerStates[mp].Velocity = vec3(0.0, 0.0, 0.0)
-                                            peerStates[mp].TeleportCounter = (uint16)(((uint)peerStates[mp].TeleportCounter + (uint)1) & (uint)65535)
+                                            peerStates[mp] = HellfeatherServerMoves.PutAt(peerStates[mp], land)
                                             server.SetPeerMoveStateAt(mp, peerStates[mp].ToNetMoveState())
                                             uint32 [] mates
                                             HellfeatherCoopRuns.CollectTeammateNetIds(coopRuns, cSlot, mCids[m], mates)
@@ -1155,11 +1157,7 @@ Main(string [] args)
                     HellfeatherTravelAnswer trip
                     trip.TeleportCounter = peerStates[p].TeleportCounter
                     if tripStep == HellfeatherAreaRuns.Arrived {
-                        peerStates[p].Position = landed
-                        peerStates[p].Velocity = vec3(0.0, 0.0, 0.0)
-                        peerStates[p].DashSeconds = 0.0
-                        peerStates[p].ThrustSeconds = 0.0
-                        peerStates[p].TeleportCounter = (uint16)(((uint)peerStates[p].TeleportCounter + (uint)1) & (uint)65535)
+                        peerStates[p] = HellfeatherServerMoves.PutAt(peerStates[p], landed)
                         server.SetPeerMoveStateAt(p, peerStates[p].ToNetMoveState())
                         trip.Accepted = true
                         trip.TeleportCounter = peerStates[p].TeleportCounter
@@ -1412,6 +1410,24 @@ Main(string [] args)
                 uint32 stepClient = stepClients[a]
                 QuaxelPlayerCommand stepCmd = stepCommands[a]
                 HellfeatherAreaRuns.Step(areas, world, stepArea, stepPositions[a], stepCmd, ledger)
+                int pushedPeer = server.FindPeerSlot(stepClient)
+                if pushedPeer >= 0 {
+                    uint8 [256] pushData
+                    int pushLength = 0
+                    uint32 pushTick = server.ServerTick + (uint32)(server.PeerCommandLeadTicks(stepClient) + HellfeatherAreaRuns.PushMarginTicks)
+                    while HellfeatherAreaRuns.TakePush(areas, stepArea, server.PeerNetIdAt(pushedPeer), pushTick, pushData, pushLength) {
+                        server.SendReliable(stepClient, QuaxelPacketKind.ScheduledEffect, pushData, pushLength)
+                    }
+                }
+                vec3 raisedAt
+                if HellfeatherAreaRuns.TakeRaised(areas, stepArea, raisedAt) {
+                    int raised = server.FindPeerSlot(stepClient)
+                    if raised >= 0 && raised < (int)peerStates.Len {
+                        peerStates[raised] = HellfeatherServerMoves.PutAt(peerStates[raised], raisedAt)
+                        server.SetPeerMoveStateAt(raised, peerStates[raised].ToNetMoveState())
+                        HellfeatherServerHelpers.Log("got up: " + HellfeatherNames.Full(peerNicknames[raised]) + " in " + HellfeatherServerHelpers.PlaceName((HellfeatherRealm)HellfeatherAreaRuns.RealmAt(areas, stepArea)) + " on " + peerLabels[raised])
+                    }
+                }
                 // Her character, as her area has her, to her client: as she
                 // joins and after her item actions, when the last transfer
                 // to her is through.

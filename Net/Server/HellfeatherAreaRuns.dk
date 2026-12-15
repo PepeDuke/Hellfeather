@@ -29,7 +29,9 @@ HellfeatherAreaRun
     bool RecordToSend
     // The number of the last item action of hers it did.
     uint16 ItemSeq
-    // Time spent stepping her game since the status line last read it.
+    // Time spent stepping her game since the status line last read it, and
+    // the steps it took: StepTimes clears all three, so nothing but the
+    // status line may count by them.
     double StepSeconds
     double WorstStepSeconds
     int StepCount
@@ -41,10 +43,15 @@ HellfeatherAreaRun
     int GroundSign
     bool GroundToSend
     uint16 GroundVersion
+    // Pushes and pulls of enemies on their way to the tick they move her on.
+    QuaxelScheduledEffectQueue Pushes
     // Steps since the last frame of her area's enemies went to her client,
     // and the stream those frames are in (HellfeatherFrameHeader.Stream).
     int FrameSteps
     uint32 Stream
+    // Every step her area ever took. It numbers the frames, and her client
+    // drops a frame numbered below the last, so nothing may set it back.
+    uint32 FrameTick
     // Her rules alone: no screens, sounds, camera or per-player QuaxelWorld.
     HellfeatherSim Game
 }
@@ -82,6 +89,8 @@ HellfeatherAreaRuns
     #float AutosaveSeconds = 120.0
     // Steps of her area between frames of its enemies to her client: 20 Hz.
     #int StepsPerFrame = 3
+    // Ticks a push waits past what her client is ahead by, for its message.
+    #int PushMarginTicks = 3
     // World units past the distance enemies sleep at that a frame still shows.
     #float FrameMargin = 4.0
 
@@ -328,10 +337,11 @@ HellfeatherAreaRuns
         return areas.Runs[slot].Game.WriteGroundSnapshot(outGround)
     }
 
-    // For live tests (--area-test-enemies): enemies of the weakest kind in a
+    // For live tests (--area-test-enemies): enemies of the kind named
+    // (--area-test-kind), or of the weakest, in a
     // ring around where she stands in her area, woken as she comes near like
     // any others. Returns how many were added.
-    int SpawnTestEnemies(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, int slot, int count, float distance)
+    int SpawnTestEnemies(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, int slot, int count, float distance, string kindName)
     {
         if !IsActive(areas, slot) || count <= 0 { return 0 }
         int added = 0
@@ -339,14 +349,14 @@ HellfeatherAreaRuns
         for n : 0; n < count; n++ {
             float angle = (float)n * 6.2831853 / (float)count
             vec3 spot = at + vec3(Math.Cos(angle) * distance, 0.0, Math.Sin(angle) * distance)
-            if areas.Runs[slot].Game.SpawnTestEnemy(sharedWorld, spot) >= 0 { added++ }
+            if areas.Runs[slot].Game.SpawnTestEnemyOf(sharedWorld, spot, kindName) >= 0 { added++ }
         }
         return added
     }
 
     // Every StepsPerFrame steps of her area, the frame of its enemies to send
     // her (Sim/ActorMirror.dk): all of them she could see, nearest first. None
-    // mid-trip. The frame's tick is her area's step count, which only grows.
+    // mid-trip. The frame's tick is FrameTick, which only grows.
     // Her game events, a message at a time: blocks of her coming presses'
     // rolls first, then the blows of hers the server answered for. False when
     // none are left.
@@ -357,13 +367,53 @@ HellfeatherAreaRuns
         return areas.Runs[slot].Game.TakeHitEvent(data, length)
     }
 
+    // What an enemy pushed or pulled her by since the last step, one at a time,
+    // as the message for her client (netId is hers) to move her on startTick,
+    // a tick it has yet to reach. Move applies it on that tick too, so she is
+    // moved on both at once and nothing is corrected. False when none is left.
+    bool TakePush(HellfeatherAreaRuns& areas, int slot, uint32 netId, uint32 startTick, uint8 [256]& data, int& length)
+    {
+        if !IsActive(areas, slot) || areas.Runs[slot].Game.PuppetPushes.Len == 0 { return false }
+        QuaxelScheduledEffect push
+        push.Kind = QuaxelScheduledEffectKind.Shove
+        push.TargetNetId = netId
+        push.StartTick = startTick
+        push.EndTick = startTick + (uint32)1
+        push.Vector = areas.Runs[slot].Game.PuppetPushes[0]
+        areas.Runs[slot].Game.PuppetPushes -= [0]
+        // Kept as her client will read it, to the same millimetre.
+        QuaxelScheduledEffect read
+        if !QuaxelCoopCodec.EncodeScheduledEffect(push, data, length) || !QuaxelCoopCodec.DecodeScheduledEffect(data, length, read) { return false }
+        areas.Runs[slot].Pushes.Add(read)
+        return true
+    }
+
+    // She was put somewhere else: what was to push her there is off.
+    -ForgetPushes(HellfeatherAreaRuns& areas, int slot)
+    {
+        areas.Runs[slot].Pushes.Reset()
+        areas.Runs[slot].Game.PuppetPushes.Clear()
+    }
+
+    // Whether she got up from a fall in her area's last step, and where: the
+    // caller moves her there, as her place is the server's move state, which
+    // her area's steps only follow.
+    bool TakeRaised(HellfeatherAreaRuns& areas, int slot, vec3& at)
+    {
+        if !IsActive(areas, slot) || !areas.Runs[slot].Game.PuppetRaised { return false }
+        areas.Runs[slot].Game.PuppetRaised = false
+        ForgetPushes(areas, slot)
+        at = areas.Runs[slot].Game.PlayerPlace.Position
+        return true
+    }
+
     bool TakeActorFrame(HellfeatherAreaRuns& areas, int slot, QuaxelGameDatagram []& out)
     {
         if !IsActive(areas, slot) || areas.Runs[slot].Game.TripPending { return false }
         areas.Runs[slot].FrameSteps++
         if areas.Runs[slot].FrameSteps < HellfeatherAreaRuns.StepsPerFrame { return false }
         areas.Runs[slot].FrameSteps = 0
-        uint32 tick = (uint32)areas.Runs[slot].StepCount
+        uint32 tick = areas.Runs[slot].FrameTick
         float radius = areas.Runs[slot].Game.Spawner.Table.Rules.SleepRadius + HellfeatherAreaRuns.FrameMargin
         vec3 viewer = areas.Runs[slot].Game.PlayerPlace.Position
         return areas.Runs[slot].Game.WriteActorFrame(areas.Runs[slot].Stream, tick, viewer, radius, areas.Runs[slot].ItemSeq, out) > 0
@@ -402,6 +452,7 @@ HellfeatherAreaRuns
         if slot < 0 { return }
         SaveSlot(areas, slot, ledger)
         areas.Runs[slot].Active = false
+        areas.Runs[slot].Pushes.Reset()
         areas.Runs[slot].Game = HellfeatherSim()
     }
 
@@ -459,6 +510,7 @@ HellfeatherAreaRuns
         double took = QuaxelClock.Seconds() - began
         run.StepSeconds += took
         run.StepCount++
+        run.FrameTick++
         if took > run.WorstStepSeconds { run.WorstStepSeconds = took }
         run.SinceSave += (float)Quaxel.FixedDeltaSeconds()
         int moved = 0
@@ -487,6 +539,10 @@ HellfeatherAreaRuns
         run :: areas.Runs[slot]
         NoteMove(areas, at)
         bool begun = run.Game.PuppetTravel(sharedWorld, position, kind, index)
+        if begun {
+            run.Pushes.Reset()
+            run.Game.PuppetPushes.Clear()
+        }
         at = QuaxelNet.NowTicks()
         areas.Runs[slot] :: run
         NoteMove(areas, at)
@@ -640,10 +696,16 @@ HellfeatherAreaRuns
         unmoved.Next = state
         unmoved.BeforePosition = state.Position
         if !Has(areas, slot) { return unmoved }
-        HellfeatherMovePlan plan = HellfeatherMoveStep.Begin(state, cmd, dt)
-        vec3 target = vec3(plan.State.Position.X + plan.Displacement.X, plan.State.Position.Y, plan.State.Position.Z + plan.Displacement.Z)
+        HellfeatherMoveState pushed = state
+        if areas.Runs[slot].Pushes.Count() > 0 {
+            pushed.Shove = areas.Runs[slot].Pushes.ShoveAt(cmd.Tick)
+            areas.Runs[slot].Pushes.PruneBefore(cmd.Tick)
+            if pushed.Shove.Length() > 0.0 { EnsureWalkChunks(areas, sharedWorld, slot, state.Position + pushed.Shove, state.PlayerRadius) }
+        }
+        HellfeatherMovePlan plan = HellfeatherMoveStep.Begin(pushed, cmd, dt)
+        vec3 target = vec3(plan.State.Position.X + plan.Displacement.X, plan.State.Position.Y, plan.State.Position.Z + plan.Displacement.Z) + pushed.Shove
         EnsureWalkChunks(areas, sharedWorld, slot, target, state.PlayerRadius)
-        return areas.Runs[slot].Game.Terrain.StepPlayerMove(state, cmd, dt)
+        return areas.Runs[slot].Game.Terrain.StepPlayerMove(pushed, cmd, dt)
     }
 
     // A reply a player chose, checked and played in their own area (see
@@ -1102,6 +1164,135 @@ T{
         T.IsTrue(client.CutsceneSeen(HellfeatherCutscene.Opening))
     }
 
+    // A blow that pushes her and a ring that pulls her, in her area: not lost
+    // to the place the server has her, but landing there on the tick they were
+    // sent for, once, as far as offline. Travelling or raised, they are off.
+    PushesAndPullsLandInHerMoveState()
+    {
+        HellfeatherSim shared()
+        QuaxelModelLibrary* library()
+        QuaxelWorld sharedWorld()
+        sharedWorld.Library = library
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(sharedWorld))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(sharedWorld, shared)
+        QuaxelLedgerService ledger
+        HellfeatherQuestService quests
+        T.IsTrue(quests.Start(shared, ledger))
+        HellfeatherAreaRuns areas
+        int slot = HellfeatherAreaRuns.Open(areas, sharedWorld, tpl, (uint32)1, (uint64)786, ledger)
+        T.AreEqual(slot, 0)
+        vec3 spot = areas.Runs[0].Game.OpeningSpot()
+        areas.Runs[0].Game.LoadCutsceneGround(sharedWorld, spot)
+        uint32 tick = (uint32)100
+        uint8 [256] data
+        int length = 0
+        HellfeatherMoveState state
+        state.Position = vec3(spot.X, areas.Runs[0].Game.Terrain.GroundY(spot.X, spot.Z) + areas.Runs[0].Game.PlayerRadius(), spot.Z)
+        state.PlayerRadius = areas.Runs[0].Game.PlayerRadius()
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        QuaxelPlayerCommand still
+
+        float [2] distances = {1.2, -3.0}
+        for n : 0; n < 2; n++ {
+            // Her area follows the place the server has her.
+            HellfeatherAreaRuns.Step(areas, sharedWorld, slot, state.Position, still, ledger)
+            vec3 before = state.Position
+            vec3 enemy = before + vec3(0.0, 0.0, -4.0)
+            run :: areas.Runs[0]
+            run.Game.Knock(sharedWorld, enemy, distances[n])
+            areas.Runs[0] :: run
+            T.IsTrue(areas.Runs[0].Game.PlayerPlace.Position (0.0001)== before)
+            T.IsTrue(HellfeatherAreaRuns.TakePush(areas, slot, (uint32)9, tick + (uint32)12, data, length))
+            T.IsFalse(HellfeatherAreaRuns.TakePush(areas, slot, (uint32)9, tick + (uint32)12, data, length))
+            int landed = 0
+            for step : 0; step < 40; step++ {
+                tick++
+                still.Tick = tick
+                vec3 from = state.Position
+                HellfeatherMoveStepResult res = HellfeatherAreaRuns.Move(areas, sharedWorld, slot, state, still, dt)
+                state = res.Next
+                if Math.Abs(state.Position.Z - from.Z) > 0.01 {
+                    landed++
+                    T.AreEqual(step, 11)
+                }
+            }
+            T.AreEqual(landed, 1)
+            T.IsTrue(Math.Abs(state.Position.Z - before.Z - distances[n]) < 0.01)
+            T.IsTrue(Math.Abs(state.Position.X - before.X) < 0.01)
+            T.AreEqual(areas.Runs[0].Pushes.Count(), 0)
+        }
+
+        // Pushed as she falls: she gets up in town, and stays where she does.
+        run :: areas.Runs[0]
+        run.Game.Knock(sharedWorld, state.Position + vec3(0.0, 0.0, -4.0), 1.2)
+        run.Game.PuppetRaised = true
+        areas.Runs[0] :: run
+        T.IsTrue(HellfeatherAreaRuns.TakePush(areas, slot, (uint32)9, tick + (uint32)12, data, length))
+        vec3 raised
+        T.IsTrue(HellfeatherAreaRuns.TakeRaised(areas, slot, raised))
+        T.AreEqual(areas.Runs[0].Pushes.Count(), 0)
+
+        // Her client waits for the server's word.
+        HellfeatherSim client()
+        client.GameNetRole = QuaxelNetRole.Client
+        vec3 stood = client.PlayerPlace.Position
+        client.Knock(sharedWorld, stood + vec3(1.0, 0.0, 0.0), 2.0)
+        T.IsTrue(client.PlayerPlace.Position (0.0001)== stood)
+    }
+
+    // Fallen in her area, she gets up in town after a while, and the server is
+    // told once where, to move her there: until then each step of her area has
+    // her where she fell.
+    GettingUpIsHandedToTheServerOnce()
+    {
+        HellfeatherSim shared()
+        QuaxelModelLibrary* library()
+        QuaxelWorld sharedWorld()
+        sharedWorld.Library = library
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(sharedWorld))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(sharedWorld, shared)
+        QuaxelLedgerService ledger
+        HellfeatherQuestService quests
+        T.IsTrue(quests.Start(shared, ledger))
+        HellfeatherAreaRuns areas
+        int slot = HellfeatherAreaRuns.Open(areas, sharedWorld, tpl, (uint32)1, (uint64)785, ledger)
+        T.AreEqual(slot, 0)
+        vec3 spot = areas.Runs[0].Game.OpeningSpot()
+        areas.Runs[0].Game.LoadCutsceneGround(sharedWorld, spot)
+        vec3 at = vec3(spot.X, areas.Runs[0].Game.Terrain.GroundY(spot.X, spot.Z) + areas.Runs[0].Game.PlayerRadius(), spot.Z)
+        QuaxelPlayerCommand still
+        vec3 raised
+        HellfeatherAreaRuns.Step(areas, sharedWorld, slot, at, still, ledger)
+        T.IsFalse(HellfeatherAreaRuns.TakeRaised(areas, slot, raised))
+        areas.Runs[0].Game.PlayerHealth = 0
+        int lay = 0
+        while lay < 400 && !HellfeatherAreaRuns.TakeRaised(areas, slot, raised) {
+            T.IsTrue(areas.Runs[0].Game.PlayerHealth <= 0)
+            HellfeatherAreaRuns.Step(areas, sharedWorld, slot, at, still, ledger)
+            lay++
+        }
+        T.IsTrue(lay >= 179 && lay <= 182)
+        T.IsTrue(Math.Hypot(raised.X, raised.Z) < 0.01)
+        T.AreEqual(areas.Runs[0].Game.PlayerHealth, areas.Runs[0].Game.PlayerMaxHealth())
+        T.IsFalse(HellfeatherAreaRuns.TakeRaised(areas, slot, raised))
+        // Moved there, dashing no more, and her client can tell it from a step.
+        HellfeatherMoveState fell
+        fell.Position = at
+        fell.Velocity = vec3(3.0, 0.0, 0.0)
+        fell.DashSeconds = 0.2
+        fell.TeleportCounter = (uint16)65535
+        HellfeatherMoveState up = HellfeatherServerMoves.PutAt(fell, raised)
+        T.IsTrue(up.Position (0.0001)== raised)
+        T.AreEqual((int)up.TeleportCounter, 0)
+        T.IsTrue(up.Velocity.Length() < 0.0001 && up.DashSeconds <= 0.0)
+    }
+
     // Everything her save keeps that only she decides goes through the
     // server online: passives, action bar, cutscenes and tips seen, taking a
     // reward, trading at a shop, buying a home. Her client then gets it all
@@ -1442,5 +1633,49 @@ T{
         T.IsTrue(state.Position.Z >= 55.0)
         // Chunk (0, 3) (Z in [48, 64)) is resident and hashable for GroundPrint.
         T.IsTrue(HellfeatherAreaRuns.HashChunkAt(areas, sharedWorld, slot, 0, 3) != (uint64)0)
+    }
+}
+T{
+    // The status line reads and clears the step times once a minute. Her
+    // enemies' frames go on being newer than the last all the same, so her
+    // client takes every one: numbered by the cleared count, they were stale
+    // to it until the count caught up, and her enemies stood still meanwhile.
+    ReadingTheStepTimesDoesNotFreezeHerEnemies()
+    {
+        HellfeatherSim shared()
+        QuaxelModelLibrary* library()
+        QuaxelWorld sharedWorld()
+        sharedWorld.Library = library
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(sharedWorld))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(sharedWorld, shared)
+        QuaxelLedgerService ledger
+        HellfeatherAreaRuns areas
+        int run = HellfeatherAreaRuns.Open(areas, sharedWorld, tpl, (uint32)3, (uint64)77, ledger)
+        T.AreEqual(run, 0)
+        vec3 at = areas.Runs[0].Game.PlayerPlace.Position
+
+        QuaxelWorld world()
+        HellfeatherSim client()
+        client.GameNetRole = QuaxelNetRole.Client
+        client.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(client.Spawner.Load(world))
+
+        QuaxelPlayerCommand still
+        int sent = 0
+        for i : 0; i < 180; i++ {
+            if i == 90 { T.IsTrue(Length(HellfeatherAreaRuns.StepTimes(areas)) > 0) }
+            HellfeatherAreaRuns.Step(areas, sharedWorld, run, at, still, ledger)
+            QuaxelGameDatagram [] frame
+            if !HellfeatherAreaRuns.TakeActorFrame(areas, run, frame) { continue }
+            sent++
+            T.AreEqual(client.ApplyFrameForTest(world, frame, 99), (int)frame.Len)
+        }
+        T.AreEqual(sent, 60)
+        T.AreEqual(client.MirrorFrames, sent)
+        T.AreEqual(client.MirrorStaleParts, 0)
+        T.AreEqual(client.MirrorRestarts, 0)
     }
 }

@@ -26,6 +26,15 @@ HellfeatherHubChatLine
     double ExpiresSec
 }
 
+// A teammate's shot in a co-op instance, as her client shows it: its node and
+// trail fly with State.
+HellfeatherRemoteShot
+{
+    QuaxelProjectileState State
+    int Node
+    int Trail
+}
+
 HellfeatherOnlineClient
 {
     QuaxelNetClient Client
@@ -34,7 +43,9 @@ HellfeatherOnlineClient
     string DesyncDumpPath = ".duck/last-desync.json"
     QuaxelPredictedBreakLog PredictedBreaks
     HellfeatherRemoteAvatar [] Remotes
-    QuaxelProjectileState [] RemoteProjectiles
+    HellfeatherRemoteShot [] RemoteShots
+    int RemoteShotsShown
+    int RemoteShotsBurst
     QuaxelClientGameplayBodies GameplayBodies
     HellfeatherHubChatLine [] ChatFeed
     uint16 LocalEmoteId
@@ -353,11 +364,21 @@ HellfeatherOnlineClient
             Remotes[i].LowerNode = 0
             Remotes[i].UpperNode = 0
         }
-        ClearRemoteProjectiles()
+        ClearRemoteShots(world)
     }
 
-    // Co-op's replicated projectiles go (an instance left or entered).
-    ClearRemoteProjectiles() { RemoteProjectiles.Clear() }
+    // Teammates' shots go (an instance left or entered).
+    ClearRemoteShots(QuaxelWorld& world)
+    {
+        while RemoteShots.Len > 0 { DropRemoteShot(world, (int)RemoteShots.Len - 1) }
+    }
+
+    DropRemoteShot(QuaxelWorld& world, int i)
+    {
+        if RemoteShots[i].Trail > 0 { world.StopEffect(RemoteShots[i].Trail) }
+        if RemoteShots[i].Node > 0 && world.Exists(RemoteShots[i].Node) { world.DestroyNode(RemoteShots[i].Node) }
+        RemoteShots -= [i]
+    }
 }
 #{
     // Name plates hang this far over a player's feet, in world units.
@@ -562,6 +583,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             if !TravelTo(world, (HellfeatherRealm)TravelHeardAnswer.Realm, TravelHeardAnswer.Landing, false) { Print("OnlineClientTravelled: could not follow the server's trip") }
         }
         TeleportCounter = TravelHeardAnswer.TeleportCounter
+        ScheduledEffects.Reset()
         if Terrain.Realm.Value == TravelHeardAnswer.Realm && world.Has(PlayerNode, QuaxelComponents.Transform) {
             QuaxelTransform placed = PlayerPlace
             placed.Position = TravelHeardAnswer.Landing
@@ -754,13 +776,15 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 if OnlineNet.PastMove(snapTick, past) { reconciled = past }
                 bool teleported = reconciled.TeleportCounter != authState.TeleportCounter
                 reconciled.ApplyNetMoveState(authState)
+                // What was to push her where she was is not for where she is.
+                if teleported { ScheduledEffects.Reset() }
                 TeleportCounter = authState.TeleportCounter
 
                 // Replay unacknowledged local commands from snapTick+1 through CurrentTick.
                 float dt = (float)Quaxel.FixedDeltaSeconds()
                 if CurrentTick > snapTick {
                     uint32 maxReplay = CurrentTick - snapTick
-                    if maxReplay > (uint32)120 { maxReplay = (uint32)120 }
+                    if maxReplay > (uint32)HellfeatherServerMoves.ReplayTicks { maxReplay = (uint32)HellfeatherServerMoves.ReplayTicks }
                     for r : (uint32)1; r <= maxReplay; r++ {
                         uint32 rt = snapTick + r
                         QuaxelPredictedTick replayEntry
@@ -783,6 +807,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 DashSeconds = reconciled.DashSeconds
                 DashDirection = reconciled.DashDirection
                 OnlineNet.Client.Prediction.ApplyVisualCorrection(oldPos, reconciled.Position, teleported)
+                if teleported { TakeServerTeleport(world) }
             }
         }
 
@@ -943,7 +968,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                     InCoopInstance = true
                     OnlineNet.CoopInstanceId = hp.Handoff.InstanceId
                     OnlineNet.CoopPartySize = (int)hp.PartyMemberCount
-                    OnlineNet.ClearRemoteProjectiles()
+                    OnlineNet.ClearRemoteShots(world)
                     OnlineNet.Client.RemoteEntities.Reset()
                     OnlineNet.DestroyAllAvatars(world)
                     ScheduledEffects.Reset()
@@ -981,8 +1006,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 QuaxelProjectileSpawnEvent pev
                 if QuaxelCoopCodec.DecodeProjectileSpawn(rel.Data, rel.Length, pev) {
                     OnlineNet.CoopProjectilesReceived++
-                    QuaxelProjectileState pState = QuaxelProjectileSim.FastForward(pev, CurrentTick, (float)Quaxel.FixedDeltaSeconds())
-                    if pState.Active { OnlineNet.RemoteProjectiles += pState }
+                    HearRemoteShot(world, pev)
                 }
             } else if rel.Kind == QuaxelPacketKind.GroundLoot {
                 QuaxelGroundLootEvent gl
@@ -1045,6 +1069,13 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         QuaxelGameDatagram gameDatagram
         while OnlineNet.Client.TakeGameDatagram(gameDatagram) {
             if gameDatagram.Kind == QuaxelPacketKind.GameState { ApplyActorDatagram(world, gameDatagram) }
+        }
+        // Her enemies stand still when their frames stop being applied, with
+        // her own movement and the round trip as good as ever: the desync
+        // inspector says so. None come on the menu or while she travels.
+        bool framesDue = OnlineNet.Client.State == QuaxelNetConnectionState.Connected && MirrorFrames > 0 && !OnlineMenuOnly && !TravelAsked && !TravelOwed
+        if OnlineNet.Desync.NoteStream(framesDue, MirrorFrames, nowSec) {
+            Print("STREAM_STALL: no enemy frame applied for " + QuaxelUi.FormatInt((int)(QuaxelDesyncDebugger.StallSeconds * 1000.0)) + " ms (newest tick " + QuaxelUi.FormatInt((int)MirrorCompleteTick) + ", stale parts " + QuaxelUi.FormatInt(MirrorStaleParts) + ", refused " + QuaxelUi.FormatInt(MirrorRefusedParts) + ", restarts " + QuaxelUi.FormatInt(MirrorRestarts) + ", rtt " + QuaxelUi.FormatInt((int)OnlineNet.Client.Stats.RoundTripMs) + " ms)")
         }
 
         // Consume latest 20 Hz gameplay physics BodyState batch (relays and rejected-update corrections).
@@ -1143,6 +1174,56 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         }
     }
 
+    // A teammate's shot left. It starts from its origin however late the
+    // message is: the enemies its way leads to are shown as late. Her own she
+    // showed as she cast it (LaunchFireball).
+    HearRemoteShot(QuaxelWorld& world, QuaxelProjectileSpawnEvent ev)
+    {
+        if ev.OwnerNetId == OnlineNet.Client.LocalNetId || OnlineWorldless() { return }
+        HellfeatherRemoteShot shot
+        shot.State = QuaxelProjectileSim.FromSpawn(ev)
+        int trail = 0
+        shot.Node = ShowFireball(world, shot.State.Position, shot.State.Direction, trail)
+        shot.Trail = trail
+        OnlineNet.RemoteShots += shot
+        OnlineNet.RemoteShotsShown++
+    }
+
+    // Teammates' shots fly on, and burst on the first living enemy they reach,
+    // by the rule the server hits by (HellfeatherCoopRuns.StepTick). What
+    // they did to it comes with the frames.
+    StepRemoteShots(QuaxelWorld& world, float deltaSeconds)
+    {
+        for p : (int)OnlineNet.RemoteShots.Len - 1; p >= 0; p-- {
+            OnlineNet.RemoteShots[p].State = QuaxelProjectileSim.Step(OnlineNet.RemoteShots[p].State, deltaSeconds)
+            QuaxelProjectileState s = OnlineNet.RemoteShots[p].State
+            bool burst = false
+            for i : 0; i < Enemies.Len; i++ {
+                if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
+                vec3 e = Enemies[i].Place.Position
+                if Math.Hypot(e.X - s.Position.X, e.Z - s.Position.Z) <= Enemies[i].Radius + s.Radius {
+                    burst = true
+                    break
+                }
+            }
+            if burst {
+                ShowEffect(world, HellfeatherSkillArt.FireballBurst(), s.Position, vec3(0.0, 1.0, 0.0))
+                OnlineNet.RemoteShotsBurst++
+            }
+            if burst || !s.Active {
+                OnlineNet.DropRemoteShot(world, p)
+                continue
+            }
+            int node = OnlineNet.RemoteShots[p].Node
+            if node > 0 && world.Exists(node) {
+                QuaxelTransform pose = world.GetTransform(node)
+                pose.Position = s.Position
+                world.SetTransform(node, pose)
+            }
+            if OnlineNet.RemoteShots[p].Trail > 0 { world.MoveEffect(OnlineNet.RemoteShots[p].Trail, s.Position) }
+        }
+    }
+
     OnlineClientAfterTick(QuaxelWorld& world, float deltaSeconds)
     {
         if !OnlineNet.Active { return }
@@ -1211,13 +1292,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             OnlineNet.Remotes[slot].Anim.StepRemoteAnimation(world, OnlineNet.Remotes[slot].LowerNode, OnlineNet.Remotes[slot].UpperNode, pose.Velocity, aimDir, PlayerSpeed(), deltaSeconds)
         }
 
-        // Step co-op's replicated projectiles.
-        if InCoopInstance {
-            for p : (int)OnlineNet.RemoteProjectiles.Len - 1; p >= 0; p-- {
-                OnlineNet.RemoteProjectiles[p] = QuaxelProjectileSim.Step(OnlineNet.RemoteProjectiles[p], deltaSeconds)
-                if !OnlineNet.RemoteProjectiles[p].Active { OnlineNet.RemoteProjectiles -= [p] }
-            }
-        }
+        StepRemoteShots(world, deltaSeconds)
 
         // Step replicated Gameplay = true physics bodies (§10.4):
         // - Owner simulates locally with zero delay and emits BodyState at 20 Hz while awake.
@@ -1428,7 +1503,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     {
         OnlineNet.Overlay.Visible = ShowNetOverlay
         OnlineNet.Overlay.Draw(ui, OnlineNet.Client.Stats, OnlineNet.Client.State, 8, 8)
-        if ShowNetOverlay && OnlineNet.Desync.RecentCount() > 0 {
+        if ShowNetOverlay && (OnlineNet.Desync.RecentCount() > 0 || OnlineNet.Desync.StreamStalls > 0) {
             OnlineNet.Desync.DrawInspector(ui, 8, 86)
         }
         if !OnlineNet.Active { return }
@@ -1977,6 +2052,17 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                     coopTicks++
                     int curEnemies = MirroredEnemyCount()
                     if curEnemies > peakEnemies { peakEnemies = curEnemies }
+                    // Landing is a jump; what is corrected after it counts.
+                    if coopTicks == 20 {
+                        OnlineNet.Client.Stats.Corrections = 0
+                        OnlineNet.Client.Stats.MaxCorrectionMeters = 0.0
+                    }
+                    // Client 2 casts past the enemies: client 1 must show it.
+                    if NetClientId == (uint32)2 && coopTicks == 40 {
+                        HasMouseAimOverride = true
+                        MouseAimOverride = vec3(0.0, 0.0, -1.0)
+                        RequestedAction = HellfeatherAction.Fireball
+                    }
 
                     // Client 1 attacks replicated enemy with Cleave / Fireball until HitConfirm arrives,
                     // and drops a bag item publicly onto the ground for Client 2 to pick up.
@@ -2027,11 +2113,16 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         int lootSpawns = OnlineNet.CoopLootSpawnsReceived
         int lootDespawns = OnlineNet.CoopLootDespawnsReceived
         int partySize = OnlineNet.CoopPartySize
+        int knocks = OnlineNet.CoopScheduledEffectsReceived
+        int corrections = OnlineNet.Client.Stats.Corrections
+        int maxCorrectionMm = (int)(OnlineNet.Client.Stats.MaxCorrectionMeters * 1000.0)
+        int shotsShown = OnlineNet.RemoteShotsShown
+        int stalls = OnlineNet.Desync.StreamStalls
 
         OnlineClientShutdown(world)
 
         bool ok = connected && encrypted && InCoopInstance && partySize == 2 && batches >= 1 && refusedFrames == 0 && peakEnemies >= 1 && hits >= 1 && lootSpawns >= 1 && lootDespawns >= 1
-        string summary = (ok ? "COOP_SMOKE_OK" | "COOP_SMOKE_FAILED") + " netId=" + QuaxelUi.FormatInt((int)NetClientId) + " encrypted=" + (encrypted ? "1" | "0") + " inCoop=" + (InCoopInstance ? "1" | "0") + " party=" + QuaxelUi.FormatInt(partySize) + " frames=" + QuaxelUi.FormatInt(batches) + " refusedFrames=" + QuaxelUi.FormatInt(refusedFrames) + " peakEnemies=" + QuaxelUi.FormatInt(peakEnemies) + " hits=" + QuaxelUi.FormatInt(hits) + " lootSpawns=" + QuaxelUi.FormatInt(lootSpawns) + " lootDespawns=" + QuaxelUi.FormatInt(lootDespawns)
+        string summary = (ok ? "COOP_SMOKE_OK" | "COOP_SMOKE_FAILED") + " netId=" + QuaxelUi.FormatInt((int)NetClientId) + " encrypted=" + (encrypted ? "1" | "0") + " inCoop=" + (InCoopInstance ? "1" | "0") + " party=" + QuaxelUi.FormatInt(partySize) + " frames=" + QuaxelUi.FormatInt(batches) + " refusedFrames=" + QuaxelUi.FormatInt(refusedFrames) + " peakEnemies=" + QuaxelUi.FormatInt(peakEnemies) + " hits=" + QuaxelUi.FormatInt(hits) + " lootSpawns=" + QuaxelUi.FormatInt(lootSpawns) + " lootDespawns=" + QuaxelUi.FormatInt(lootDespawns) + " knocks=" + QuaxelUi.FormatInt(knocks) + " corrections=" + QuaxelUi.FormatInt(corrections) + " maxCorrectionMm=" + QuaxelUi.FormatInt(maxCorrectionMm) + " shotsShown=" + QuaxelUi.FormatInt(shotsShown) + " stalls=" + QuaxelUi.FormatInt(stalls)
         Print(summary)
         return ok
     }
@@ -2196,10 +2287,15 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         ForceShowNetOverlay = false
 
         bool isRelog = mode == "relog"
-        bool isLeave = mode == "leave"
+        // Leaving, or leaving and letting the spared ducks kill her there, to
+        // see where she gets up.
+        bool isRespawn = mode == "respawn"
+        bool isLeave = mode == "leave" || isRespawn
+        // Standing still in town while an enemy that pushes her charges.
+        bool isKnock = mode == "knock"
         // Leaving town plays the opening on the way, as it does for everyone.
         if !isLeave { CutsceneVolumes.Clear() }
-        double longest = isLeave ? 70.0 | 35.0
+        double longest = isRespawn ? 130.0 | (isLeave ? 70.0 | 35.0)
         bool askedAccount = false
         bool askedRoster = false
         bool askedCreate = false
@@ -2223,7 +2319,25 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         // Leaving, the opening plays to its end on the way (20.5 s).
         int sceneSteps = 0
         int spared = 0
-        int maxSteps = isLeave ? 2400 | (isRelog ? 240 | 540)
+        // She swung on the way, as a player does, and the scene has a hitch.
+        bool swung = false
+        // Enemies by her as the scene began, and the most that joined them in it.
+        int nearBefore = 0
+        int joined = 0
+        // Once she fell: how long she lay, and after she got up how often she
+        // was moved without walking there, and how far from town she was.
+        bool fell = false
+        int lay = 0
+        int upFor = 0
+        int yanks = 0
+        float farFromTown = 0.0
+        vec3 wasAt = PlayerPlace.Position
+        // Steps that moved her though she stood still, and how far they did.
+        int pushes = 0
+        float pushed = 0.0
+        int hurtSteps = 0
+        int settled = 0
+        int maxSteps = isRespawn ? 7200 | (isKnock ? 1200 | (isLeave ? 2400 | (isRelog ? 240 | 540)))
         bool goalMet = false
 
         while stepped < maxSteps && !goalMet {
@@ -2281,7 +2395,21 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 input.Clear()
                 if Cutscene.Playing {
                     // Every key let go, so it isn't skipped.
+                    int nearNow = 0
+                    for enemy : Enemies {
+                        if enemy.Health > 0 && GroundDistance(enemy.Place.Position, PlayerPlace.Position) < 14.0 { nearNow++ }
+                    }
+                    if sceneSteps == 0 { nearBefore = nearNow }
+                    joined = Math.Max(joined, nearNow - nearBefore)
                     sceneSteps++
+                    if sceneSteps == 300 { Sleep(0.4) }
+                } else if isKnock {
+                    // Every key let go.
+                    if settled == 30 { OnlineNet.Client.Stats.Corrections = 0 }
+                    settled++
+                } else if isRespawn && sceneSteps > 0 {
+                    // She waits for the ducks, then walks a little in town.
+                    if upFor > 0 && upFor < 90 { input.SetDown(QuaxelKey.D, true) }
                 } else if isLeave {
                     // The spared ducks, as the server's enemies.
                     if sceneSteps > 0 {
@@ -2306,6 +2434,10 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                     else if fDot < -0.25 { input.SetDown(QuaxelKey.S, true) }
                     if rDot > 0.25 { input.SetDown(QuaxelKey.D, true) }
                     else if rDot < -0.25 { input.SetDown(QuaxelKey.A, true) }
+                    if !swung && PlayerPlace.Position.Z >= 26.0 {
+                        swung = true
+                        RequestedAction = HellfeatherAction.Attack
+                    }
                     if PlayerPlace.Position.Z >= 50.0 { goalMet = true }
                 } else if isRelog {
                     postRecordTicks++
@@ -2346,7 +2478,46 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 }
                 Simulate(world, input, 1)
                 stepped++
+                if isKnock {
+                    float moved = GroundDistance(PlayerPlace.Position, wasAt)
+                    if settled > 30 && moved > 0.1 {
+                        pushes++
+                        pushed += moved
+                    }
+                    if PlayerHealth < PlayerMaxHealth() { hurtSteps++ }
+                    wasAt = PlayerPlace.Position
+                    // A while after the first blow, and before she falls.
+                    if hurtSteps >= 420 || PlayerHealth <= 0 { goalMet = true }
+                }
+                if isRespawn {
+                    if PlayerHealth <= 0 {
+                        fell = true
+                        lay++
+                    } else if fell {
+                        // The step she gets up in is the one that takes her there.
+                        if upFor > 0 && GroundDistance(PlayerPlace.Position, wasAt) > 1.0 { yanks++ }
+                        upFor++
+                        farFromTown = Math.Max(farFromTown, Math.Hypot(PlayerPlace.Position.X, PlayerPlace.Position.Z))
+                        if upFor >= 240 { goalMet = true }
+                    }
+                    wasAt = PlayerPlace.Position
+                }
             }
+        }
+
+        if isKnock {
+            int knockFixes = OnlineNet.Client.Stats.Corrections
+            bool knockOk = hurtSteps > 0 && pushes > 0 && knockFixes == 0
+            OnlineClientShutdown(world)
+            Print("KNOCK_SMOKE" + (knockOk ? "_OK" | "_FAIL") + " hurtSteps=" + QuaxelUi.FormatInt(hurtSteps) + " pushes=" + QuaxelUi.FormatInt(pushes) + " pushedCm=" + QuaxelUi.FormatInt((int)(pushed * 100.0)) + " corrections=" + QuaxelUi.FormatInt(knockFixes) + " health=" + QuaxelUi.FormatInt(PlayerHealth))
+            return knockOk
+        }
+
+        if isRespawn {
+            bool upOk = fell && upFor >= 240 && yanks == 0 && farFromTown < 15.0
+            OnlineClientShutdown(world)
+            Print("RESPAWN_SMOKE" + (upOk ? "_OK" | "_FAIL") + " fell=" + (fell ? "1" | "0") + " laySteps=" + QuaxelUi.FormatInt(lay) + " upSteps=" + QuaxelUi.FormatInt(upFor) + " yanks=" + QuaxelUi.FormatInt(yanks) + " farCm=" + QuaxelUi.FormatInt((int)(farFromTown * 100.0)) + " health=" + QuaxelUi.FormatInt(PlayerHealth) + " serverHealth=" + QuaxelUi.FormatInt(ServerPlayerHealth) + " joinedInScene=" + QuaxelUi.FormatInt(joined))
+            return upOk
         }
 
         if isLeave {
@@ -2356,7 +2527,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             int px = (int)PlayerPlace.Position.X
             bool leaveOk = HasRecord && PlayerPlace.Position.Z >= 50.0 && maxCorrCm <= 150
             OnlineClientShutdown(world)
-            Print("LEAVE_TOWN_SMOKE" + (leaveOk ? "_OK" | "_FAIL") + " px=" + QuaxelUi.FormatInt(px) + " pz=" + QuaxelUi.FormatInt(pz) + " corrections=" + QuaxelUi.FormatInt(corrections) + " maxCorrCm=" + QuaxelUi.FormatInt(maxCorrCm) + " steps=" + QuaxelUi.FormatInt(stepped) + " sceneSteps=" + QuaxelUi.FormatInt(sceneSteps) + " enemiesAfter=" + QuaxelUi.FormatInt(spared) + " sceneSeen=" + (CutsceneSeen(HellfeatherCutscene.Opening) ? "1" | "0"))
+            Print("LEAVE_TOWN_SMOKE" + (leaveOk ? "_OK" | "_FAIL") + " px=" + QuaxelUi.FormatInt(px) + " pz=" + QuaxelUi.FormatInt(pz) + " corrections=" + QuaxelUi.FormatInt(corrections) + " maxCorrCm=" + QuaxelUi.FormatInt(maxCorrCm) + " steps=" + QuaxelUi.FormatInt(stepped) + " sceneSteps=" + QuaxelUi.FormatInt(sceneSteps) + " joinedInScene=" + QuaxelUi.FormatInt(joined) + " enemiesAfter=" + QuaxelUi.FormatInt(spared) + " sceneSeen=" + (CutsceneSeen(HellfeatherCutscene.Opening) ? "1" | "0"))
             return leaveOk
         }
 

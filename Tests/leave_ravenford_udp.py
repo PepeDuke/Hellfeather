@@ -101,8 +101,9 @@ def main() -> None:
             # which the server drops a silent player, and she walked on; what it
             # left standing came from the server.
             line = next(l for l in c_out.splitlines() if l.startswith("LEAVE_TOWN_SMOKE_"))
-            scene = {k: int(v) for k, v in re.findall(r" (sceneSteps|sceneSeen|enemiesAfter|corrections)=(\d+)", line)}
+            scene = {k: int(v) for k, v in re.findall(r" (sceneSteps|sceneSeen|joinedInScene|enemiesAfter|corrections)=(\d+)", line)}
             assert scene["sceneSteps"] > 16 * 60 and scene["sceneSeen"] == 1, f"The opening did not play through:\n{line}\n{s_out}"
+            assert scene["joinedInScene"] == 0, f"Enemies came at her during the opening:\n{line}\n{s_out}"
             assert scene["enemiesAfter"] >= 3, f"The spared ducks never came from the server:\n{line}\n{s_out}"
             assert "itemActionsRefused=0" in s_out, f"The server refused the scene:\n{s_out}"
             assert "groundMismatches=0" in s_out, f"Ground mismatch while leaving Ravenford:\n{s_out}"
