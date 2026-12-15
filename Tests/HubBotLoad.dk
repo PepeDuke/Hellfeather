@@ -1,0 +1,347 @@
+// Lightweight single-process 100-bot live encrypted UDP load driver for Phase 6 (Hub).
+// Opens N independent non-blocking UDP sockets (one per bot), completes X25519 + ChaCha20
+// encrypted handshakes against HellfeatherServer, wanders at 60 Hz, sends Local/Hub chat
+// (including rate-limit spam bursts) and emotes, and validates received interest-filtered
+// snapshots, EntitySpawn/EntityDespawn, ChatMessage, and EmoteEvent packets.
+
+HubLoadBot
+{
+    void* Socket
+    QuaxelNetClient Client
+    uint32 ClientId
+    uint32 Tick
+    double LastConnectSec = -10.0
+    double LastChatSec = -10.0
+    double LastEmoteSec = -10.0
+    bool PendingSpam
+    float Angle
+    bool ConnectedEver
+    bool EncryptedEver
+    int Snapshots
+    int Spawns
+    int Despawns
+    int ChatsRecv
+    int EmotesRecv
+    int CirclesRecv
+    int PeakRemotes
+}
+
+HubBotHelpers
+#{
+    bool ParseInt(string text, int& outVal)
+    {
+        long n = Length(text)
+        if n <= (long)0 { return false }
+        int sign = 1
+        long i = (long)0
+        if CodeUnitAt(text, (long)0) == 45 {
+            sign = -1
+            i = (long)1
+            if n == (long)1 { return false }
+        }
+        int v = 0
+        for ; i < n; i++ {
+            int c = (int)CodeUnitAt(text, i)
+            if c < 48 || c > 57 { return false }
+            v = v * 10 + (c - 48)
+        }
+        outVal = v * sign
+        return true
+    }
+
+    string FormatInt(int value)
+    {
+        if value == 0 { return "0" }
+        bool neg = value < 0
+        int v = neg ? -value | value
+        string rev = ""
+        while v > 0 {
+            int d = v % 10
+            rev += (string)char(48 + d)
+            v = v / 10
+        }
+        string out = neg ? "-" | ""
+        for i : (long)Length(rev) - (long)1; i >= (long)0; i-- {
+            out += (string)char((int)CodeUnitAt(rev, i))
+        }
+        return out
+    }
+
+    FlushBotOutbox(void* sock, QuaxelPacketOutbox& outbox, UdpEndpoint& serverUdp)
+    {
+        QuaxelNetEndpoint to
+        uint8 [1200] data
+        int len = 0
+        while outbox.Pop(to, data, len) {
+            if sock != null && len > 0 {
+                DuckNetNative.SendTo(sock, (byte*)&data[0], len, &serverUdp)
+            }
+        }
+    }
+}
+
+Main(string [] args)
+{
+    string host = "127.0.0.1"
+    int port = 7777
+    string serverKeyHex = ""
+    int botCount = 100
+    int durationSec = 10
+
+    for i : 0; i < args.Len; i++ {
+        if args[i] == "--host" && i + 1 < args.Len {
+            host = args[i + 1]
+            i++
+        } else if args[i] == "--port" && i + 1 < args.Len {
+            HubBotHelpers.ParseInt(args[i + 1], port)
+            i++
+        } else if args[i] == "--server-key" && i + 1 < args.Len {
+            serverKeyHex = args[i + 1]
+            i++
+        } else if args[i] == "--bots" && i + 1 < args.Len {
+            HubBotHelpers.ParseInt(args[i + 1], botCount)
+            i++
+        } else if args[i] == "--seconds" && i + 1 < args.Len {
+            HubBotHelpers.ParseInt(args[i + 1], durationSec)
+            i++
+        }
+    }
+
+    if botCount < 1 { botCount = 1 }
+    if botCount > 128 { botCount = 128 }
+    if durationSec < 2 { durationSec = 2 }
+
+    UdpEndpoint serverUdp = Net.UdpAddress(host, port)
+    if serverUdp.Family != 4 && serverUdp.Family != 6 {
+        Print("HUB_BOTS_ERROR failed to resolve host " + host)
+        return
+    }
+    QuaxelNetEndpoint serverEp
+    serverEp.Family = (uint8)serverUdp.Family
+    serverEp.Port = (uint16)serverUdp.Port
+    for k : 0; k < 16; k++ { serverEp.Address[k] = (uint8)serverUdp.Address[k] }
+
+    uint8 [32] expectedKey
+    bool hasKey = QuaxelHex.Decode32(serverKeyHex, expectedKey)
+    if !hasKey {
+        Print("HUB_BOTS_ERROR invalid --server-key")
+        return
+    }
+
+    HubLoadBot [] bots
+    for b : 0; b < botCount; b++ {
+        HubLoadBot bot
+        bot.Socket = DuckNetNative.BindUdp("127.0.0.1", 0)
+        if !bot.Socket {
+            Print("HUB_BOTS_ERROR failed to bind UDP socket for bot " + HubBotHelpers.FormatInt(b + 1))
+            return
+        }
+        DuckNetNative.Buffers(bot.Socket, 131072, 131072)
+        bot.ClientId = (uint32)(b + 1)
+        bot.Angle = (float)(b % 16) * 0.392699
+        bot.LastChatSec = 0.8 + (float)(b % 20) * 0.1
+        bot.LastEmoteSec = 1.0 + (float)(b % 25) * 0.1
+        if !bot.Client.EnableSecurity() {
+            Print("HUB_BOTS_ERROR failed to init X25519 for bot " + HubBotHelpers.FormatInt(b + 1))
+            return
+        }
+        bot.Client.SetExpectedServerPublicKey(expectedKey)
+        bots += ::bot
+    }
+
+    long freq = Net.ClockFrequency()
+    long origin = Net.Ticks()
+    double stepDt = 1.0 / 60.0
+    double nextStepAt = 0.0
+    double endAt = (double)durationSec
+    int stepCount = 0
+
+    QuaxelPacketOutbox outbox
+    uint8 [1200] rxBuf
+    UdpEndpoint fromUdp
+
+    while true {
+        long nowTicks = Net.Ticks()
+        double nowSec = freq > (long)0 ? (double)(nowTicks - origin) / (double)freq | 0.0
+        if nowSec >= endAt { break }
+
+        // 1. Drain incoming UDP packets across all bot sockets.
+        for b : 0; b < botCount; b++ {
+            int drained = 0
+            while drained < 32 {
+                int got = DuckNetNative.ReceiveFrom(bots[b].Socket, (byte*)&rxBuf[0], 1200, &fromUdp)
+                if got <= 0 { break }
+                bots[b].Client.OnDatagram(serverEp, rxBuf, got, nowSec, outbox)
+                HubBotHelpers.FlushBotOutbox(bots[b].Socket, outbox, serverUdp)
+                drained++
+            }
+            if bots[b].Client.State == QuaxelNetConnectionState.Connected {
+                bots[b].ConnectedEver = true
+                if bots[b].Client.Cipher.Ready { bots[b].EncryptedEver = true }
+            }
+            uint32 snapTick = (uint32)0
+            QuaxelNetMoveState authState
+            if bots[b].Client.ConsumeSnapshot(snapTick, authState) {
+                bots[b].Snapshots++
+            }
+            bots[b].Client.RemoteEntities.PruneStaleRemotes(nowSec, 3.0)
+            int rc = bots[b].Client.RemoteEntities.RemoteCount()
+            if rc > bots[b].PeakRemotes { bots[b].PeakRemotes = rc }
+
+            QuaxelReliableMessage rel
+            while bots[b].Client.PopReliable(rel) {
+                if rel.Kind == QuaxelPacketKind.EntitySpawn {
+                    QuaxelHubSpawnEvent sp
+                    if QuaxelHubCodec.DecodeSpawn(rel.Data, rel.Length, sp) {
+                        bots[b].Spawns++
+                    }
+                } else if rel.Kind == QuaxelPacketKind.EntityDespawn {
+                    QuaxelHubDespawnEvent ds
+                    if QuaxelHubCodec.DecodeDespawn(rel.Data, rel.Length, ds) {
+                        bots[b].Despawns++
+                        bots[b].Client.RemoteEntities.RemoveRemote(ds.NetId)
+                    }
+                } else if rel.Kind == QuaxelPacketKind.ChatMessage {
+                    QuaxelChatMessage ch
+                    if QuaxelHubCodec.DecodeChat(rel.Data, rel.Length, ch) {
+                        bots[b].ChatsRecv++
+                    }
+                } else if rel.Kind == QuaxelPacketKind.EmoteEvent {
+                    QuaxelEmoteEvent em
+                    if QuaxelHubCodec.DecodeEmote(rel.Data, rel.Length, em) {
+                        bots[b].EmotesRecv++
+                    }
+                } else if rel.Kind == QuaxelPacketKind.Party {
+                    if QuaxelHubCodec.PartyTagOf(rel.Data, rel.Length) == QuaxelPartyPacketTag.CircleStatus {
+                        QuaxelCircleStatusPacket cst
+                        if QuaxelHubCodec.DecodeCircleStatus(rel.Data, rel.Length, cst) {
+                            bots[b].CirclesRecv++
+                        }
+                    }
+                }
+            }
+        }
+
+        if nowSec < nextStepAt {
+            Sleep(0.002)
+            continue
+        }
+        nextStepAt += stepDt
+        if nextStepAt < nowSec - 0.1 { nextStepAt = nowSec + stepDt }
+        stepCount++
+
+        // 2. Step all bots: stagger connect handshakes, send 60 Hz commands, periodic chat/spam/emotes.
+        for b : 0; b < botCount; b++ {
+            bots[b].Client.PumpSeconds = nowSec
+            if bots[b].Client.State == QuaxelNetConnectionState.Disconnected {
+                // Stagger initial connects (10 bots per tick across first 10 ticks).
+                if stepCount * 10 > b {
+                    bots[b].LastConnectSec = nowSec
+                    bots[b].Client.ConnectUdp(bots[b].ClientId, serverEp, nowSec, outbox)
+                    HubBotHelpers.FlushBotOutbox(bots[b].Socket, outbox, serverUdp)
+                }
+                continue
+            }
+            if bots[b].Client.State == QuaxelNetConnectionState.Connecting {
+                if nowSec - bots[b].LastConnectSec >= 0.4 {
+                    bots[b].LastConnectSec = nowSec
+                    bots[b].Client.ConnectUdp(bots[b].ClientId, serverEp, nowSec, outbox)
+                    HubBotHelpers.FlushBotOutbox(bots[b].Socket, outbox, serverUdp)
+                }
+                continue
+            }
+
+            bots[b].Tick++
+            if stepCount % 90 == (b % 90) {
+                bots[b].Angle += 0.9
+            }
+            QuaxelPlayerCommand cmd
+            cmd.Tick = bots[b].Tick
+            cmd.MoveX = (int8)(int)(Math.Cos(bots[b].Angle) * 100.0)
+            cmd.MoveZ = (int8)(int)(Math.Sin(bots[b].Angle) * 100.0)
+            cmd.AimYaw = QuaxelPlayerCommand.QuantizeYaw(bots[b].Angle)
+
+            // Periodic Local/Hub chat + intentional spam burst on every 10th bot to test rate limiting.
+            if bots[b].PendingSpam && nowSec - bots[b].LastChatSec >= 0.08 {
+                bots[b].PendingSpam = false
+                QuaxelChatMessage spam = QuaxelHubCodec.MakeChat(QuaxelChatScope.Local, bots[b].Client.LocalNetId, (uint32)0, bots[b].Tick, "burst")
+                uint8 [256] sbuf
+                int slen = 0
+                if QuaxelHubCodec.EncodeChat(spam, sbuf, slen) {
+                    bots[b].Client.SendReliable(QuaxelPacketKind.ChatMessage, sbuf, slen)
+                }
+            } else if nowSec - bots[b].LastChatSec >= 2.2 {
+                bots[b].LastChatSec = nowSec
+                QuaxelChatScope scope = (b % 4 == 0) ? QuaxelChatScope.Hub | QuaxelChatScope.Local
+                QuaxelChatMessage msg = QuaxelHubCodec.MakeChat(scope, bots[b].Client.LocalNetId, (uint32)0, bots[b].Tick, "bot " + HubBotHelpers.FormatInt(b + 1) + " hi")
+                uint8 [256] cbuf
+                int clen = 0
+                if QuaxelHubCodec.EncodeChat(msg, cbuf, clen) {
+                    bots[b].Client.SendReliable(QuaxelPacketKind.ChatMessage, cbuf, clen)
+                }
+                if b % 10 == 0 { bots[b].PendingSpam = true }
+            }
+
+            // Periodic emote.
+            if nowSec - bots[b].LastEmoteSec >= 2.8 {
+                bots[b].LastEmoteSec = nowSec
+                QuaxelEmoteEvent em
+                em.SenderNetId = bots[b].Client.LocalNetId
+                em.EmoteId = (uint16)((b % 5) + 1)
+                em.StartTick = bots[b].Tick
+                uint8 [256] ebuf
+                int elen = 0
+                if QuaxelHubCodec.EncodeEmote(em, ebuf, elen) {
+                    bots[b].Client.SendReliable(QuaxelPacketKind.EmoteEvent, ebuf, elen)
+                }
+            }
+
+            bots[b].Client.SendCommandUdp(cmd, nowSec, outbox)
+            bots[b].Client.FlushReliableUdp(nowSec, outbox)
+            HubBotHelpers.FlushBotOutbox(bots[b].Socket, outbox, serverUdp)
+        }
+    }
+
+    // 3. Clean disconnect for all bots.
+    long endTicks = Net.Ticks()
+    double discSec = freq > (long)0 ? (double)(endTicks - origin) / (double)freq | (double)durationSec
+    int connectedCount = 0
+    int encryptedCount = 0
+    int totalSnaps = 0
+    int totalSpawns = 0
+    int totalDespawns = 0
+    int totalChats = 0
+    int totalEmotes = 0
+    int totalCircles = 0
+    int maxRemotes = 0
+    int maxSnapEntities = 0
+    int maxLayer2Remotes = 0
+
+    for b : 0; b < botCount; b++ {
+        if bots[b].ConnectedEver { connectedCount++ }
+        if bots[b].EncryptedEver { encryptedCount++ }
+        totalSnaps += bots[b].Snapshots
+        totalSpawns += bots[b].Spawns
+        totalDespawns += bots[b].Despawns
+        totalChats += bots[b].ChatsRecv
+        totalEmotes += bots[b].EmotesRecv
+        totalCircles += bots[b].CirclesRecv
+        if bots[b].PeakRemotes > maxRemotes { maxRemotes = bots[b].PeakRemotes }
+        if bots[b].Client.MaxSnapshotRemoteCount > maxSnapEntities { maxSnapEntities = bots[b].Client.MaxSnapshotRemoteCount }
+        if b >= 80 && bots[b].PeakRemotes > maxLayer2Remotes { maxLayer2Remotes = bots[b].PeakRemotes }
+        if bots[b].Client.State == QuaxelNetConnectionState.Connected {
+            bots[b].Client.DisconnectUdp(discSec, outbox)
+            HubBotHelpers.FlushBotOutbox(bots[b].Socket, outbox, serverUdp)
+        }
+    }
+    Sleep(0.05)
+    for b : 0; b < botCount; b++ {
+        DuckNetNative.Close(bots[b].Socket)
+        DuckNetNative.Release(bots[b].Socket)
+        bots[b].Socket = null
+    }
+
+    bool ok = connectedCount == botCount && encryptedCount == botCount && totalSnaps > 0 && totalSpawns > 0 && totalChats > 0 && totalEmotes > 0 && maxSnapEntities <= 24 && maxRemotes <= 80 && maxLayer2Remotes <= 20
+    string status = ok ? "HUB_BOTS_OK" | "HUB_BOTS_FAILED"
+    Print(status + " bots=" + HubBotHelpers.FormatInt(botCount) + " connected=" + HubBotHelpers.FormatInt(connectedCount) + " encrypted=" + HubBotHelpers.FormatInt(encryptedCount) + " snapshots=" + HubBotHelpers.FormatInt(totalSnaps) + " spawns=" + HubBotHelpers.FormatInt(totalSpawns) + " despawns=" + HubBotHelpers.FormatInt(totalDespawns) + " chatsRecv=" + HubBotHelpers.FormatInt(totalChats) + " emotesRecv=" + HubBotHelpers.FormatInt(totalEmotes) + " circlesRecv=" + HubBotHelpers.FormatInt(totalCircles) + " maxRemotes=" + HubBotHelpers.FormatInt(maxRemotes) + " maxSnapEntities=" + HubBotHelpers.FormatInt(maxSnapEntities) + " maxLayer2Remotes=" + HubBotHelpers.FormatInt(maxLayer2Remotes))
+}

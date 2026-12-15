@@ -1,0 +1,288 @@
+// Bodies: everything the rules move or time that is not her or an enemy, such
+// as summons, shots and arrows. A body is plain data: where it stands (Place),
+// which way its model faces, and, if it animates, its clip clock (Pose). The
+// rules read and change only that. Its nodes, in a world that draws it, are a
+// view: every change is shown on them at once, and every step the clocks move
+// on and the nodes are set from them, so the two cannot part.
+//
+// To add a new summon, projectile or other moving thing:
+//   1. int body = Bodies.Make("what it is", place)
+//   2. build its nodes as usual, then Bodies.Show(world, body, node, visual, animation)
+//      (visual and animation may be 0 and -1 for a thing with no clip)
+//   3. move it with Bodies.Move / MoveTo, time it with Bodies.Play, Clip, Playing
+//   4. Bodies.Free(world, body) when it goes; that also removes its nodes.
+// Never move or animate its nodes directly: a clip set on a node behind its
+// clock's back is undone on the next step and counted as drift.
+HellfeatherBody
+{
+    bool Used
+    string What
+    QuaxelTransform Place
+    vec3 Facing = vec3(0.0, 0.0, 1.0)
+    QuaxelAnimator Pose
+    bool Clocked
+    // Whether Face set its facing; until then its model keeps its own.
+    bool Turned
+    // Root node shown at Place, and the child that shows the clip and facing.
+    int Node
+    int Visual
+}
+
+HellfeatherBodies
+{
+    HellfeatherBody [] All
+    // Steps on which a drawn body was not showing its clock. Tests hold it at 0.
+    int Drift
+
+    // A new body standing at place. Its id is its own until Free.
+    int Make(string what, QuaxelTransform place)
+    {
+        int slot = -1
+        for i : 0; i < All.Len; i++ {
+            if !All[i].Used && slot < 0 { slot = (int)i }
+        }
+        if slot < 0 {
+            All++
+            slot = (int)All.Len - 1
+        }
+        HellfeatherBody fresh
+        fresh.Used = true
+        fresh.What = what
+        fresh.Place = place
+        All[slot] = fresh
+        return slot + 1
+    }
+
+    bool Has(int id) { return id > 0 && id <= All.Len && All[id - 1].Used }
+
+    // Gives a body its nodes. Node is put at its place; visual, if any, gets the
+    // animation (already attached by the caller or attached here) and shows the
+    // clock, which starts on the animation's first clip unless Play says else.
+    Show(QuaxelWorld& world, int id, int node, int visual, int animation)
+    {
+        if !Has(id) { return }
+        All[id - 1].Node = node
+        All[id - 1].Visual = visual
+        if animation >= 0 && visual != 0 {
+            if !world.Has(visual, QuaxelComponents.Animator) { world.AttachAnimator(visual, animation) }
+            All[id - 1].Pose = world.StartAnimator(animation)
+            All[id - 1].Clocked = true
+        }
+        ShowAll(world, id)
+    }
+
+    // Gives a body the clip clock Show would, with no nodes, for a world
+    // that draws nothing.
+    Clock(QuaxelWorld& world, int id, int animation)
+    {
+        if !Has(id) || animation < 0 { return }
+        All[id - 1].Pose = world.StartAnimator(animation)
+        All[id - 1].Clocked = true
+    }
+
+    // Where it stands.
+    vec3 At(int id) { return Has(id) ? All[id - 1].Place.Position | vec3(0.0, 0.0, 0.0) }
+
+    QuaxelTransform PlaceOf(int id)
+    {
+        QuaxelTransform none
+        return Has(id) ? All[id - 1].Place | none
+    }
+
+    Move(QuaxelWorld& world, int id, QuaxelTransform place)
+    {
+        if !Has(id) { return }
+        All[id - 1].Place = place
+        int node = All[id - 1].Node
+        if node != 0 && world.Exists(node) { world.SetTransform(node, place) }
+    }
+
+    MoveTo(QuaxelWorld& world, int id, vec3 position)
+    {
+        if !Has(id) { return }
+        QuaxelTransform place = All[id - 1].Place
+        place.Position = position
+        Move(world, id, place)
+    }
+
+    // Turns its model to face along a ground direction.
+    Face(QuaxelWorld& world, int id, vec3 direction)
+    {
+        if !Has(id) || (direction.X == 0.0 && direction.Z == 0.0) { return }
+        All[id - 1].Facing = direction
+        All[id - 1].Turned = true
+        ShowFacing(world, id)
+    }
+
+    vec3 FacingOf(int id) { return Has(id) ? All[id - 1].Facing | vec3(0.0, 0.0, 1.0) }
+
+    // Starts a clip from its first frame unless it is already playing.
+    bool Play(QuaxelWorld& world, int id, string clip)
+    {
+        if !Has(id) || !All[id - 1].Clocked { return false }
+        QuaxelAnimator pose = All[id - 1].Pose
+        bool played = world.PlayOn(pose, clip)
+        Keep(world, id, pose)
+        return played
+    }
+
+    // Starts a clip from its first frame even if it is already playing.
+    bool Restart(QuaxelWorld& world, int id, string clip)
+    {
+        if !Has(id) || !All[id - 1].Clocked { return false }
+        QuaxelAnimator pose = All[id - 1].Pose
+        bool played = world.RestartOn(pose, clip)
+        Keep(world, id, pose)
+        return played
+    }
+
+    // 1.0 is normal speed. Zero or less holds the current frame.
+    Speed(QuaxelWorld& world, int id, float speed)
+    {
+        if !Has(id) || !All[id - 1].Clocked { return }
+        QuaxelAnimator pose = All[id - 1].Pose
+        pose.Speed = speed
+        Keep(world, id, pose)
+    }
+
+    // Its current clip's name, "" if it has no clock.
+    string Clip(QuaxelWorld& world, int id)
+    {
+        if !Has(id) || !All[id - 1].Clocked { return "" }
+        QuaxelAnimator pose = All[id - 1].Pose
+        return world.ClipNameOf(pose)
+    }
+
+    // True while that clip is the one playing and has not ended.
+    bool Playing(QuaxelWorld& world, int id, string clip)
+    {
+        if !Has(id) || !All[id - 1].Clocked { return false }
+        QuaxelAnimator pose = All[id - 1].Pose
+        return pose.Playing && world.ClipNameOf(pose) == clip
+    }
+
+    // The clock itself, for its frame.
+    QuaxelAnimator PoseOf(int id)
+    {
+        QuaxelAnimator none
+        return Has(id) ? All[id - 1].Pose | none
+    }
+
+    // The root node, for things that only show, such as where a sound comes
+    // from. 0 when it is not drawn.
+    int NodeOf(int id) { return Has(id) ? All[id - 1].Node | 0 }
+
+    // Hides or shows its model.
+    SetHidden(QuaxelWorld& world, int id, bool hidden)
+    {
+        if !Has(id) { return }
+        int node = All[id - 1].Node
+        if node != 0 && world.Exists(node) { world.SetHidden(node, hidden) }
+    }
+
+    // The body is gone, and its nodes with it.
+    Free(QuaxelWorld& world, int id)
+    {
+        if !Has(id) { return }
+        int node = All[id - 1].Node
+        if node != 0 && world.Exists(node) { world.DestroyNode(node) }
+        All[id - 1].Used = false
+        All[id - 1].Node = 0
+        All[id - 1].Visual = 0
+        All[id - 1].Clocked = false
+    }
+
+    // Every body is gone, as when the world is rebuilt.
+    FreeAll(QuaxelWorld& world)
+    {
+        for i : 0; i < All.Len; i++ { Free(world, (int)i + 1) }
+    }
+
+    // After the engine has moved the nodes' clips on by deltaSeconds: the
+    // clocks follow, any model that went its own way is counted, and every
+    // model is set from its clock.
+    Advance(QuaxelWorld& world, float deltaSeconds)
+    {
+        for i : 0; i < All.Len; i++ {
+            if !All[i].Used || !All[i].Clocked { continue }
+            QuaxelAnimator pose = All[i].Pose
+            world.AdvanceKept(pose, deltaSeconds)
+            int visual = All[i].Visual
+            if visual != 0 && world.Exists(visual) && !world.ShowsAnimator(visual, pose) {
+                Drift++
+                if Drift <= 3 {
+                    Print("ANIMATION_DRIFT: a " + All[i].What + " showed '" + world.CurrentClipName(visual) + "' but its clock has '" + world.ClipNameOf(pose) + "'. Change its clips through Bodies, not on the node.")
+                }
+            }
+            Keep(world, (int)i + 1, pose)
+        }
+    }
+
+    // How many drawn bodies are not where their data says or not facing its
+    // way. Every step sets them, so this stays 0; tests check it.
+    int PlacesOff(QuaxelWorld& world)
+    {
+        int off = 0
+        for i : 0; i < All.Len; i++ {
+            if !All[i].Used { continue }
+            int node = All[i].Node
+            if node != 0 && world.Exists(node) {
+                QuaxelTransform shown = world.GetTransform(node)
+                vec3 at = shown.Position
+                vec3 want = All[i].Place.Position
+                if !(at.X (0.0)== want.X && at.Y (0.0)== want.Y && at.Z (0.0)== want.Z) { off++ }
+            }
+            int visual = All[i].Visual
+            if visual != 0 && world.Exists(visual) && All[i].Facing.Length() > 0.0 {
+                QuaxelTransform pose = world.GetTransform(visual)
+                if !(pose.FacingX (0.0)== All[i].Facing.X && pose.FacingZ (0.0)== All[i].Facing.Z) && Faced(i) { off++ }
+            }
+        }
+        return off
+    }
+
+    // How many bodies are in use.
+    int Count()
+    {
+        int used = 0
+        for body : All { if body.Used { used++ } }
+        return used
+    }
+
+    // Sets its clip clock (a mirrored body takes the server's).
+    SetPose(QuaxelWorld& world, int id, QuaxelAnimator pose) { Keep(world, id, pose) }
+
+    -Keep(QuaxelWorld& world, int id, QuaxelAnimator pose)
+    {
+        All[id - 1].Pose = pose
+        int visual = All[id - 1].Visual
+        if visual != 0 && world.Exists(visual) { world.ShowAnimator(visual, pose) }
+    }
+
+    -bool Faced(long i) { return All[i].Turned }
+
+    -ShowFacing(QuaxelWorld& world, int id)
+    {
+        int visual = All[id - 1].Visual
+        if visual == 0 || !world.Exists(visual) { return }
+        QuaxelTransform pose = world.GetTransform(visual)
+        pose.FacingX = All[id - 1].Facing.X
+        pose.FacingZ = All[id - 1].Facing.Z
+        world.SetTransform(visual, pose)
+    }
+
+    -ShowAll(QuaxelWorld& world, int id)
+    {
+        int node = All[id - 1].Node
+        if node != 0 && world.Exists(node) { world.SetTransform(node, All[id - 1].Place) }
+        QuaxelAnimator pose = All[id - 1].Pose
+        if All[id - 1].Clocked { Keep(world, id, pose) }
+        if All[id - 1].Turned { ShowFacing(world, id) }
+    }
+}
+
+HellfeatherSim
+{
+    // How many bodies are in use.
+    int BodiesInUse() { return Bodies.Count() }
+}

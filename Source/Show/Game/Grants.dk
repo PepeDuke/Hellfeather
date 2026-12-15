@@ -1,0 +1,229 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+}
+T{
+    RepliesEarnWhatTheRulesSay()
+    {
+        HellfeatherGrantFact fact
+        fact.Kind = HellfeatherGrantKind.Reply
+        fact.Reply = HellfeatherReply.ClaimBounty
+        grant : HellfeatherGrantRules.Decide(fact)
+        T.AreEqual(grant.Gold, 80)
+        T.AreEqual(grant.Experience, 60)
+        T.IsFalse(grant.Loot)
+        fact.Reply = HellfeatherReply.PayTithe
+        grant = HellfeatherGrantRules.Decide(fact)
+        T.AreEqual(grant.Gold, 0 - HellfeatherQuests.TitheGold)
+        fact.Reply = HellfeatherReply.Sever
+        grant = HellfeatherGrantRules.Decide(fact)
+        T.AreEqual(grant.ItemCount, 2)
+        T.AreEqual(grant.Experience, 300)
+        fact.Reply = HellfeatherReply.Leave
+        grant = HellfeatherGrantRules.Decide(fact)
+        T.IsTrue(grant.IsEmpty())
+    }
+
+    KillsEarnTheTableExperienceAndLootFreedEarnTwice()
+    {
+        HellfeatherGrantFact fact
+        fact.Kind = HellfeatherGrantKind.Kill
+        fact.EnemyKind = 3
+        fact.EnemyExperience = 12
+        grant : HellfeatherGrantRules.Decide(fact)
+        T.AreEqual(grant.Experience, 12)
+        T.IsTrue(grant.Loot)
+        fact.Kind = HellfeatherGrantKind.Freed
+        grant = HellfeatherGrantRules.Decide(fact)
+        T.AreEqual(grant.Experience, 24)
+        T.IsFalse(grant.Loot)
+    }
+
+    EarningAReplyGoesThroughTheAuthority()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int gold = game.Inventory.Items.Gold
+        int reported = game.Authority.GrantsIssued
+        game.EarnReply(world, HellfeatherReply.ClaimBounty)
+        T.AreEqual(game.Inventory.Items.Gold, gold + 80)
+        T.AreEqual(game.Authority.GrantsIssued, reported + 1)
+        T.IsTrue(game.Authority.DirtySave)
+        game.EarnEvent(world, HellfeatherQuestEvent.LedgersWon)
+        T.AreEqual(game.Inventory.Items.Gold, gold + 230)
+    }
+
+    // Online, kills and quest rewards come from the server, not the client.
+    OnlineKillsAndRepliesGrantNothingLocally()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int gold = game.Inventory.Items.Gold
+        int issued = game.Authority.GrantsIssued
+        QuaxelNetRole offline = game.GameNetRole
+        game.GameNetRole = QuaxelNetRole.Client
+        game.EarnReply(world, HellfeatherReply.ClaimBounty)
+        T.AreEqual(game.Inventory.Items.Gold, gold)
+        T.AreEqual(game.Authority.GrantsIssued, issued)
+        // Offline, the same reply pays.
+        game.GameNetRole = offline
+        game.EarnReply(world, HellfeatherReply.ClaimBounty)
+        T.AreEqual(game.Inventory.Items.Gold, gold + 80)
+    }
+
+    TradesArePricedByTheRules()
+    {
+        HellfeatherGrantFact fact
+        fact.Kind = HellfeatherGrantKind.ShopSell
+        fact.Item = HellfeatherItems.Ring
+        fact.Mods.Clear()
+        int pays = HellfeatherShop.SellValue(HellfeatherItems.Ring, fact.Mods)
+        HellfeatherGrant grant = HellfeatherGrantRules.Decide(fact)
+        T.AreEqual(grant.Gold, pays)
+        fact.Kind = HellfeatherGrantKind.ShopBuy
+        grant = HellfeatherGrantRules.Decide(fact)
+        T.AreEqual(grant.Gold, 0 - pays * HellfeatherShop.BuyBackFactor)
+        fact.Kind = HellfeatherGrantKind.HoardBuy
+        grant = HellfeatherGrantRules.Decide(fact)
+        T.AreEqual(grant.Feathers, 0 - HellfeatherShop.FeatherPrice(HellfeatherItems.Ring))
+        T.AreEqual(grant.Gold, 0)
+        T.AreEqual(grant.ItemCount, 1)
+        T.AreEqual(grant.Items[0], HellfeatherItems.Ring)
+        fact.Kind = HellfeatherGrantKind.HoardReroll
+        grant = HellfeatherGrantRules.Decide(fact)
+        T.AreEqual(grant.Feathers, 0 - HellfeatherShop.RerollPrice)
+        T.IsTrue(grant.Seed != (uint)0)
+        fact.Kind = HellfeatherGrantKind.Pickup
+        fact.Item = HellfeatherItems.Gold
+        fact.Amount = 40
+        grant = HellfeatherGrantRules.Decide(fact)
+        T.AreEqual(grant.Gold, 40)
+        fact.Item = HellfeatherItems.Ring
+        grant = HellfeatherGrantRules.Decide(fact)
+        T.IsTrue(grant.IsEmpty())
+        // What a thief takes is rolled, whatever the fact says.
+        fact.Kind = HellfeatherGrantKind.Theft
+        fact.Amount = 900
+        grant = HellfeatherGrantRules.Decide(fact)
+        T.IsTrue(grant.Gold <= -5 && grant.Gold >= -15)
+    }
+
+    // The same stream gives the same rolls; the authority's stream moves on.
+    RollsComeFromTheAuthoritysStream()
+    {
+        HellfeatherGrantFact fact
+        fact.Kind = HellfeatherGrantKind.HoardBuy
+        fact.Item = HellfeatherItems.Ring
+        QuaxelRandom a
+        a.Begin((uint)42)
+        QuaxelRandom b
+        b.Begin((uint)42)
+        HellfeatherGrant first = HellfeatherGrantRules.DecideWith(fact, a)
+        HellfeatherGrant again = HellfeatherGrantRules.DecideWith(fact, b)
+        T.AreEqual(first.ItemMods[0].Rarity, again.ItemMods[0].Rarity)
+        T.AreEqual(first.ItemMods[0].Count, again.ItemMods[0].Count)
+        HellfeatherLocalAuthority authority
+        authority.SeedRolls((uint)42)
+        uint seed = authority.IssueStockSeed()
+        T.IsTrue(seed != (uint)0)
+        T.AreNotEqual(authority.IssueStockSeed(), seed)
+    }
+
+    CostsAreUsedUpByTheRules()
+    {
+        HellfeatherGrantFact fact
+        fact.Kind = HellfeatherGrantKind.UseAction
+        fact.Action = HellfeatherAction.HealthPotion
+        HellfeatherGrant grant = HellfeatherGrantRules.Decide(fact)
+        T.AreEqual(grant.Uses, HellfeatherItems.HealthPotion)
+        T.AreEqual(grant.UseCount, 1)
+        fact.Action = HellfeatherAction.Attack
+        grant = HellfeatherGrantRules.Decide(fact)
+        T.IsTrue(grant.IsEmpty())
+        fact.Kind = HellfeatherGrantKind.Shoot
+        grant = HellfeatherGrantRules.Decide(fact)
+        T.IsTrue(grant.Arrow)
+        fact.Kind = HellfeatherGrantKind.UsePortal
+        grant = HellfeatherGrantRules.Decide(fact)
+        T.AreEqual(grant.Portals, -1)
+    }
+
+    DrinkingAndPortalsAreSettledByTheAuthority()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int potions = game.Inventory.Items.UsableCount(HellfeatherItems.HealthPotion)
+        T.IsTrue(potions > 0)
+        int trades = game.Authority.TradesReported
+        game.SettleAction(HellfeatherAction.HealthPotion)
+        T.AreEqual(game.Inventory.Items.UsableCount(HellfeatherItems.HealthPotion), potions - 1)
+        game.Inventory.Items.Portals = 2
+        game.SettlePortal()
+        T.AreEqual(game.Inventory.Items.Portals, 1)
+        T.AreEqual(game.Authority.TradesReported, trades + 2)
+        // An empty quiver gives no arrow, and nothing breaks.
+        T.AreEqual(game.SettleArrow(), HellfeatherItems.None)
+    }
+
+    // A dropped rare carries only its rarity and a ticket; identifying it
+    // brings its mods from the vault, once.
+    IdentifyingRevealsModsFromTheVault()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        mods : HellfeatherItemMods.RollAs(HellfeatherItems.Ring, HellfeatherRarity.Rare, 11)
+        mods.Unidentified = true
+        T.IsTrue(mods.Count > 0)
+        int count = mods.Count
+        sealed : game.Authority.Seal(HellfeatherItems.Ring, mods)
+        T.IsTrue(sealed.Unidentified)
+        T.AreEqual(sealed.Count, 0)
+        T.IsTrue(sealed.Sealed != (uint)0)
+        T.AreEqual(sealed.Rarity, HellfeatherRarity.Rare)
+        T.IsTrue(game.Inventory.Items.AddWith(HellfeatherItems.Ring, sealed))
+        int at = (int)game.Inventory.Items.Bag.Len - 1
+        // The bar fills; the game identifies it from the vault.
+        T.IsTrue(game.IdentifyFind(at))
+        T.IsFalse(game.IdentifyFind(at))
+        T.IsFalse(game.Inventory.Items.Bag[at].Mods.Unidentified)
+        T.AreEqual(game.Inventory.Items.Bag[at].Mods.Count, count)
+        T.AreEqual(game.Inventory.Items.Bag[at].Mods.Sealed, (uint)0)
+        T.AreEqual(game.Authority.SealTickets.Len, (long)0)
+        // A ticket the vault does not hold reveals nothing.
+        HellfeatherItemMods stale
+        stale.Clear()
+        T.IsFalse(game.Authority.Unseal(sealed.Sealed, stale))
+    }
+
+    CarvingSpendsABlankRuneForTheRolledRune()
+    {
+        HellfeatherGrantFact fact
+        fact.Kind = HellfeatherGrantKind.Carve
+        HellfeatherGrant grant = HellfeatherGrantRules.Decide(fact)
+        T.AreEqual(grant.Spends, HellfeatherItems.BlankRune)
+        T.AreEqual(grant.SpendCount, 1)
+        T.AreEqual(grant.ItemCount, 1)
+        T.IsTrue(grant.Items[0] != HellfeatherItems.None && grant.Items[0] != HellfeatherItems.BlankRune)
+    }
+
+    PickingUpGoldIsSettledByTheAuthority()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int gold = game.Inventory.Items.Gold
+        int trades = game.Authority.TradesReported
+        game.SettleAmount(HellfeatherGrantKind.Pickup, 0)
+        T.AreEqual(game.Inventory.Items.Gold, gold)
+        HellfeatherItemMods none
+        none.Clear()
+        game.Settle(HellfeatherGrantKind.Pickup, HellfeatherItems.Gold, none, 40)
+        T.AreEqual(game.Inventory.Items.Gold, gold + 40)
+        game.SettleAmount(HellfeatherGrantKind.Theft, 0)
+        T.IsTrue(game.Inventory.Items.Gold <= gold + 35 && game.Inventory.Items.Gold >= gold + 25)
+        T.AreEqual(game.Authority.TradesReported, trades + 3)
+    }
+}

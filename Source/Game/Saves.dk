@@ -20,6 +20,10 @@
 HellfeatherSaveSummary
 {
     int Slot
+    // Online, the server's id for her; 0 for a save on disk.
+    uint64 CharacterId
+    // Her nickname, or empty for plain Wren.
+    string Nickname = ""
     bool Readable
     // Higher is saved more recently, across all slots.
     int Stamp
@@ -60,20 +64,44 @@ HellfeatherSaveSummary
 HellfeatherSaveFields
 {
     bool Reading
+    // Reading only moves progress forward: the larger number, true over
+    // false, the bits of both. For an online correction, where the server
+    // can only add to what her client already did (Multiplayer.md 25.5).
+    bool Merging
+    // Writing her record for her client online: the vault's sealed mods are
+    // left out, so a client never knows a find's mods before the server
+    // identifies it.
+    bool ForClient
     QuaxelJsonWriter Out
     QuaxelJson In
     int Node = -1
 
     Int(string key, int& value)
     {
-        if Reading { value = In.Int(Node, key, value) }
+        if Reading {
+            int read = In.Int(Node, key, value)
+            value = Merging ? Math.Max(value, read) | read
+        }
         else { Out.Int(key, value) }
     }
 
     Bool(string key, bool& value)
     {
-        if Reading { value = In.Bool(Node, key, value) }
+        if Reading {
+            bool read = In.Bool(Node, key, value)
+            value = Merging ? (value || read) | read
+        }
         else { Out.Bool(key, value) }
+    }
+
+    // A number that is a set of bits, as cutscenes seen.
+    Bits(string key, int& value)
+    {
+        if Reading {
+            int read = In.Int(Node, key, value)
+            value = Merging ? (value | read) | read
+        }
+        else { Out.Int(key, value) }
     }
 }
 
@@ -88,6 +116,16 @@ HellfeatherSaves
     string Folder = "Saves"
 
     string Format() { return "Hellfeather save" }
+
+    // The fragmented transfer that carries an online character's record from
+    // the server to her client: 0x7FFF in its low half, and in its high half
+    // the number of the last item action of hers the server did. A chunk
+    // resync's id is a chunk's coordinates, and no chunk lies 32767 out.
+    uint32 RecordTransfer(uint16 seq) { return (uint32)0x7FFF | ((uint32)seq << (uint32)16) }
+
+    bool IsRecordTransfer(uint32 transferId) { return (transferId & (uint32)0xFFFF) == (uint32)0x7FFF }
+
+    uint16 RecordTransferSeq(uint32 transferId) { return (uint16)((transferId >> (uint32)16) & (uint32)0xFFFF) }
 
     // A slot's snapshot: 0 is a, 1 is b.
     string Snapshot(int slot, int which) { return Folder + "/Slot" + QuaxelUi.FormatInt(slot) + (which == 0 ? ".a.sav" | ".b.sav") }
@@ -113,6 +151,12 @@ HellfeatherSaves
     {
         uint8 [] packed
         if !QuaxelFiles.ReadBytes(path, packed) { return false }
+        return ParseSnapshot(packed, json)
+    }
+
+    // Unpacks and parses a save's bytes, as ReadSnapshot does a file's.
+    bool ParseSnapshot(uint8 []& packed, QuaxelJson& json)
+    {
         uint8 [] text
         if !QuaxelGzip.Decompress(packed, text) || !json.Parse(text) { return false }
         if json.Text(0, "format") != (name)Format() { return false }
@@ -149,9 +193,26 @@ HellfeatherSaves
     HellfeatherSaveSummary ReadSummary(int slot)
     {
         HellfeatherSaveSummary summary
-        summary.Slot = slot
         QuaxelJson json
-        if !ReadNewest(slot, json) { return summary }
+        if ReadNewest(slot, json) { summary = Summarize(json) }
+        summary.Slot = slot
+        return summary
+    }
+
+    // What the menus list about a record: the same packed save a slot holds.
+    HellfeatherSaveSummary SummaryOfRecord(uint8 []& packed)
+    {
+        QuaxelJson json
+        if !ParseSnapshot(packed, json) {
+            HellfeatherSaveSummary unread
+            return unread
+        }
+        return Summarize(json)
+    }
+
+    HellfeatherSaveSummary Summarize(QuaxelJson& json)
+    {
+        HellfeatherSaveSummary summary
         summary.Readable = true
         summary.Stamp = json.Int(0, "stamp", 0)
         summary.Generation = json.Int(0, "generation", 0)
@@ -163,6 +224,8 @@ HellfeatherSaves
         HellfeatherZone zone = HellfeatherZone.Ravenford
         if ZoneNamed(json.Text(brief, "zone"), zone) { summary.Zone = zone.Value }
         summary.PlayedSeconds = json.Int(brief, "playedSeconds", 0)
+        string nick = (string)json.Text(brief, "nickname")
+        summary.Nickname = HellfeatherNames.ValidNickname(nick) ? nick | ""
         int equipped = json.Find(json.Find(0, "inventory"), "equipped")
         HellfeatherSlot [4] shown = {HellfeatherSlot.Body, HellfeatherSlot.MainHand, HellfeatherSlot.OffHand, HellfeatherSlot.Head}
         for i : 0; i < 4; i++ {
@@ -313,6 +376,7 @@ HellfeatherSaves
         if mods.Rarity != HellfeatherRarity.Common { out.Text("rarity", mods.Rarity.Name) }
         if mods.Stack > 0 { out.Int("stack", mods.Stack) }
         if mods.Unidentified { out.Bool("unidentified", true) }
+        if mods.Sealed != (uint)0 { out.Int("sealed", (int)mods.Sealed) }
         if mods.PotionCount() > 0 {
             out.BeginArray("potions")
             for potion : mods.Potions { out.Text("", potion.Name) }
@@ -352,6 +416,7 @@ HellfeatherSaves
         if RarityNamed(json.Text(node, "rarity"), rarity) { mods.Rarity = rarity }
         mods.Stack = Math.Max(0, json.Int(node, "stack", 0))
         mods.Unidentified = json.Bool(node, "unidentified", false)
+        mods.Sealed = (uint)Math.Max(0, json.Int(node, "sealed", 0))
         int pocket = 0
         for entry : json.First(json.Find(node, "potions")); entry >= 0 && pocket < 4; entry = json.Next(entry) {
             HellfeatherItems potion = HellfeatherItems.None
@@ -377,152 +442,8 @@ HellfeatherSaves
     }
 }
 
-HellfeatherGame : QuaxelGameInstance
+HellfeatherSim
 {
-    // The slot her progress saves to, or 0 for a run that does not save, as
-    // tests and the --start options do.
-    int ActiveSlot
-    // The slot Prepare loads before building the world, or 0 to start fresh.
-    int LoadSlot
-    float PlayedSeconds
-    -float AutosaveTimer = 120.0
-    // Waypoints lit in the save, by name, applied once Prepare has made them.
-    -string [] SavedLit
-
-    // Writes her to the older snapshot of the active slot. False without a
-    // slot or when the write does not read back.
-    bool SaveCharacter()
-    {
-        if ActiveSlot <= 0 || !HellfeatherSaves.EnsureFolder() { return false }
-        int generation = 0
-        int newest = HellfeatherSaves.Newest(ActiveSlot, generation)
-        int target = newest == 0 ? 1 | 0
-        HellfeatherSaveFields io
-        WriteCharacter(io, generation + 1, HellfeatherSaves.NextStamp())
-        uint8 [] packed
-        QuaxelGzip.Compress(io.Out.Bytes, packed)
-        string path = HellfeatherSaves.Snapshot(ActiveSlot, target)
-        QuaxelJson check
-        if !QuaxelFiles.WriteBytes(path, packed) || !HellfeatherSaves.ReadSnapshot(path, check) {
-            Print("Saving failed")
-            return false
-        }
-        return true
-    }
-
-    -WriteCharacter(HellfeatherSaveFields& io, int generation, int stamp)
-    {
-        io.Reading = false
-        io.Out.BeginObject("")
-        io.Out.Text("format", (name)HellfeatherSaves.Format())
-        io.Out.Int("version", HellfeatherSaves.Version)
-        io.Out.Int("generation", generation)
-        io.Out.Int("stamp", stamp)
-
-        // What the main menu lists.
-        io.Out.BeginObject("summary")
-        io.Out.Int("level", Passives.Level.Level)
-        io.Out.Text("realm", Terrain.Realm.Name)
-        int module = -1
-        if ZoneSite >= 0 && ZoneSite < Terrain.Layout.Sites.Len { module = Terrain.Layout.Sites[ZoneSite].Module }
-        if module >= 0 && IsValid((HellfeatherZone)module) { io.Out.Text("zone", ((HellfeatherZone)module).Name) }
-        else { io.Out.Null("zone") }
-        io.Out.Int("playedSeconds", (int)PlayedSeconds)
-        io.Out.EndObject()
-
-        io.Out.BeginObject("inventory")
-        io.Out.Int("gold", Inventory.Items.Gold)
-        io.Out.Int("portals", Inventory.Items.Portals)
-        io.Out.BeginObject("equipped")
-        for slot : HellfeatherSlot {
-            HellfeatherItems item = Inventory.Items.Equipped[slot]
-            if item != HellfeatherItems.None { HellfeatherSaves.WriteItem(io.Out, (string)slot.Name, item, Inventory.Items.EquippedMods[slot], false, 0, 0) }
-        }
-        io.Out.EndObject()
-        io.Out.BeginArray("bag")
-        for entry : Inventory.Items.Bag { HellfeatherSaves.WriteItem(io.Out, "", entry.Item, entry.Mods, true, entry.X, entry.Y) }
-        io.Out.EndArray()
-        if Inventory.Items.Held != HellfeatherItems.None { HellfeatherSaves.WriteItem(io.Out, "held", Inventory.Items.Held, Inventory.Items.HeldMods, false, 0, 0) }
-        io.Out.EndObject()
-
-        // Her residence and what she keeps in her personal chest.
-        io.Out.BeginObject("home")
-        io.Out.Text("residence", Residence.Name)
-        io.Out.BeginArray("chest")
-        for entry : Stash.Chest.Entries { HellfeatherSaves.WriteItem(io.Out, "", entry.Item, entry.Mods, true, entry.X, entry.Y) }
-        io.Out.EndArray()
-        io.Out.EndObject()
-
-        io.Out.BeginObject("progress")
-        io.Out.Int("level", Passives.Level.Level)
-        io.Out.Int("experience", Passives.Level.Experience)
-        io.Out.BeginArray("passives")
-        for i : 0; i < Passives.Tree.Allocated.Len; i++ {
-            if Passives.Tree.Allocated[i] { io.Out.Int("", i) }
-        }
-        io.Out.EndArray()
-        io.Out.EndObject()
-
-        io.Out.BeginObject("runes")
-        io.Out.BeginArray("opened")
-        for y : 0; y < HellfeatherRuneBoard.Rows; y++ {
-            for x : 0; x < HellfeatherRuneBoard.Columns; x++ {
-                if !Runes.Board.IsOpen(x, y) { continue }
-                io.Out.Pair("", x, y)
-            }
-        }
-        io.Out.EndArray()
-        io.Out.BeginArray("sockets")
-        for socket : Runes.Board.Sockets {
-            io.Out.BeginObject("")
-            io.Out.Text("item", socket.Item.Name)
-            io.Out.Int("x", socket.X)
-            io.Out.Int("y", socket.Y)
-            io.Out.EndObject()
-        }
-        io.Out.EndArray()
-        io.Out.Int("bought", Runes.Board.Bought)
-        io.Out.EndObject()
-
-        io.Out.BeginObject("actions")
-        io.Out.BeginObject("bar")
-        for slot : HellfeatherActionSlot { io.Out.Text((string)slot.Name, Actions.Slots.Assigned[slot].Name) }
-        io.Out.EndObject()
-        io.Out.BeginArray("known")
-        for action : HellfeatherAction {
-            // None is always known, so it is left out.
-            if action != HellfeatherAction.None && action.Value < Actions.Slots.Known.Len && Actions.Slots.Known[action.Value] && !OnlyTestKnown(action) { io.Out.Text("", action.Name) }
-        }
-        io.Out.EndArray()
-        io.Out.Int("kills", Actions.Slots.Kills)
-        io.Out.EndObject()
-
-        io.Out.BeginObject("quests")
-        HellfeatherQuests quests = Quests
-        QuestFields(io, quests)
-        io.Out.EndObject()
-
-        // Rewards left with the people who gave them.
-        io.Out.BeginArray("rewards")
-        for reward : Rewards {
-            io.Out.BeginObject("")
-            io.Out.Text("person", reward.Person.Name)
-            io.Out.Bool("pickOne", reward.PickOne)
-            io.Out.BeginArray("items")
-            for i : 0; i < reward.Count; i++ { io.Out.Text("", reward.Items[i].Name) }
-            io.Out.EndArray()
-            io.Out.EndObject()
-        }
-        io.Out.EndArray()
-
-        io.Out.BeginArray("litWaypoints")
-        for waypoint : Waypoints {
-            if waypoint.Lit { io.Out.Text("", (name)waypoint.Name) }
-        }
-        io.Out.EndArray()
-        io.Out.EndObject()
-    }
-
     // Quest progress, saved and loaded by this one list. A new quest field
     // gets a line here; an old save without it keeps its default.
     -QuestFields(HellfeatherSaveFields& io, HellfeatherQuests& q)
@@ -564,59 +485,9 @@ HellfeatherGame : QuaxelGameInstance
         io.Bool("wardenWoke", q.WardenWoke)
         io.Int("framesCut", q.FramesCut)
         io.Bool("pilgrimsTold", q.PilgrimsTold)
-        io.Int("cutscenesSeen", q.CutscenesSeen)
-        io.Int("tutorialSeen", q.TutorialSeen)
-    }
-
-    // Loads the slot over the starting kit. Runs in Prepare before the world
-    // is built, so everything that depends on her quests sees them. A section
-    // the save lacks keeps the starting value.
-    bool LoadCharacter(int slot)
-    {
-        HellfeatherSaveFields io
-        io.Reading = true
-        if !HellfeatherSaves.ReadNewest(slot, io.In) { return false }
-        PlayedSeconds = (float)io.In.Int(io.In.Find(0, "summary"), "playedSeconds", 0)
-        LoadInventory(io.In)
-        LoadHome(io.In)
-        LoadProgress(io.In)
-        LoadRunes(io.In)
-        LoadActions(io.In)
-        io.Node = io.In.Find(0, "quests")
-        if io.Node >= 0 {
-            HellfeatherQuests quests = Quests
-            QuestFields(io, quests)
-            Quests = quests
-        }
-        LoadRewards(io.In)
-        SavedLit.Clear()
-        int lit = io.In.Find(0, "litWaypoints")
-        for entry : io.In.First(lit); entry >= 0; entry = io.In.Next(entry) { SavedLit += (string)io.In.AsText(entry) }
-        return true
-    }
-
-    // Rewards still waiting with their givers. An old save has none.
-    -LoadRewards(QuaxelJson& json)
-    {
-        Rewards.Clear()
-        int list = json.Find(0, "rewards")
-        for entry : json.First(list); entry >= 0; entry = json.Next(entry) {
-            HellfeatherReward reward
-            name who = json.Text(entry, "person")
-            for each : HellfeatherPerson {
-                if each.Name == who { reward.Person = each }
-            }
-            if reward.Person == HellfeatherPerson.None { continue }
-            reward.PickOne = json.Bool(entry, "pickOne", false)
-            for item : json.First(json.Find(entry, "items")); item >= 0; item = json.Next(item) {
-                HellfeatherItems found = HellfeatherItems.None
-                if reward.Count < 3 && HellfeatherSaves.ItemNamed(json.AsText(item), found) && found != HellfeatherItems.None {
-                    reward.Items[reward.Count] = found
-                    reward.Count++
-                }
-            }
-            if reward.Count > 0 { Rewards += reward }
-        }
+        io.Bits("cutscenesSeen", q.CutscenesSeen)
+        io.Bits("tutorialSeen", q.TutorialSeen)
+        io.Bits("topicsAsked", q.TopicsAsked)
     }
 
     // Gear saved in a slot it no longer goes in, as a wand from before wands
@@ -640,6 +511,19 @@ HellfeatherGame : QuaxelGameInstance
                 Inventory.Items.Equipped[slot] = HellfeatherItems.None
                 Inventory.Items.EquippedMods[slot].Clear()
             }
+        }
+    }
+
+    // The offline vault. An older save has none: its finds carry their mods.
+    -LoadAuthority(QuaxelJson& json)
+    {
+        int node = json.Find(0, "authority")
+        if node < 0 { return }
+        Authority.NextSeal = (uint)Math.Max(1, json.Int(node, "nextSeal", 1))
+        for entry : json.First(json.Find(node, "sealed")); entry >= 0; entry = json.Next(entry) {
+            HellfeatherItems item = HellfeatherItems.None
+            HellfeatherItemMods mods
+            if HellfeatherSaves.ReadItem(json, entry, item, mods) { Authority.Keep(item, mods) }
         }
     }
 
@@ -779,7 +663,84 @@ HellfeatherGame : QuaxelGameInstance
         }
         Actions.Slots.Kills = Math.Max(0, json.Int(actions, "kills", Actions.Slots.Kills))
     }
+}
 
+HellfeatherSim
+{
+    // Rewards still waiting with their givers. An old save has none.
+    -LoadRewards(QuaxelJson& json)
+    {
+        Rewards.Clear()
+        int list = json.Find(0, "rewards")
+        for entry : json.First(list); entry >= 0; entry = json.Next(entry) {
+            HellfeatherReward reward
+            name who = json.Text(entry, "person")
+            for each : HellfeatherPerson {
+                if each.Name == who { reward.Person = each }
+            }
+            if reward.Person == HellfeatherPerson.None { continue }
+            reward.PickOne = json.Bool(entry, "pickOne", false)
+            for item : json.First(json.Find(entry, "items")); item >= 0; item = json.Next(item) {
+                HellfeatherItems found = HellfeatherItems.None
+                if reward.Count < 3 && HellfeatherSaves.ItemNamed(json.AsText(item), found) && found != HellfeatherItems.None {
+                    reward.Items[reward.Count] = found
+                    reward.Count++
+                }
+            }
+            if reward.Count > 0 { Rewards += reward }
+        }
+    }
+}
+
+HellfeatherSim
+{
+    // Online corrections: everything her record keeps, as the server has it.
+    // Her items, chest and vault, level, passives, runes, action bar, rewards
+    // and every merchant's shelves are taken as they are. Her quests and lit
+    // waypoints only move forward, so a reply of hers the server has not
+    // played yet is not taken back.
+    bool LoadItems(uint8 []& packed)
+    {
+        HellfeatherSaveFields io
+        io.Reading = true
+        if !HellfeatherSaves.ParseSnapshot(packed, io.In) { return false }
+        LoadInventory(io.In)
+        LoadAuthority(io.In)
+        LoadHome(io.In)
+        LoadProgress(io.In)
+        LoadRunes(io.In)
+        LoadActions(io.In)
+        LoadRewards(io.In)
+        io.Node = io.In.Find(0, "quests")
+        if io.Node >= 0 {
+            HellfeatherQuests quests = Quests
+            io.Merging = true
+            QuestFields(io, quests)
+            io.Merging = false
+            // Whether the checkpoint's Cuffs still stand is the server's to say.
+            quests.CheckpointFight = io.In.Bool(io.Node, "checkpointFight", quests.CheckpointFight)
+            Quests = quests
+            SyncQuestSpots()
+        }
+        SavedLit.Clear()
+        for entry : io.In.First(io.In.Find(0, "litWaypoints")); entry >= 0; entry = io.In.Next(entry) { SavedLit += (string)io.In.AsText(entry) }
+        ApplySavedWaypoints()
+        LoadShelves(io.In)
+        SyncRuneSkills()
+        return true
+    }
+
+    // Every merchant's shelves from her record, with the one she trades with
+    // shown. A record without them leaves the shelves as they are.
+    -LoadShelves(QuaxelJson& json)
+    {
+        if !Shop.Shop.ReadShelves(json, Trading.Value) { return }
+        Shop.Shop.ForFeathers = Trading == HellfeatherMerchant.Ravens
+    }
+}
+
+HellfeatherSim
+{
     // Lights the waypoints the save had lit, once SetUpWaypoints has made them.
     -ApplySavedWaypoints()
     {
@@ -790,259 +751,236 @@ HellfeatherGame : QuaxelGameInstance
         }
         SavedLit.Clear()
     }
+}
 
-    // Counts play time and saves now and then while she plays.
-    -StepSaving(float deltaSeconds)
+HellfeatherSim
+{
+    // Writes her to the older snapshot of the active slot. False without a
+    // slot or when the write does not read back.
+    bool SaveCharacter()
     {
-        PlayedSeconds += deltaSeconds
-        AutosaveTimer -= deltaSeconds
-        if AutosaveTimer > 0.0 { return }
-        AutosaveTimer = HellfeatherSaves.AutosaveSeconds
-        SaveCharacter()
+        // Online her save is the ledger's record, which only the server writes.
+        if GameNetRole != QuaxelNetRole.Offline { return false }
+        if ActiveSlot <= 0 || !HellfeatherSaves.EnsureFolder() { return false }
+        int generation = 0
+        int newest = HellfeatherSaves.Newest(ActiveSlot, generation)
+        int target = newest == 0 ? 1 | 0
+        HellfeatherSaveFields io
+        WriteCharacter(io, generation + 1, HellfeatherSaves.NextStamp())
+        uint8 [] packed
+        QuaxelGzip.Compress(io.Out.Bytes, packed)
+        string path = HellfeatherSaves.Snapshot(ActiveSlot, target)
+        QuaxelJson check
+        if !QuaxelFiles.WriteBytes(path, packed) || !HellfeatherSaves.ReadSnapshot(path, check) {
+            Print("Saving failed")
+            return false
+        }
+        return true
     }
 
-    // Closing the window saves her too.
-    Stopped()
+    -WriteCharacter(HellfeatherSaveFields& io, int generation, int stamp)
     {
-        if Started && !Restart { SaveCharacter() }
+        io.Reading = false
+        io.Out.BeginObject("")
+        io.Out.Text("format", (name)HellfeatherSaves.Format())
+        io.Out.Int("version", HellfeatherSaves.Version)
+        io.Out.Int("generation", generation)
+        io.Out.Int("stamp", stamp)
+
+        // What the main menu lists.
+        io.Out.BeginObject("summary")
+        io.Out.Int("level", Passives.Level.Level)
+        io.Out.Text("realm", Terrain.Realm.Name)
+        int module = -1
+        if ZoneSite >= 0 && ZoneSite < Terrain.Layout.Sites.Len { module = Terrain.Layout.Sites[ZoneSite].Module }
+        if module >= 0 && IsValid((HellfeatherZone)module) { io.Out.Text("zone", ((HellfeatherZone)module).Name) }
+        else { io.Out.Null("zone") }
+        io.Out.Int("playedSeconds", (int)PlayedSeconds)
+        if Length(Nickname) > 0 { io.Out.Text("nickname", (name)Nickname) }
+        io.Out.EndObject()
+
+        io.Out.BeginObject("inventory")
+        io.Out.Int("gold", Inventory.Items.Gold)
+        io.Out.Int("portals", Inventory.Items.Portals)
+        io.Out.BeginObject("equipped")
+        for slot : HellfeatherSlot {
+            HellfeatherItems item = Inventory.Items.Equipped[slot]
+            if item != HellfeatherItems.None { HellfeatherSaves.WriteItem(io.Out, (string)slot.Name, item, Inventory.Items.EquippedMods[slot], false, 0, 0) }
+        }
+        io.Out.EndObject()
+        io.Out.BeginArray("bag")
+        for entry : Inventory.Items.Bag { HellfeatherSaves.WriteItem(io.Out, "", entry.Item, entry.Mods, true, entry.X, entry.Y) }
+        io.Out.EndArray()
+        if Inventory.Items.Held != HellfeatherItems.None { HellfeatherSaves.WriteItem(io.Out, "held", Inventory.Items.Held, Inventory.Items.HeldMods, false, 0, 0) }
+        io.Out.EndObject()
+
+        // Her residence and what she keeps in her personal chest.
+        io.Out.BeginObject("home")
+        io.Out.Text("residence", Residence.Name)
+        io.Out.BeginArray("chest")
+        for entry : Stash.Chest.Entries { HellfeatherSaves.WriteItem(io.Out, "", entry.Item, entry.Mods, true, entry.X, entry.Y) }
+        io.Out.EndArray()
+        io.Out.EndObject()
+
+        io.Out.BeginObject("progress")
+        io.Out.Int("level", Passives.Level.Level)
+        io.Out.Int("experience", Passives.Level.Experience)
+        io.Out.BeginArray("passives")
+        for i : 0; i < Passives.Tree.Allocated.Len; i++ {
+            if Passives.Tree.Allocated[i] { io.Out.Int("", i) }
+        }
+        io.Out.EndArray()
+        io.Out.EndObject()
+
+        io.Out.BeginObject("runes")
+        io.Out.BeginArray("opened")
+        for y : 0; y < HellfeatherRuneBoard.Rows; y++ {
+            for x : 0; x < HellfeatherRuneBoard.Columns; x++ {
+                if !Runes.Board.IsOpen(x, y) { continue }
+                io.Out.Pair("", x, y)
+            }
+        }
+        io.Out.EndArray()
+        io.Out.BeginArray("sockets")
+        for socket : Runes.Board.Sockets {
+            io.Out.BeginObject("")
+            io.Out.Text("item", socket.Item.Name)
+            io.Out.Int("x", socket.X)
+            io.Out.Int("y", socket.Y)
+            io.Out.EndObject()
+        }
+        io.Out.EndArray()
+        io.Out.Int("bought", Runes.Board.Bought)
+        io.Out.EndObject()
+
+        io.Out.BeginObject("actions")
+        io.Out.BeginObject("bar")
+        for slot : HellfeatherActionSlot { io.Out.Text((string)slot.Name, Actions.Slots.Assigned[slot].Name) }
+        io.Out.EndObject()
+        io.Out.BeginArray("known")
+        for action : HellfeatherAction {
+            // None is always known, so it is left out.
+            if action != HellfeatherAction.None && action.Value < Actions.Slots.Known.Len && Actions.Slots.Known[action.Value] && !OnlyTestKnown(action) { io.Out.Text("", action.Name) }
+        }
+        io.Out.EndArray()
+        io.Out.Int("kills", Actions.Slots.Kills)
+        io.Out.EndObject()
+
+        // The offline authority's vault: unidentified finds' mods by ticket.
+        io.Out.BeginObject("authority")
+        io.Out.Int("nextSeal", (int)Authority.NextSeal)
+        io.Out.BeginArray("sealed")
+        if !io.ForClient {
+            for i : 0; i < Authority.SealTickets.Len; i++ { HellfeatherSaves.WriteItem(io.Out, "", Authority.SealItems[i], Authority.SealedMods[i], false, 0, 0) }
+        }
+        io.Out.EndArray()
+        io.Out.EndObject()
+
+        io.Out.BeginObject("quests")
+        HellfeatherQuests quests = Quests
+        QuestFields(io, quests)
+        io.Out.EndObject()
+
+        // Rewards left with the people who gave them.
+        io.Out.BeginArray("rewards")
+        for reward : Rewards {
+            io.Out.BeginObject("")
+            io.Out.Text("person", reward.Person.Name)
+            io.Out.Bool("pickOne", reward.PickOne)
+            io.Out.BeginArray("items")
+            for i : 0; i < reward.Count; i++ { io.Out.Text("", reward.Items[i].Name) }
+            io.Out.EndArray()
+            io.Out.EndObject()
+        }
+        io.Out.EndArray()
+
+        io.Out.BeginArray("litWaypoints")
+        for waypoint : Waypoints {
+            if waypoint.Lit { io.Out.Text("", (name)waypoint.Name) }
+        }
+        io.Out.EndArray()
+
+        // Every merchant's shelves, so her client trades from the server's
+        // online. Offline a game stocks its own shelves as it starts.
+        Shop.Shop.WriteShelves(io.Out, Trading.Value)
+        io.Out.EndObject()
+    }
+
+    // Loads the slot over the starting kit. Runs in Prepare before the world
+    // is built, so everything that depends on her quests sees them. A section
+    // the save lacks keeps the starting value.
+    bool LoadCharacter(int slot)
+    {
+        HellfeatherSaveFields io
+        io.Reading = true
+        if !HellfeatherSaves.ReadNewest(slot, io.In) { return false }
+        LoadFields(io)
+        return true
+    }
+
+    // Loads her record into the game as it runs: what she carries, wears,
+    // has learned and has done. The world stays as it is.
+    bool LoadRecord(uint8 []& packed)
+    {
+        HellfeatherSaveFields io
+        io.Reading = true
+        if !HellfeatherSaves.ParseSnapshot(packed, io.In) { return false }
+        LoadFields(io)
+        LoadShelves(io.In)
+        SyncQuestSpots()
+        ApplySavedWaypoints()
+        SyncRuneSkills()
+        PlayerHealth = PlayerMaxHealth()
+        PlayerMana = PlayerMaxMana()
+        return true
+    }
+
+    -LoadFields(HellfeatherSaveFields& io)
+    {
+        PlayedSeconds = (float)io.In.Int(io.In.Find(0, "summary"), "playedSeconds", 0)
+        SetNickname((string)io.In.Text(io.In.Find(0, "summary"), "nickname"))
+        LoadInventory(io.In)
+        LoadAuthority(io.In)
+        LoadHome(io.In)
+        LoadProgress(io.In)
+        LoadRunes(io.In)
+        LoadActions(io.In)
+        io.Node = io.In.Find(0, "quests")
+        if io.Node >= 0 {
+            HellfeatherQuests quests = Quests
+            QuestFields(io, quests)
+            Quests = quests
+        }
+        LoadRewards(io.In)
+        SavedLit.Clear()
+        int lit = io.In.Find(0, "litWaypoints")
+        for entry : io.In.First(lit); entry >= 0; entry = io.In.Next(entry) { SavedLit += (string)io.In.AsText(entry) }
     }
 }
-T{
-    // A wand saved in the off hand, from before wands went in the main hand,
-    // moves there on load, and a shield stays beside it.
-    AWandSavedInTheOffHandMovesToTheMainHand()
+
+HellfeatherSim
+{
+    // Her record as bytes: the same packed save a slot holds, which is what
+    // the ledger keeps for an online character.
+    bool WriteRecord(uint8 []& outPacked)
     {
-        HellfeatherGame game()
-        game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.BoneWand
-        game.RehomeMisworn()
-        T.AreEqual(game.Inventory.Items.Equipped[HellfeatherSlot.MainHand], HellfeatherItems.BoneWand)
-        T.AreEqual(game.Inventory.Items.Equipped[HellfeatherSlot.OffHand], HellfeatherItems.None)
-        // With the main hand taken it goes to the bag instead.
-        game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.EmberWand
-        game.RehomeMisworn()
-        T.AreEqual(game.Inventory.Items.Equipped[HellfeatherSlot.OffHand], HellfeatherItems.None)
-        T.IsTrue(game.Inventory.Items.CountOf(HellfeatherItems.EmberWand) == 1)
+        HellfeatherSaveFields io
+        RecordGeneration++
+        WriteCharacter(io, RecordGeneration, 0)
+        outPacked.Clear()
+        QuaxelGzip.Compress(io.Out.Bytes, outPacked)
+        return outPacked.Len > 0
     }
 
-    ACharacterSavesAndLoadsWhatSheCarriesAndHasDone()
+    // Her record as the server sends it to her client: the same, without
+    // the vault's sealed mods. Never stored: the ledger keeps WriteRecord's.
+    bool WriteRecordForClient(uint8 []& outPacked)
     {
-        HellfeatherSaves.Folder = ".duck/test-saves"
-        HellfeatherSaves.Delete(3)
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        game.ActiveSlot = 3
-        game.Inventory.Items.Gold = 1234
-        game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.ShortSword
-        HellfeatherItemMods magic
-        magic.Clear()
-        magic.Rarity = HellfeatherRarity.Magic
-        magic.Kinds[0] = HellfeatherModKind.Strength
-        magic.Values[0] = 3
-        magic.Count = 1
-        T.IsTrue(game.Inventory.Items.AddWith(HellfeatherItems.Ring, magic))
-        game.Passives.Level.Gain(500)
-        game.Passives.Tree.Allocated[1] = true
-        game.Quests.Moult = 2
-        game.Quests.GreyneckSlain = true
-        game.Actions.Slots.Kills = 17
-        game.Waypoints[1].Lit = true
-        game.PlayedSeconds = 3725.0
-        HellfeatherItemMods kept
-        kept.Clear()
-        kept.Rarity = HellfeatherRarity.Magic
-        kept.Kinds[0] = HellfeatherModKind.Strength
-        kept.Values[0] = 4
-        kept.Count = 1
-        game.Stash.Chest.PutWithAt(HellfeatherItems.KiteShield, kept, 3, 2)
-        int bagged = (int)game.Inventory.Items.Bag.Len
-        game.OfferReward(HellfeatherPerson.Matthew, HellfeatherItems.RuneCleave, HellfeatherItems.RuneDash, HellfeatherItems.RuneWarCry, true)
-        T.IsTrue(game.SaveCharacter())
-
-        HellfeatherSaveSummary summary = HellfeatherSaves.ReadSummary(3)
-        T.IsTrue(summary.Readable)
-        T.AreEqual(summary.Level, game.Passives.Level.Level)
-        T.AreEqual(summary.Gear[1], HellfeatherItems.ShortSword)
-        T.IsTrue(summary.Played() == "1h 2m")
-
-        HellfeatherGame loaded()
-        loaded.ActiveSlot = 3
-        loaded.LoadSlot = 3
-        QuaxelWorld again()
-        T.IsTrue(loaded.Prepare(again))
-        T.AreEqual(loaded.Inventory.Items.Gold, 1234)
-        T.AreEqual(loaded.Inventory.Items.Equipped[HellfeatherSlot.MainHand], HellfeatherItems.ShortSword)
-        T.AreEqual((int)loaded.Inventory.Items.Bag.Len, bagged)
-        bool ring = false
-        for entry : loaded.Inventory.Items.Bag {
-            if entry.Item == HellfeatherItems.Ring && entry.Mods.Count == 1 && entry.Mods.Kinds[0] == HellfeatherModKind.Strength && entry.Mods.Values[0] == 3 { ring = true }
-        }
-        T.IsTrue(ring)
-        T.AreEqual(loaded.Passives.Level.Level, game.Passives.Level.Level)
-        T.AreEqual(loaded.Passives.Level.Experience, game.Passives.Level.Experience)
-        T.IsTrue(loaded.Passives.Tree.Allocated[1])
-        T.AreEqual(loaded.Quests.Moult, 2)
-        T.IsTrue(loaded.Quests.GreyneckSlain)
-        T.AreEqual(loaded.Actions.Slots.Kills, 17)
-        T.IsTrue(loaded.Waypoints[1].Lit)
-        T.AreEqual(loaded.PlayedSeconds, 3725.0)
-        // What she left in her chest is there, where she left it, mods and all.
-        T.AreEqual(loaded.Residence, HellfeatherResidence.RavenfordHouse)
-        T.AreEqual(loaded.Stash.Chest.Entries.Len, (long)1)
-        T.AreEqual(loaded.Stash.Chest.EntryAt(3, 2), 0)
-        T.AreEqual(loaded.Stash.Chest.Entries[0].Item, HellfeatherItems.KiteShield)
-        T.AreEqual(loaded.Stash.Chest.Entries[0].Mods.Values[0], 4)
-        // Matthew still holds the runes she left with him.
-        T.AreEqual(loaded.Rewards.Len, (long)1)
-        T.IsTrue(loaded.Rewards[0].Person == HellfeatherPerson.Matthew)
-        T.IsTrue(loaded.Rewards[0].PickOne)
-        T.AreEqual(loaded.Rewards[0].Count, 3)
-        T.IsTrue(loaded.Rewards[0].Items[1] == HellfeatherItems.RuneDash)
-        T.IsTrue(HellfeatherSaves.Delete(3))
-        T.IsFalse(HellfeatherSaves.Exists(3))
-        HellfeatherSaves.Folder = "Saves"
-    }
-
-    SnapshotsAlternateAndABrokenNewestFallsBack()
-    {
-        HellfeatherSaves.Folder = ".duck/test-saves"
-        HellfeatherSaves.Delete(5)
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        game.ActiveSlot = 5
-        game.Inventory.Items.Gold = 10
-        T.IsTrue(game.SaveCharacter())
-        game.Inventory.Items.Gold = 20
-        T.IsTrue(game.SaveCharacter())
-        game.Inventory.Items.Gold = 30
-        T.IsTrue(game.SaveCharacter())
-        // Three saves: a holds generations 1 and 3, b holds 2.
-        int generation = 0
-        T.AreEqual(HellfeatherSaves.Newest(5, generation), 0)
-        T.AreEqual(generation, 3)
-        QuaxelJson json
-        T.IsTrue(HellfeatherSaves.ReadNewest(5, json))
-        T.AreEqual(json.Int(json.Find(0, "inventory"), "gold", 0), 30)
-        // The newest breaks: the older one loads.
-        {
-            file broken
-            T.IsTrue(broken.Create(HellfeatherSaves.Snapshot(5, 0)))
-            broken.Write("not a save")
-        }
-        T.AreEqual(HellfeatherSaves.Newest(5, generation), 1)
-        T.AreEqual(generation, 2)
-        HellfeatherGame loaded()
-        T.IsTrue(loaded.LoadCharacter(5))
-        T.AreEqual(loaded.Inventory.Items.Gold, 20)
-        // The next save takes the broken one's place, as generation 3 again.
-        T.IsTrue(game.SaveCharacter())
-        T.AreEqual(HellfeatherSaves.Newest(5, generation), 0)
-        T.AreEqual(generation, 3)
-        HellfeatherSaves.Delete(5)
-        HellfeatherSaves.Folder = "Saves"
-    }
-
-    MissingAndUnknownFieldsAreFine()
-    {
-        HellfeatherSaves.Folder = ".duck/test-saves"
-        HellfeatherSaves.EnsureFolder()
-        // Hand-written: only gold and one quest, an item the game does not
-        // know, and a section from some later game.
-        string text = "{\"format\": \"Hellfeather save\", \"version\": 1, \"generation\": 1, \"inventory\": {\"gold\": 77, \"bag\": [{\"item\": \"NoSuchThing\", \"x\": 0, \"y\": 0}]}, \"quests\": {\"ford\": 2}, \"pets\": [1, 2]}"
-        uint8 [] plain
-        QuaxelBytes.AppendText(plain, text)
-        uint8 [] packed
-        QuaxelGzip.Compress(plain, packed)
-        T.IsTrue(QuaxelFiles.WriteBytes(HellfeatherSaves.Snapshot(6, 1), packed))
-        HellfeatherGame game()
-        game.LoadSlot = 6
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        T.AreEqual(game.Inventory.Items.Gold, 77)
-        T.AreEqual(game.Inventory.Items.Bag.Len, (long)0)
-        T.AreEqual(game.Quests.Ford, 2)
-        // What it lacked kept the starting kit.
-        T.AreEqual(game.Inventory.Items.Equipped[HellfeatherSlot.MainHand], HellfeatherItems.HandAxe)
-        T.IsFalse(game.Quests.CheckpointFight)
-        // A save from a newer game is not loaded.
-        string newer = "{\"format\": \"Hellfeather save\", \"version\": 99}"
-        uint8 [] newerPlain
-        QuaxelBytes.AppendText(newerPlain, newer)
-        uint8 [] newerPacked
-        QuaxelGzip.Compress(newerPlain, newerPacked)
-        T.IsTrue(QuaxelFiles.WriteBytes(HellfeatherSaves.Snapshot(6, 1), newerPacked))
-        HellfeatherSaveSummary summary = HellfeatherSaves.ReadSummary(6)
-        T.IsFalse(summary.Readable)
-        HellfeatherSaves.Delete(6)
-        HellfeatherSaves.Folder = "Saves"
-    }
-
-    // Tools/Saves/Fixture.sav was edited and packed again by Python's gzip,
-    // which names the file in its header and uses dynamic Huffman codes.
-    ACharacterSavedInActTwoLoadsIntoActTwo()
-    {
-        HellfeatherSaves.Folder = ".duck/test-saves-act"
-        HellfeatherSaves.Delete(2)
-        HellfeatherGame game()
-        game.StartAt = "camp"
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        T.AreEqual(game.Terrain.Realm, HellfeatherRealm.Thornmere)
-        game.ActiveSlot = 2
-        T.IsTrue(game.SaveCharacter())
-        HellfeatherGame loaded()
-        loaded.ActiveSlot = 2
-        loaded.LoadSlot = 2
-        QuaxelWorld again()
-        T.IsTrue(loaded.Prepare(again))
-        T.IsTrue(loaded.Quests.ActTwo)
-        T.AreEqual(loaded.Terrain.Realm, HellfeatherRealm.Thornmere)
-        HellfeatherSaves.Delete(2)
-        HellfeatherSaves.Folder = "Saves"
-    }
-
-    ASaveRepackedByAGzipToolStillLoads()
-    {
-        QuaxelJson json
-        T.IsTrue(HellfeatherSaves.ReadSnapshot("Tools/Saves/Fixture.sav", json))
-        int inventory = json.Find(0, "inventory")
-        T.AreEqual(json.Int(inventory, "gold", 0), 4321)
-        T.AreEqual(json.Count(json.Find(inventory, "bag")), 9)
-        T.AreEqual(json.Int(json.Find(0, "quests"), "ford", 0), 2)
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        game.LoadInventory(json)
-        T.AreEqual(game.Inventory.Items.Gold, 4321)
-        T.AreEqual(game.Inventory.Items.CountOf(HellfeatherItems.HealthPotion), 8)
-        bool rare = false
-        for entry : game.Inventory.Items.Bag {
-            if entry.Item == HellfeatherItems.Ring && entry.Mods.Rarity == HellfeatherRarity.Rare && entry.Mods.Count == 3 { rare = true }
-        }
-        T.IsTrue(rare)
-    }
-
-    StampsOrderTheSavesAndFreeSlotsFillFromTheFirst()
-    {
-        HellfeatherSaves.Folder = ".duck/test-saves"
-        for slot : 1; slot <= HellfeatherSaves.Slots; slot++ { HellfeatherSaves.Delete(slot) }
-        T.AreEqual(HellfeatherSaves.FreeSlot(), 1)
-        T.AreEqual(HellfeatherSaves.MostRecent(), 0)
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        game.ActiveSlot = 2
-        T.IsTrue(game.SaveCharacter())
-        game.ActiveSlot = 1
-        T.IsTrue(game.SaveCharacter())
-        T.AreEqual(HellfeatherSaves.MostRecent(), 1)
-        game.ActiveSlot = 2
-        T.IsTrue(game.SaveCharacter())
-        T.AreEqual(HellfeatherSaves.MostRecent(), 2)
-        T.AreEqual(HellfeatherSaves.FreeSlot(), 3)
-        HellfeatherSaves.Delete(1)
-        HellfeatherSaves.Delete(2)
-        HellfeatherSaves.Folder = "Saves"
+        HellfeatherSaveFields io
+        io.ForClient = true
+        WriteCharacter(io, RecordGeneration, 0)
+        outPacked.Clear()
+        QuaxelGzip.Compress(io.Out.Bytes, outPacked)
+        return outPacked.Len > 0
     }
 }

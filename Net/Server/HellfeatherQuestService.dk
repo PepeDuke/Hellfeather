@@ -1,0 +1,180 @@
+// The server's side of quests (Multiplayer.md section 13): the ledger with
+// Hellfeather's quest book, the talks players ask for checked against where
+// the server has them, and the steps the ledger moved, ready to send to each
+// player's client. The ledger is passed in: it lives with the server (or test)
+// that owns it, not inside this service.
+
+HellfeatherQuestService
+{
+    bool Ready
+    int TalksAccepted
+    int TalksRefused
+    int StepsMoved
+    // Replies played in a player's own game (OnReply): offered in the
+    // conversation there, or not, and how many the story carried out.
+    int RepliesOffered
+    int RepliesNotOffered
+    int RepliesPlayed
+
+    // Defines Hellfeather's quests in the ledger. False if the game's enemy
+    // table lacks a kind a quest needs.
+    bool Start(HellfeatherSim& game, QuaxelLedgerService& ledger)
+    {
+        Ready = HellfeatherQuestBook.Define(ledger, game.Spawner.Table)
+        return Ready
+    }
+
+    // The character a peer plays: the one its signed connect token names, or,
+    // without a token (local and test runs), one made from its client id so
+    // every peer still has a record of its own.
+    uint64 CharacterFor(uint64 tokenCharacter, uint32 clientId)
+    {
+        if tokenCharacter != (uint64)0 { return tokenCharacter }
+        return ((uint64)1 << (uint64)62) | (uint64)clientId
+    }
+
+    // A reply a player chose, standing where the server has them. It goes to
+    // the ledger only when someone or something with that subject stands shown
+    // in the server's level, within reach of that spot; the ledger then decides
+    // whether it is a valid step. Returns how many quests moved.
+    int OnTalk(HellfeatherSim& game, QuaxelLedgerService& ledger, uint64 characterId, vec3 position, QuaxelQuestTalk talk)
+    {
+        if !Ready || characterId == (uint64)0 { return 0 }
+        if !SubjectInReach(game, talk.Subject, position) {
+            TalksRefused++
+            return 0
+        }
+        TalksAccepted++
+        HellfeatherQuestSignal signal
+        signal.Kind = HellfeatherQuestSignalKind.Talk
+        signal.Subject = talk.Subject
+        signal.Choice = talk.Choice
+        int moved = HellfeatherQuestBook.Feed(ledger, characterId, signal)
+        StepsMoved += moved
+        return moved
+    }
+
+    // A reply a player chose, checked and played in her own game (her area,
+    // Replies.dk). The subject must stand in reach, as for OnTalk. The ledger
+    // hears it as before and decides quest credit. The server's copy of her
+    // plays the reply when the conversation it would show her there offers
+    // it, or when the ledger moved a step for it (her copy can lag behind her
+    // client where items come from outside the server, such as feathers
+    // picked up). Played says whether the copy took it, so her record changes.
+    // Returns how many quests moved.
+    int OnReply(HellfeatherSim& game, QuaxelWorld& world, QuaxelLedgerService& ledger, uint64 characterId, vec3 position, QuaxelQuestTalk talk, bool& played)
+    {
+        played = false
+        if !Ready || characterId == (uint64)0 { return 0 }
+        int spot = SpotInReach(game, talk.Subject, position)
+        if spot < 0 || talk.Choice > (uint32)HellfeatherReply.Max.Value || !IsValid((HellfeatherReply)(int)talk.Choice) {
+            TalksRefused++
+            return 0
+        }
+        HellfeatherReply reply = (HellfeatherReply)(int)talk.Choice
+        TalksAccepted++
+        // Opening the conversation is talking to them, and what that changes
+        // is kept even when the reply is a farewell.
+        bool offered = game.ReplyOffered(world, spot, reply)
+        if offered { RepliesOffered++ }
+        else { RepliesNotOffered++ }
+        HellfeatherQuestSignal signal
+        signal.Kind = HellfeatherQuestSignalKind.Talk
+        signal.Subject = talk.Subject
+        signal.Choice = talk.Choice
+        int moved = HellfeatherQuestBook.Feed(ledger, characterId, signal)
+        StepsMoved += moved
+        if offered || moved > 0 {
+            if game.ReplayReply(world, spot, reply) { RepliesPlayed++ }
+            played = true
+        }
+        return moved
+    }
+
+    bool SubjectInReach(HellfeatherSim& game, uint32 subject, vec3 position) { return SpotInReach(game, subject, position) >= 0 }
+
+    // The shown spot with that subject on her level within reach, or -1.
+    int SpotInReach(HellfeatherSim& game, uint32 subject, vec3 position)
+    {
+        // Allow 1.5 m of horizontal slack beyond People.Reach for network latency
+        // (same allowance as OnlineTravel.Slack).
+        float reach = HellfeatherSpots.Reach + 1.5
+        for i : 0; i < game.People.Spots.Len; i++ {
+            if !game.People.Spots[i].Shown || game.People.Spots[i].Realm != game.Terrain.Realm { continue }
+            if game.SpotSubject((int)i) != subject { continue }
+            vec3 feet = game.People.Spots[i].Feet
+            if Math.Hypot(feet.X - position.X, feet.Z - position.Z) <= reach { return (int)i }
+        }
+        return -1
+    }
+
+    // The next step the ledger moved, for the character's client.
+    bool NextNotice(QuaxelLedgerService& ledger, uint64& outCharacter, QuaxelQuestNotice& outNotice)
+    {
+        QuaxelQuestUpdate update
+        if !ledger.PopQuestUpdate(update) { return false }
+        outCharacter = update.CharacterId
+        outNotice.QuestId = update.QuestId
+        outNotice.Step = update.Step
+        outNotice.Count = update.Count
+        outNotice.StepDone = update.StepDone
+        outNotice.StepsDone = update.StepsDone
+        outNotice.Completed = update.Completed
+        return true
+    }
+}
+T{
+    // A talk counts only in reach of the right person, and only as the ledger
+    // allows; each step moved comes out as a notice for that character.
+    TalksAreCheckedByTheServerAndTheLedger()
+    {
+        HellfeatherSim game()
+        QuaxelWorld world()
+        game.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(game.PrepareSim(world))
+        QuaxelLedgerService ledger
+        HellfeatherQuestService quests
+        T.IsTrue(quests.Start(game, ledger))
+        int matthew = game.People.FindPerson(HellfeatherPerson.Matthew)
+        T.IsTrue(matthew >= 0)
+        vec3 near = game.People.Spots[matthew].Feet
+        vec3 far = near + vec3(40.0, 0.0, 0.0)
+        uint64 hero = quests.CharacterFor((uint64)0, (uint32)7)
+        T.AreEqual(quests.CharacterFor((uint64)55, (uint32)7), (uint64)55)
+
+        QuaxelQuestTalk talk
+        talk.Subject = HellfeatherQuestIds.Person(HellfeatherPerson.Matthew)
+        talk.Choice = HellfeatherQuestIds.Reply(HellfeatherReply.TakeCommission)
+        // Too far from Matthew: refused before the ledger.
+        T.AreEqual(quests.OnTalk(game, ledger, hero, far, talk), 0)
+        T.AreEqual(quests.TalksRefused, 1)
+        // Someone who is not here at all.
+        QuaxelQuestTalk nobody
+        nobody.Subject = (uint32)999
+        nobody.Choice = talk.Choice
+        T.AreEqual(quests.OnTalk(game, ledger, hero, near, nobody), 0)
+        // In reach, but a step out of order: the ledger moves nothing.
+        QuaxelQuestTalk early
+        early.Subject = talk.Subject
+        early.Choice = HellfeatherQuestIds.Reply(HellfeatherReply.MatthewPays)
+        T.AreEqual(quests.OnTalk(game, ledger, hero, near, early), 0)
+        // In reach and valid.
+        T.AreEqual(quests.OnTalk(game, ledger, hero, near, talk), 1)
+        T.IsTrue(ledger.HasDoneQuestStep(hero, HellfeatherQuestBook.Quest(0), 0))
+        uint64 who = (uint64)0
+        QuaxelQuestNotice notice
+        T.IsTrue(quests.NextNotice(ledger, who, notice))
+        T.AreEqual(who, hero)
+        T.AreEqual(notice.QuestId, HellfeatherQuestBook.Quest(0))
+        T.IsTrue(notice.StepDone)
+        T.IsFalse(quests.NextNotice(ledger, who, notice))
+
+        // The client keeps what it hears and projects every step into Quests.
+        HellfeatherSim client()
+        client.HearQuestNotice(notice)
+        T.AreEqual(client.LedgerSteps[1], (uint32)1)
+        T.IsFalse(client.LedgerDone[1])
+        T.AreEqual(client.Quests.Moult, 1)
+        T.AreEqual(client.Quests.StateOf(0), HellfeatherQuestState.Active)
+    }
+}

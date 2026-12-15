@@ -1,0 +1,93 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    // Online: whether her record has arrived since she joined.
+    bool HasRecord
+
+    // Online: her record from the server. The first, as she joins, is all of
+    // her; after that only her items are taken from it, and only when no
+    // action of hers is still on its way (Seq is the last one the server did).
+    bool HearRecord(uint8 []& record, uint16 seq)
+    {
+        if !HasRecord {
+            if !LoadRecord(record) { return false }
+            HasRecord = true
+            return true
+        }
+        if seq != ItemSeq || ItemActionsToSend.Len > 0 { return false }
+        return LoadItems(record)
+    }
+
+    bool ItemActionsInFlight() { return ItemActionsToSend.Len > 0 }
+}
+T{
+    // A bag move done on her client and again on the server comes out the
+    // same; one the server can't do (her chest from afar) leaves her items as
+    // the server has them.
+    TheServerDoesHerItemActionsAgain()
+    {
+        HellfeatherGame client()
+        QuaxelWorld clientWorld()
+        T.IsTrue(client.Prepare(clientWorld))
+        client.GameNetRole = QuaxelNetRole.Client
+        HellfeatherGame server()
+        QuaxelWorld serverWorld()
+        server.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(server.Prepare(serverWorld))
+        uint8 [] start
+        T.IsTrue(client.WriteRecord(start))
+        T.IsTrue(server.LoadRecord(start))
+        T.IsTrue(client.HearRecord(start, (uint16)0))
+
+        // Lift the first bag item and drop it somewhere free.
+        T.IsTrue(client.Inventory.Items.Bag.Len > 0)
+        int x = client.Inventory.Items.Bag[0].X
+        int y = client.Inventory.Items.Bag[0].Y
+        HellfeatherItems item = client.Inventory.Items.Bag[0].Item
+        T.IsTrue(client.Inventory.Items.PickUp(x, y))
+        client.LogItemAction(HellfeatherItemActionKind.PickUp, x, y)
+        int toX = -1
+        int toY = -1
+        for cy : 0; cy < 8 && toX < 0; cy++ {
+            for cx : 0; cx < 12 && toX < 0; cx++ {
+                if (cx != x || cy != y) && client.Inventory.Items.IsFree(item, cx, cy) {
+                    toX = cx
+                    toY = cy
+                }
+            }
+        }
+        T.IsTrue(toX >= 0)
+        T.IsTrue(client.Inventory.Items.Drop(toX, toY))
+        client.LogItemAction(HellfeatherItemActionKind.Drop, toX, toY)
+        T.AreEqual(client.ItemActionsToSend.Len, (long)2)
+
+        // Over the wire and done again on the server.
+        uint8 [256] buf
+        for i : 0; i < client.ItemActionsToSend.Len; i++ {
+            int n = HellfeatherItemActionCodec.Encode(client.ItemActionsToSend[i], buf)
+            HellfeatherItemAction heard
+            T.IsTrue(HellfeatherItemActionCodec.Decode(buf, n, heard))
+            T.IsTrue(server.DoItemAction(serverWorld, heard))
+        }
+        int moved = server.Inventory.Items.EntryAt(toX, toY)
+        T.IsTrue(moved >= 0)
+        T.AreEqual(server.Inventory.Items.Bag[moved].Item, item)
+
+        // Her chest is far away: the server refuses, and nothing changes.
+        HellfeatherItemAction store
+        store.Kind = HellfeatherItemActionKind.ChestToBag
+        T.IsFalse(server.DoItemAction(serverWorld, store))
+        HellfeatherItemAction nonsense
+        nonsense.Kind = HellfeatherItemActionKind.ClickSlot
+        nonsense.A = 999
+        T.IsFalse(server.DoItemAction(serverWorld, nonsense))
+
+        // The server's items come back: taken only once nothing is in flight.
+        uint8 [] after
+        T.IsTrue(server.WriteRecord(after))
+        T.IsFalse(client.HearRecord(after, client.ItemSeq))
+        client.ItemActionsToSend.Clear()
+        T.IsFalse(client.HearRecord(after, (uint16)1))
+        T.IsTrue(client.HearRecord(after, client.ItemSeq))
+        T.AreEqual(client.Inventory.Items.EntryAt(toX, toY), moved)
+    }
+}

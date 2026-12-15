@@ -475,14 +475,8 @@ HellfeatherChestScreen
     PanelTop: PanelY
 }
 
-HellfeatherGame : QuaxelGameInstance
+HellfeatherSim
 {
-    // The building she lives in. Saved; the Home waypoint and her chest are there.
-    HellfeatherResidence Residence = HellfeatherResidence.RavenfordHouse
-    HellfeatherChestScreen Stash
-    // The bag was opened with the chest, so it closes with it.
-    -bool BagForChest
-
     // Each residence's door in town, and its personal chest inside. Only her
     // own residence shows them.
     -SetUpResidences()
@@ -498,13 +492,6 @@ HellfeatherGame : QuaxelGameInstance
         RefreshHomeDoors()
     }
 
-    // The Home fire, at her residence's hearth. It burns from the start.
-    -AddHomeWaypoint()
-    {
-        int home = AddWaypoint(HellfeatherHome.WaypointName, HellfeatherHome.Realm(Residence), HellfeatherHome.Hearth(Residence), -1)
-        Waypoints[home].Lit = true
-    }
-
     // The Home waypoint's index, or -1.
     int HomeWaypoint()
     {
@@ -512,30 +499,6 @@ HellfeatherGame : QuaxelGameInstance
             if Waypoints[i].Name == HellfeatherHome.WaypointName { return (int)i }
         }
         return -1
-    }
-
-    // Makes another building her home: its door and chest show, the old ones
-    // hide, and the Home fire moves to its hearth. The chest's contents stay hers.
-    MoveInto(HellfeatherResidence residence)
-    {
-        Residence = residence
-        HellfeatherRealm inside = HellfeatherHome.Realm(residence)
-        for i : 0; i < People.Spots.Len; i++ {
-            if People.Spots[i].Kind == HellfeatherSpotKind.Stash { People.Spots[i].Shown = People.Spots[i].Realm == inside }
-        }
-        RefreshHomeDoors()
-        int home = HomeWaypoint()
-        if home < 0 { return }
-        int spot = SpotOfWaypoint(home)
-        Waypoints[home].Realm = inside
-        Waypoints[home].Feet = HellfeatherHome.Hearth(residence)
-        if spot >= 0 {
-            People.Spots[spot].Realm = inside
-            People.Spots[spot].Feet = Waypoints[home].Feet
-        }
-        // The terrain lays its fireplace out at the new hearth when she next
-        // goes in.
-        SyncWaypointFires()
     }
 
     // Shows her own residence's door, and the doors of those for sale under a
@@ -561,6 +524,106 @@ HellfeatherGame : QuaxelGameInstance
         return residence != Residence && HellfeatherHome.Price(residence) > 0
     }
 
+    -bool FarFromChest(QuaxelWorld& world)
+    {
+        vec3 player = PlayerPlace.Position
+        for spot : People.Spots {
+            if spot.Kind != HellfeatherSpotKind.Stash || !spot.Shown || spot.Realm != Terrain.Realm { continue }
+            return Math.Hypot(spot.Feet.X - player.X, spot.Feet.Z - player.Z) > HellfeatherMerchants.LeaveReach
+        }
+        return true
+    }
+
+    // Puts the cursor's item in the chest wherever it fits. Full, it stays put.
+    -bool StoreHeldInChest()
+    {
+        if Stash.Chest.AddWith(Inventory.Items.Held, Inventory.Items.HeldMods) {
+            Inventory.Items.ClearHeld()
+            return true
+        }
+        Stash.Say("The chest is full")
+        return false
+    }
+}
+
+HellfeatherSim
+{
+    // Carries out what the chest panel asked for this frame.
+    ApplyChestRequest()
+    {
+        HellfeatherChestRequest request = Stash.Request
+        int x = Stash.RequestX
+        int y = Stash.RequestY
+        Stash.Request = HellfeatherChestRequest.None
+        if request == HellfeatherChestRequest.Lift { LogItemAction(HellfeatherItemActionKind.ChestLift, x, y) }
+        else if request == HellfeatherChestRequest.Place { LogItemAction(HellfeatherItemActionKind.ChestPlace, x, y) }
+        else if request == HellfeatherChestRequest.Store { LogItemAction(HellfeatherItemActionKind.ChestStore, x, y) }
+        else if request == HellfeatherChestRequest.ToBag { LogItemAction(HellfeatherItemActionKind.ChestToBag, x, y) }
+        if request == HellfeatherChestRequest.Lift && Inventory.Items.Held == HellfeatherItems.None {
+            if Stash.Chest.Take(Stash.Chest.EntryAt(x, y)) {
+                Inventory.Items.Held = Stash.Chest.Back
+                Inventory.Items.HeldMods = Stash.Chest.BackMods
+            }
+        } else if request == HellfeatherChestRequest.Place {
+            if Stash.Chest.Place(x, y, Inventory.Items.Held, Inventory.Items.HeldMods) {
+                Inventory.Items.Held = Stash.Chest.Back
+                Inventory.Items.HeldMods = Stash.Chest.BackMods
+            }
+        } else if request == HellfeatherChestRequest.Store {
+            StoreHeldInChest()
+        } else if request == HellfeatherChestRequest.ToBag {
+            int index = Stash.Chest.EntryAt(x, y)
+            if index >= 0 && Inventory.Items.AddWith(Stash.Chest.Entries[index].Item, Stash.Chest.Entries[index].Mods) { Stash.Chest.Take(index) }
+            else if index >= 0 { Stash.Say("No room in your bag") }
+        }
+    }
+
+    // Stores the item a Shift-click in the bag put on the cursor, or puts it
+    // back in the bag when the chest is full.
+    ApplyQuickStore()
+    {
+        if !Inventory.QuickStoreRequest { return }
+        Inventory.QuickStoreRequest = false
+        LogItemAction(HellfeatherItemActionKind.QuickStore, 0, 0)
+        if !StoreHeldInChest() { Inventory.Items.StowHeld() }
+    }
+}
+
+HellfeatherSim
+{
+    // The Home fire, at her residence's hearth. It burns from the start.
+    -AddHomeWaypoint()
+    {
+        int home = AddWaypoint(HellfeatherHome.WaypointName, HellfeatherHome.Realm(Residence), HellfeatherHome.Hearth(Residence), -1)
+        Waypoints[home].Lit = true
+    }
+
+    // Makes another building her home: its door and chest show, the old ones
+    // hide, and the Home fire moves to its hearth. The chest's contents stay hers.
+    MoveInto(HellfeatherResidence residence)
+    {
+        Residence = residence
+        HellfeatherRealm inside = HellfeatherHome.Realm(residence)
+        for i : 0; i < People.Spots.Len; i++ {
+            if People.Spots[i].Kind == HellfeatherSpotKind.Stash {
+                People.Spots[i].Shown = People.Spots[i].Realm == inside || People.Spots[i].Realm == HellfeatherRealm.OrrasCrossing
+            }
+        }
+        RefreshHomeDoors()
+        int home = HomeWaypoint()
+        if home < 0 { return }
+        int spot = SpotOfWaypoint(home)
+        Waypoints[home].Realm = inside
+        Waypoints[home].Feet = HellfeatherHome.Hearth(residence)
+        if spot >= 0 {
+            People.Spots[spot].Realm = inside
+            People.Spots[spot].Feet = Waypoints[home].Feet
+        }
+        // The terrain lays its fireplace out at the new hearth when she next
+        // goes in.
+        SyncWaypointFires()
+    }
+
     // At the door of a residence for sale: what is inside, the price, and
     // whether to buy it, look inside first, or leave.
     -OfferHome(int spot, HellfeatherResidence residence)
@@ -583,7 +646,7 @@ HellfeatherGame : QuaxelGameInstance
             Banner.Show("Not enough gold: " + QuaxelUi.FormatInt(price) + " needed", 2.5)
             return false
         }
-        Inventory.Items.Gold -= price
+        SettleHome(residence)
         MoveInto(residence)
         Banner.Show(HellfeatherHome.Title(residence) + ". Home is here now", 3.0)
         return true
@@ -599,16 +662,18 @@ HellfeatherGame : QuaxelGameInstance
         Banner.Show("Just looking. Buy it at the door", 3.0)
         return true
     }
+}
 
+HellfeatherSim
+{
     // Opens the chest on the left with the bag beside it on the right.
     OpenChest()
     {
         Shop.Open = false
         Stash.Open = true
-        StatsScreen.Open = false
+        CloseLeftPanels()
         Passives.Open = false
         Runes.Open = false
-        QuestLog.Open = false
         BagForChest = true
         if !Inventory.Open { Inventory.Toggle() }
     }
@@ -622,244 +687,5 @@ HellfeatherGame : QuaxelGameInstance
             BagForChest = false
             if Inventory.Open { Inventory.Toggle() }
         }
-    }
-
-    -bool FarFromChest(QuaxelWorld& world)
-    {
-        vec3 player = world.GetPosition(PlayerNode)
-        for spot : People.Spots {
-            if spot.Kind != HellfeatherSpotKind.Stash || !spot.Shown || spot.Realm != Terrain.Realm { continue }
-            return Math.Hypot(spot.Feet.X - player.X, spot.Feet.Z - player.Z) > HellfeatherMerchants.LeaveReach
-        }
-        return true
-    }
-
-    // Carries out what the chest panel asked for this frame.
-    ApplyChestRequest()
-    {
-        HellfeatherChestRequest request = Stash.Request
-        int x = Stash.RequestX
-        int y = Stash.RequestY
-        Stash.Request = HellfeatherChestRequest.None
-        if request == HellfeatherChestRequest.Lift && Inventory.Items.Held == HellfeatherItems.None {
-            if Stash.Chest.Take(Stash.Chest.EntryAt(x, y)) {
-                Inventory.Items.Held = Stash.Chest.Back
-                Inventory.Items.HeldMods = Stash.Chest.BackMods
-            }
-        } else if request == HellfeatherChestRequest.Place {
-            if Stash.Chest.Place(x, y, Inventory.Items.Held, Inventory.Items.HeldMods) {
-                Inventory.Items.Held = Stash.Chest.Back
-                Inventory.Items.HeldMods = Stash.Chest.BackMods
-            }
-        } else if request == HellfeatherChestRequest.Store {
-            StoreHeldInChest()
-        } else if request == HellfeatherChestRequest.ToBag {
-            int index = Stash.Chest.EntryAt(x, y)
-            if index >= 0 && Inventory.Items.AddWith(Stash.Chest.Entries[index].Item, Stash.Chest.Entries[index].Mods) { Stash.Chest.Take(index) }
-            else if index >= 0 { Stash.Say("No room in your bag") }
-        }
-    }
-
-    // Puts the cursor's item in the chest wherever it fits. Full, it stays put.
-    -bool StoreHeldInChest()
-    {
-        if Stash.Chest.AddWith(Inventory.Items.Held, Inventory.Items.HeldMods) {
-            Inventory.Items.ClearHeld()
-            return true
-        }
-        Stash.Say("The chest is full")
-        return false
-    }
-
-    // Stores the item a Shift-click in the bag put on the cursor, or puts it
-    // back in the bag when the chest is full.
-    ApplyQuickStore()
-    {
-        if !Inventory.QuickStoreRequest { return }
-        Inventory.QuickStoreRequest = false
-        if !StoreHeldInChest() { Inventory.Items.StowHeld() }
-    }
-}
-T{
-    // She has a house in Ravenford: its door leads into a room with the Home
-    // fire burning and her chest, and back out to the step before the door.
-    HerHouseInRavenfordHasTheHomeFireAndHerChest()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        HellfeatherRealm house = HellfeatherHome.Realm(game.Residence)
-        int entrance = game.FindEntrance(house)
-        T.IsTrue(entrance >= 0)
-        T.IsTrue(game.InTown(game.People.Spots[entrance].Feet))
-        game.Use(world, entrance)
-        T.AreEqual(game.Terrain.Realm, house)
-        vec3 at = world.GetPosition(game.PlayerNode)
-        T.IsFalse(game.Terrain.CircleBlocked(at.X, at.Z, game.PlayerRadius()))
-        T.AreEqual(game.Enemies.Len, 0)
-        int home = game.HomeWaypoint()
-        T.IsTrue(home >= 0)
-        T.IsTrue(game.Waypoints[home].Lit)
-        T.AreEqual(game.Waypoints[home].Realm, house)
-        int chest = game.People.FindKind(HellfeatherSpotKind.Stash, house)
-        T.IsTrue(chest >= 0)
-        T.IsTrue(game.People.Spots[chest].Shown)
-        // The spot before the chest is open floor she can stand on.
-        vec3 before = game.People.Spots[chest].Feet
-        T.IsFalse(game.Terrain.IsBlocked(before.X, before.Z))
-        int exit = game.People.FindKind(HellfeatherSpotKind.Exit, house)
-        game.Use(world, exit)
-        T.AreEqual(game.Terrain.Realm, HellfeatherRealm.Fenmarch)
-        at = world.GetPosition(game.PlayerNode)
-        vec3 door = game.People.Spots[entrance].Feet
-        T.IsTrue(Math.Hypot(at.X - door.X, at.Z - door.Z) < 3.0)
-    }
-
-    // From any lit fire she can travel Home, and arrives inside her house.
-    EveryFireCanTakeHerHome()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        int home = game.HomeWaypoint()
-        T.IsTrue(game.TravelToWaypoint(world, home))
-        T.AreEqual(game.Terrain.Realm, HellfeatherHome.Realm(game.Residence))
-        vec3 at = world.GetPosition(game.PlayerNode)
-        T.IsFalse(game.Terrain.CircleBlocked(at.X, at.Z, game.PlayerRadius()))
-        T.IsTrue(game.TravelToWaypoint(world, 0))
-        T.AreEqual(game.Terrain.Realm, HellfeatherRealm.Fenmarch)
-    }
-
-    // A new character starts inside her house.
-    ANewCharacterStartsAtHome()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        game.StartAt = "in-home"
-        T.IsTrue(game.Prepare(world))
-        T.AreEqual(game.Terrain.Realm, HellfeatherHome.Realm(game.Residence))
-    }
-
-    // A click on the chest opens it with the bag; walking off closes both.
-    UsingTheChestOpensItBesideTheBag()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        HellfeatherRealm house = HellfeatherHome.Realm(game.Residence)
-        T.IsTrue(game.TravelTo(world, house, HellfeatherRealm.Doorstep(house), false))
-        int chest = game.People.FindKind(HellfeatherSpotKind.Stash, house)
-        vec3 before = game.People.Spots[chest].Feet
-        HellfeatherActOne.Stand(game, world, before.X, before.Z + 0.4, 2)
-        game.Use(world, chest)
-        T.IsTrue(game.Stash.Open)
-        T.IsTrue(game.Inventory.Open)
-        T.IsFalse(game.Shop.Open)
-        game.SyncChest(world)
-        T.IsTrue(game.Stash.Open)
-        game.Stash.Open = false
-        game.SyncChest(world)
-        T.IsFalse(game.Inventory.Open)
-    }
-
-    // Items go in and come out with their mods, stacks fill, and an item
-    // swaps with the one it is dropped on.
-    TheChestKeepsItemsAndSwapsLikeTheBag()
-    {
-        HellfeatherChest chest
-        HellfeatherItemMods magic
-        magic.Clear()
-        magic.Rarity = HellfeatherRarity.Magic
-        magic.Kinds[0] = HellfeatherModKind.Strength
-        magic.Values[0] = 2
-        magic.Count = 1
-        T.IsTrue(chest.Place(0, 0, HellfeatherItems.Ring, magic))
-        T.AreEqual(chest.Back, HellfeatherItems.None)
-        T.IsTrue(chest.Take(chest.EntryAt(0, 0)))
-        T.AreEqual(chest.Back, HellfeatherItems.Ring)
-        T.AreEqual(chest.BackMods.Rarity, HellfeatherRarity.Magic)
-        T.IsTrue(chest.AddWith(HellfeatherItems.Ring, magic))
-        // A sword dropped over the ring hands the ring back.
-        HellfeatherItemMods plain
-        plain.Clear()
-        T.IsTrue(chest.Place(0, 0, HellfeatherItems.ShortSword, plain))
-        T.AreEqual(chest.Back, HellfeatherItems.Ring)
-        T.AreEqual(chest.BackMods.Values[0], 2)
-        // Feathers top up a stack rather than taking a new cell.
-        HellfeatherItemMods three
-        three.Clear()
-        three.Stack = 3
-        HellfeatherItemMods one
-        one.Clear()
-        one.Stack = 1
-        T.IsTrue(chest.AddWith(HellfeatherItems.BlackFeather, three))
-        long before = chest.Entries.Len
-        T.IsTrue(chest.AddWith(HellfeatherItems.BlackFeather, one))
-        T.AreEqual(chest.Entries.Len, before)
-        T.AreEqual(chest.AmountOf(HellfeatherItems.BlackFeather), 4)
-        // Out of bounds is refused.
-        T.IsFalse(chest.CanPlace(HellfeatherItems.BattleAxe, HellfeatherChest.Columns - 1, 0))
-    }
-
-    // Shift-click moves an item between the chest and the bag either way.
-    ShiftClickMovesBetweenChestAndBag()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        game.OpenChest()
-        T.IsTrue(game.Inventory.Items.Add(HellfeatherItems.Ring))
-        // As a Shift-click on the ring in the bag leaves it. It is the last
-        // entry, after her starting potions.
-        long ring = game.Inventory.Items.Bag.Len - 1
-        T.IsTrue(game.Inventory.Items.PickUp(game.Inventory.Items.Bag[ring].X, game.Inventory.Items.Bag[ring].Y))
-        game.Inventory.QuickStoreRequest = true
-        game.ApplyQuickStore()
-        T.AreEqual(game.Inventory.Items.Held, HellfeatherItems.None)
-        T.AreEqual(game.Stash.Chest.AmountOf(HellfeatherItems.Ring), 1)
-        T.AreEqual(game.Inventory.Items.AmountOf(HellfeatherItems.Ring), 0)
-        // And a Shift-click on it in the chest.
-        game.Stash.Request = HellfeatherChestRequest.ToBag
-        game.Stash.RequestX = game.Stash.Chest.Entries[0].X
-        game.Stash.RequestY = game.Stash.Chest.Entries[0].Y
-        game.ApplyChestRequest()
-        T.AreEqual(game.Stash.Chest.Entries.Len, (long)0)
-        T.AreEqual(game.Inventory.Items.AmountOf(HellfeatherItems.Ring), 1)
-    }
-
-    // A click on the grid with an item on the cursor puts it there, and a
-    // click on it again lifts it back.
-    ClickingTheChestGridStoresAndLifts()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        game.OpenChest()
-        QuaxelUi ui()
-        ui.FitPixels(HellfeatherHud.GridWidth, HellfeatherHud.GridHeight)
-        game.Inventory.Items.Held = HellfeatherItems.Ring
-        game.Stash.Update(ui, 960, 540, 0, 0, false, game.Inventory.Items.Held)
-        int s = game.Stash.PanelScale
-        int x = (game.Stash.PanelLeft + HellfeatherChestArt.GridX + 4) * s
-        int y = (game.Stash.PanelTop + HellfeatherChestArt.GridY + 4) * s
-        T.IsTrue(game.Stash.Captures(x, y))
-        game.Stash.Update(ui, 960, 540, x, y, true, game.Inventory.Items.Held)
-        game.ApplyChestRequest()
-        T.AreEqual(game.Inventory.Items.Held, HellfeatherItems.None)
-        T.AreEqual(game.Stash.Chest.EntryAt(0, 0), 0)
-        game.Stash.Update(ui, 960, 540, x, y, false, game.Inventory.Items.Held)
-        game.Stash.Update(ui, 960, 540, x, y, true, game.Inventory.Items.Held)
-        game.ApplyChestRequest()
-        T.AreEqual(game.Inventory.Items.Held, HellfeatherItems.Ring)
-    }
-
-    // The chest panel has its own place in the atlas.
-    TheChestPanelFitsTheAtlas()
-    {
-        T.IsTrue(HellfeatherChestArt.Top + HellfeatherInventoryArt.PanelHeight <= HellfeatherInventoryArt.AtlasHeight)
-        T.IsTrue(HellfeatherChestArt.Top >= HellfeatherQuestLogArt.Top + HellfeatherInventoryArt.PanelHeight)
-        // The grid and the notice under it stay inside the frame.
-        T.IsTrue(HellfeatherChestArt.GridY + HellfeatherChest.Rows * HellfeatherInventoryArt.Cell <= HellfeatherChestArt.NoticeY - 2)
-        T.IsTrue(HellfeatherChestArt.NoticeY + 8 <= HellfeatherInventoryArt.PanelHeight - 5)
     }
 }

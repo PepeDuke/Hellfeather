@@ -1,0 +1,413 @@
+// Bodies in the actor stream (Multiplayer.md section 26): the things that
+// fight and are not her or an enemy, made by rules that run only where enemies
+// do (EnemiesRunHere): enemies' shots and her summons. The server's frames
+// carry each as a body view (ActorView.dk); her client makes the same model
+// (MakeShotBody, MakeSkeletonBody, MakeCrowBody) and shows it where the
+// server has it, running none of its rules. Her own arrows and fireballs are
+// hers to show at once, as she is, and are not sent.
+HellfeatherShot
+{
+    // The server's id for it, the same on her client; and whether it is a bolt.
+    uint32 NetId
+    bool Bolt
+    uint32 MirrorSeenTick
+}
+
+HellfeatherSkeleton
+{
+    uint32 NetId
+    // Its model (HellfeatherSkeletonLooks).
+    int Look
+    uint32 MirrorSeenTick
+    vec3 MirrorFrom
+    vec3 MirrorTo
+    float MirrorBlend = 1.0
+}
+
+HellfeatherCrow
+{
+    uint32 NetId
+    uint32 MirrorSeenTick
+    vec3 MirrorFrom
+    vec3 MirrorTo
+    float MirrorBlend = 1.0
+}
+
+HellfeatherSim
+{
+    // The next id for a body the rules make (a shot, a summon).
+    uint32 NextBodyNetId = 1
+    // Her client: bodies the server's frames brought and took away.
+    int MirrorBodiesAdded
+    int MirrorBodiesRemoved
+}
+
+// A raised skeleton's model, from the corpse it rose from: one value for the
+// wire and the record.
+HellfeatherSkeletonLooks
+#{
+    #int UniqueBit = 1
+    #int BirdBit = 2
+    #int BeastBit = 4
+
+    int Of(bool isUnique, bool isBird, bool isBeast)
+    {
+        return (isUnique ? HellfeatherSkeletonLooks.UniqueBit | 0) + (isBird ? HellfeatherSkeletonLooks.BirdBit | 0) + (isBeast ? HellfeatherSkeletonLooks.BeastBit | 0)
+    }
+
+    bool Unique(int look) { return (look & HellfeatherSkeletonLooks.UniqueBit) != 0 }
+    bool Bird(int look) { return (look & HellfeatherSkeletonLooks.BirdBit) != 0 }
+    bool Beast(int look) { return (look & HellfeatherSkeletonLooks.BeastBit) != 0 }
+    float Radius(int look) { return Unique(look) ? 0.6 | 0.45 }
+}
+
+// The server's end.
+HellfeatherSim
+{
+    HellfeatherBodyView ViewOfShot(int s)
+    {
+        HellfeatherBodyView v
+        v.NetId = Shots[s].NetId
+        v.Look = Shots[s].Bolt ? HellfeatherBodyLook.Bolt | HellfeatherBodyLook.Spit
+        v.Position = Shots[s].Position
+        v.Velocity = Shots[s].Velocity
+        v.Facing = Shots[s].Velocity
+        return v
+    }
+
+    HellfeatherBodyView ViewOfSkeleton(int s)
+    {
+        HellfeatherBodyView v = PosedBody(Skeletons[s].Body)
+        v.NetId = Skeletons[s].NetId
+        v.Look = HellfeatherBodyLook.Skeleton
+        v.LookArg = Skeletons[s].Look
+        v.Health = Skeletons[s].Health
+        v.MaxHealth = Skeletons[s].MaxHealth
+        return v
+    }
+
+    HellfeatherBodyView ViewOfCrow(int c)
+    {
+        HellfeatherBodyView v = PosedBody(Crows[c].Body)
+        v.NetId = Crows[c].NetId
+        v.Look = HellfeatherBodyLook.Crow
+        v.Position = Crows[c].Position
+        v.Health = Crows[c].Health
+        v.MaxHealth = Crows[c].MaxHealth
+        return v
+    }
+
+    // A body's place, facing and clip clock as a view.
+    -HellfeatherBodyView PosedBody(int body)
+    {
+        HellfeatherBodyView v
+        v.Position = Bodies.At(body)
+        v.Facing = Bodies.FacingOf(body)
+        QuaxelAnimator pose = Bodies.PoseOf(body)
+        v.Playing = pose.Playing
+        v.Clip = pose.Clip
+        v.Frame = pose.Frame
+        v.Elapsed = pose.Elapsed
+        v.Speed = pose.Speed
+        return v
+    }
+}
+
+// Her client's end.
+HellfeatherSim
+{
+    // A body view of the server's: the body it names takes it, made on her
+    // client when it is new there.
+    -MirrorBody(QuaxelWorld& world, HellfeatherBodyView v, uint32 tick)
+    {
+        if v.NetId == (uint32)0 { return }
+        if v.Look == HellfeatherBodyLook.Spit || v.Look == HellfeatherBodyLook.Bolt { MirrorShot(world, v, tick) }
+        else if v.Look == HellfeatherBodyLook.Skeleton { MirrorSkeleton(world, v, tick) }
+        else if v.Look == HellfeatherBodyLook.Crow { MirrorCrow(world, v, tick) }
+    }
+
+    -MirrorShot(QuaxelWorld& world, HellfeatherBodyView v, uint32 tick)
+    {
+        int s = -1
+        for k : 0; k < Shots.Len; k++ { if Shots[k].NetId == v.NetId { s = (int)k } }
+        if s < 0 {
+            bool bolt = v.Look == HellfeatherBodyLook.Bolt
+            HellfeatherShot shot
+            int node = 0
+            shot.Body = MakeShotBody(world, v.Position, v.Velocity, bolt, node)
+            shot.Node = node
+            shot.NetId = v.NetId
+            shot.Bolt = bolt
+            shot.Radius = bolt ? 0.3 | 0.4
+            s = (int)(Shots += shot)
+            MirrorBodiesAdded++
+        }
+        Shots[s].MirrorSeenTick = tick
+        Shots[s].Position = v.Position
+        Shots[s].Velocity = v.Velocity
+        Bodies.MoveTo(world, Shots[s].Body, v.Position)
+    }
+
+    -MirrorSkeleton(QuaxelWorld& world, HellfeatherBodyView v, uint32 tick)
+    {
+        int s = -1
+        for k : 0; k < Skeletons.Len; k++ { if Skeletons[k].NetId == v.NetId { s = (int)k } }
+        bool fresh = s < 0
+        if fresh {
+            HellfeatherSkeleton skel
+            int node = 0
+            int visual = 0
+            skel.Body = MakeSkeletonBody(world, v.Position, v.LookArg, node, visual)
+            skel.Node = node
+            skel.VisualNode = visual
+            skel.NetId = v.NetId
+            skel.Look = v.LookArg
+            skel.IsUnique = HellfeatherSkeletonLooks.Unique(v.LookArg)
+            skel.IsBird = HellfeatherSkeletonLooks.Bird(v.LookArg)
+            skel.IsBeast = HellfeatherSkeletonLooks.Beast(v.LookArg)
+            skel.Radius = HellfeatherSkeletonLooks.Radius(v.LookArg)
+            s = (int)(Skeletons += skel)
+            MirrorBodiesAdded++
+        }
+        Skeletons[s].MirrorSeenTick = tick
+        Skeletons[s].Health = v.Health
+        Skeletons[s].MaxHealth = v.MaxHealth
+        int body = Skeletons[s].Body
+        vec3 shown = Bodies.At(body)
+        if fresh || Math.Hypot(v.Position.X - shown.X, v.Position.Z - shown.Z) > HellfeatherSim.MirrorSnapDistance {
+            Skeletons[s].MirrorFrom = v.Position
+            Skeletons[s].MirrorBlend = 1.0
+            Bodies.MoveTo(world, body, v.Position)
+        } else {
+            Skeletons[s].MirrorFrom = shown
+            Skeletons[s].MirrorBlend = 0.0
+        }
+        Skeletons[s].MirrorTo = v.Position
+        Bodies.Face(world, body, v.Facing)
+        MirrorBodyPose(world, body, v)
+    }
+
+    -MirrorCrow(QuaxelWorld& world, HellfeatherBodyView v, uint32 tick)
+    {
+        int c = -1
+        for k : 0; k < Crows.Len; k++ { if Crows[k].NetId == v.NetId { c = (int)k } }
+        bool fresh = c < 0
+        if fresh {
+            HellfeatherCrow crow
+            int node = 0
+            int visual = 0
+            crow.Body = MakeCrowBody(world, v.Position, 0.0, node, visual)
+            crow.Node = node
+            crow.VisualNode = visual
+            crow.NetId = v.NetId
+            crow.Position = v.Position
+            c = (int)(Crows += crow)
+            MirrorBodiesAdded++
+        }
+        Crows[c].MirrorSeenTick = tick
+        Crows[c].Health = v.Health
+        Crows[c].MaxHealth = v.MaxHealth
+        vec3 shown = Crows[c].Position
+        if fresh || (v.Position - shown).Length() > HellfeatherSim.MirrorSnapDistance {
+            Crows[c].MirrorFrom = v.Position
+            Crows[c].MirrorBlend = 1.0
+            Crows[c].Position = v.Position
+            Bodies.MoveTo(world, Crows[c].Body, v.Position)
+        } else {
+            Crows[c].MirrorFrom = shown
+            Crows[c].MirrorBlend = 0.0
+        }
+        Crows[c].MirrorTo = v.Position
+        Bodies.Face(world, Crows[c].Body, v.Facing)
+        MirrorBodyPose(world, Crows[c].Body, v)
+    }
+
+    // Its clip clock as the server's, unless hers is within a couple of frames
+    // of it on the same clip (as MirrorPose does for enemies).
+    -MirrorBodyPose(QuaxelWorld& world, int body, HellfeatherBodyView v)
+    {
+        QuaxelAnimator pose = Bodies.PoseOf(body)
+        bool sameClip = pose.Clip == v.Clip
+        if sameClip && Math.Abs(pose.Frame - v.Frame) <= 2 && pose.Playing == v.Playing {
+            pose.Speed = v.Speed
+        } else {
+            pose.Clip = v.Clip
+            pose.Frame = v.Frame
+            pose.Elapsed = v.Elapsed
+            pose.Speed = v.Speed
+            pose.Playing = v.Playing
+            pose.Entered = sameClip
+        }
+        Bodies.SetPose(world, body, pose)
+    }
+
+    // Every part of the frame of tick has come: the bodies it did not name go.
+    // A skeleton that goes fell on the server (summons keep by her), and
+    // breaks apart as it did there.
+    -CompleteMirrorBodies(QuaxelWorld& world, uint32 tick)
+    {
+        for s : (int)Shots.Len - 1; s >= 0; s-- {
+            if Shots[s].MirrorSeenTick == tick { continue }
+            Bodies.Free(world, Shots[s].Body)
+            Shots -= [s]
+            MirrorBodiesRemoved++
+        }
+        for s : (int)Skeletons.Len - 1; s >= 0; s-- {
+            if Skeletons[s].MirrorSeenTick == tick { continue }
+            vec3 burstAt = Bodies.At(Skeletons[s].Body) + vec3(0.0, 0.35, 0.0)
+            ShowEffect(world, HellfeatherSkillArt.SkeletonBoneHit(true), burstAt, vec3(0.0, 1.0, 0.0))
+            ShowEffect(world, HellfeatherSkillArt.SkeletonSoulWisp(true), burstAt, vec3(0.0, 1.0, 0.0))
+            Bodies.Free(world, Skeletons[s].Body)
+            Skeletons -= [s]
+            MirrorBodiesRemoved++
+        }
+        for c : (int)Crows.Len - 1; c >= 0; c-- {
+            if Crows[c].MirrorSeenTick == tick { continue }
+            Bodies.Free(world, Crows[c].Body)
+            Crows -= [c]
+            MirrorBodiesRemoved++
+        }
+    }
+
+    // Every mirrored body goes at once (another stream).
+    ForgetMirroredBodies(QuaxelWorld& world)
+    {
+        for shot : Shots { Bodies.Free(world, shot.Body) }
+        Shots.Clear()
+        for skel : Skeletons { Bodies.Free(world, skel.Body) }
+        Skeletons.Clear()
+        for crow : Crows { Bodies.Free(world, crow.Body) }
+        Crows.Clear()
+    }
+
+    // Each step on her client: summons move on toward where the last frame put
+    // them (shots fly on by their speed, StepShots).
+    -StepMirroredBodies(QuaxelWorld& world, float deltaSeconds)
+    {
+        float step = deltaSeconds / HellfeatherSim.MirrorBlendSeconds
+        for s : 0; s < Skeletons.Len; s++ {
+            if Skeletons[s].MirrorBlend >= 1.0 { continue }
+            Skeletons[s].MirrorBlend = Math.Min(1.0, Skeletons[s].MirrorBlend + step)
+            Bodies.MoveTo(world, Skeletons[s].Body, Skeletons[s].MirrorFrom.Lerp(Skeletons[s].MirrorTo, Skeletons[s].MirrorBlend))
+        }
+        for c : 0; c < Crows.Len; c++ {
+            if Crows[c].MirrorBlend >= 1.0 { continue }
+            Crows[c].MirrorBlend = Math.Min(1.0, Crows[c].MirrorBlend + step)
+            Crows[c].Position = Crows[c].MirrorFrom.Lerp(Crows[c].MirrorTo, Crows[c].MirrorBlend)
+            Bodies.MoveTo(world, Crows[c].Body, Crows[c].Position)
+        }
+    }
+
+    // For tests: an enemy's shot, a skeleton raised from a corpse, a crow.
+    FireForTest(QuaxelWorld& world, vec3 from, vec3 direction, bool bolt, int kind) { Fire(world, from, direction, bolt, kind) }
+    RaiseForTest(QuaxelWorld& world, int corpse) { CastSummonSkeleton(world, corpse) }
+    SummonCrowForTest(QuaxelWorld& world) { CastSummonCrows(world) }
+}
+T{
+    // The server's shots and summons reach her client as bodies of the same
+    // look; her client runs none of their rules, makes none of its own, and
+    // lets each go when a whole frame leaves it out. Her hindrance is the
+    // server's too.
+    TheClientShowsTheServersShotsAndSummons()
+    {
+        QuaxelWorld world()
+        HellfeatherSim server()
+        server.GameNetRole = QuaxelNetRole.Server
+        server.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(server.Spawner.Load(world))
+        HellfeatherSim client()
+        client.GameNetRole = QuaxelNetRole.Client
+        client.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(client.Spawner.Load(world))
+        int a = server.SpawnTestEnemy(world, vec3(2.0, 0.0, 0.0))
+        int b = server.SpawnTestEnemy(world, vec3(-2.0, 0.0, 0.0))
+        for e : 0; e < server.Spawner.Encounters.Len; e++ { T.IsTrue(server.ShowEnemyForTest(world, e)) }
+        server.Enemies[b].Health = 0
+        server.FireForTest(world, vec3(2.0, 0.0, 0.0), vec3(-1.0, 0.0, 0.0), true, server.Enemies[a].Kind)
+        server.RaiseForTest(world, b)
+        server.SummonCrowForTest(world)
+        T.AreEqual(server.Shots.Len, (long)1)
+        T.AreEqual(server.Skeletons.Len, (long)1)
+        T.AreEqual(server.Crows.Len, (long)1)
+        T.IsTrue(server.Shots[0].NetId != (uint32)0 && server.Skeletons[0].NetId != server.Crows[0].NetId)
+        server.Hindrance.Slow(2.0, 40)
+        server.Hindrance.Root(1.5)
+
+        QuaxelGameDatagram [] frame
+        T.AreEqual(server.WriteActorFrame((uint32)1, (uint32)3, vec3(0.0, 0.0, 0.0), 50.0, (uint16)0, frame), 1)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 1)
+        T.AreEqual(client.MirrorRefusedParts, 0)
+        T.AreEqual(client.Shots.Len, (long)1)
+        T.AreEqual(client.Skeletons.Len, (long)1)
+        T.AreEqual(client.Crows.Len, (long)1)
+        T.AreEqual(client.MirrorBodiesAdded, 3)
+        T.AreEqual(client.Shots[0].NetId, server.Shots[0].NetId)
+        T.IsTrue(client.Shots[0].Bolt)
+        T.IsTrue(client.Shots[0].Velocity.X (0.01)== server.Shots[0].Velocity.X)
+        T.AreEqual(client.Skeletons[0].NetId, server.Skeletons[0].NetId)
+        T.AreEqual(client.Skeletons[0].Look, server.Skeletons[0].Look)
+        T.AreEqual(client.Skeletons[0].Health, server.Skeletons[0].Health)
+        T.AreEqual(client.Crows[0].MaxHealth, server.Crows[0].MaxHealth)
+        T.AreEqual(client.Hindrance.SlowPercent, 40)
+        T.IsTrue(client.Hindrance.RootSeconds (0.01)== 1.5)
+
+        // Her client's shot flies on by its speed; her summons stand where
+        // the frame put them, running nothing of their own.
+        vec3 shotBefore = client.Shots[0].Position
+        vec3 skelBefore = client.Bodies.At(client.Skeletons[0].Body)
+        for n : 0; n < 6; n++ {
+            client.UpdateEnemiesForTest(world, 1.0 / 60.0)
+            client.StepShots(world, 1.0 / 60.0)
+        }
+        T.IsTrue(client.Shots[0].Position.X < shotBefore.X)
+        vec3 skelAfter = client.Bodies.At(client.Skeletons[0].Body)
+        T.IsTrue(skelAfter.X (0.001)== skelBefore.X)
+        T.AreEqual(client.Shots.Len, (long)1)
+        // Her client summons none of its own.
+        client.SummonCrowForTest(world)
+        T.AreEqual(client.Crows.Len, (long)1)
+
+        // The skeleton is hurt and the shot is gone on the server: the next
+        // whole frame says so.
+        server.Skeletons[0].Health = 3
+        server.Bodies.Free(world, server.Shots[0].Body)
+        server.Shots.Clear()
+        T.AreEqual(server.WriteActorFrame((uint32)1, (uint32)6, vec3(0.0, 0.0, 0.0), 50.0, (uint16)0, frame), 1)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 1)
+        T.AreEqual(client.Shots.Len, (long)0)
+        T.AreEqual(client.Skeletons[0].Health, 3)
+        T.AreEqual(client.MirrorBodiesRemoved, 1)
+
+        // Another stream: every body goes with the old one.
+        T.AreEqual(server.WriteActorFrame((uint32)2, (uint32)1, vec3(0.0, 0.0, 0.0), 0.1, (uint16)0, frame), 1)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 1)
+        T.AreEqual(client.Skeletons.Len, (long)0)
+        T.AreEqual(client.Crows.Len, (long)0)
+    }
+
+    // A frame of many enemies and bodies splits into parts by bytes, and her
+    // client takes every one of them.
+    AFrameOfEnemiesAndBodiesSplitsByBytes()
+    {
+        QuaxelWorld world()
+        HellfeatherSim server()
+        server.GameNetRole = QuaxelNetRole.Server
+        server.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(server.Spawner.Load(world))
+        HellfeatherSim client()
+        client.GameNetRole = QuaxelNetRole.Client
+        client.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(client.Spawner.Load(world))
+        for n : 0; n < 40; n++ { server.SpawnTestEnemy(world, vec3((float)(n % 8) * 1.5, 0.0, (float)(n / 8) * 1.5)) }
+        for e : 0; e < server.Spawner.Encounters.Len; e++ { T.IsTrue(server.ShowEnemyForTest(world, e)) }
+        for n : 0; n < 30; n++ { server.FireForTest(world, vec3((float)n * 0.3, 0.0, -2.0), vec3(0.0, 0.0, 1.0), n % 2 == 0, server.Enemies[0].Kind) }
+        QuaxelGameDatagram [] frame
+        int parts = server.WriteActorFrame((uint32)1, (uint32)3, vec3(0.0, 0.0, 0.0), 60.0, (uint16)0, frame)
+        T.IsTrue(parts >= 3)
+        for p : 0; p < frame.Len; p++ { T.IsTrue(frame[p].Length <= QuaxelGameDatagram.MaxPayload) }
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), parts)
+        T.AreEqual(client.MirrorEnemiesAdded, 40)
+        T.AreEqual(client.Shots.Len, (long)30)
+        T.AreEqual(client.MirrorFrames, 1)
+    }
+}

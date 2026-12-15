@@ -1,0 +1,260 @@
+// What a slain enemy drops, as a rule on the shared enemy table
+// (Multiplayer.md section 13, RollLoot). The rolls come from whoever owns the
+// stream: offline the game borrows the authority's (LendRolls / KeepRolls),
+// online the server runs the same rule on its own. The game only lays the
+// drops on the ground around the corpse.
+
+// Everything about a kill that its loot depends on.
+HellfeatherLootRequest
+{
+    int Kind = -1
+    // The area level the drops are chosen for.
+    int Level
+    // The area's loot table, for gear the enemy's own table lacks.
+    int AreaTable
+    // Its loot already fell (a second fall, or a freed bearer).
+    bool LootDone
+    // A movie script's promised drop.
+    bool HasShotDrop
+    HellfeatherItems ShotDrop = HellfeatherItems.None
+    HellfeatherRarity ShotDropRarity
+    bool ShotDropOnly
+    // Quest items she already has, which do not drop again.
+    HellfeatherItems [8] Held
+    int HeldCount
+
+    Hold(HellfeatherItems item)
+    {
+        if HeldCount >= 8 { return }
+        Held[HeldCount] = item
+        HeldCount++
+    }
+
+    bool Holds(HellfeatherItems item)
+    {
+        for n : 0; n < HeldCount; n++ {
+            if Held[n] == item { return true }
+        }
+        return false
+    }
+}
+
+// One drop: an item and its mods, or coins (Item Gold, Amount coins).
+// Plain drops (potions) carry no mods at all.
+HellfeatherLootDrop
+{
+    HellfeatherItems Item = HellfeatherItems.None
+    HellfeatherItemMods Mods
+    int Amount
+    bool Plain
+}
+
+// The drops of one kill, in the order they were rolled.
+HellfeatherLoot
+{
+    HellfeatherLootDrop [] Drops
+    // Whether the enemy's loot is now spent, so it never drops twice.
+    bool Dropped
+
+    AddWith(HellfeatherItems item, HellfeatherItemMods mods)
+    {
+        HellfeatherLootDrop drop
+        drop.Item = item
+        drop.Mods = mods
+        Drops += drop
+    }
+
+    AddGold(int amount)
+    {
+        HellfeatherLootDrop drop
+        drop.Item = HellfeatherItems.Gold
+        drop.Amount = amount
+        Drops += drop
+    }
+
+    AddPlain(HellfeatherItems item)
+    {
+        HellfeatherLootDrop drop
+        drop.Item = item
+        drop.Plain = true
+        Drops += drop
+    }
+}
+
+EnemyTable
+{
+    // One roll of a loot table among the items that drop at an area level.
+    HellfeatherItems RollLootWith(int loot, int level, QuaxelRandom& rolls)
+    {
+        if rolls.Unit() >= Loots[loot].Chance { return HellfeatherItems.None }
+        return PickLootWith(loot, level, rolls)
+    }
+
+    // An item from a loot table at an area level, without its chance of nothing.
+    HellfeatherItems PickLootWith(int loot, int level, QuaxelRandom& rolls)
+    {
+        int first = Loots[loot].FirstItem
+        int total = 0
+        for i : first; i < first + Loots[loot].ItemCount; i++ {
+            if LootItems[i].Fits(level) { total += LootItems[i].Weight }
+        }
+        if total == 0 { return HellfeatherItems.None }
+        int roll = rolls.Below(total)
+        for i : first; i < first + Loots[loot].ItemCount; i++ {
+            if !LootItems[i].Fits(level) { continue }
+            roll -= LootItems[i].Weight
+            if roll < 0 { return LootItems[i].Item }
+        }
+        return HellfeatherItems.None
+    }
+
+    // The coins that come with a successful roll of a loot table, or 0.
+    int RollGoldWith(int loot, QuaxelRandom& rolls)
+    {
+        if rolls.Unit() >= Loots[loot].GoldChance { return 0 }
+        return Loots[loot].MinGold + rolls.Below(Loots[loot].MaxGold - Loots[loot].MinGold + 1)
+    }
+
+    // A slain enemy's loot. Stronger ranks give more on top of their table:
+    // magic one supportive drop (coins or a potion); rare at least one piece
+    // of gear, likelier magic or rare, and two supportive drops; unique at
+    // least two pieces, likelier still, and four; a final boss at least three
+    // at the best odds and nothing supportive.
+    HellfeatherLoot RollKillLoot(HellfeatherLootRequest request, QuaxelRandom& rolls)
+    {
+        HellfeatherLoot loot
+        if request.LootDone || request.Kind < 0 || request.Kind >= Kinds.Len { return loot }
+        // A movie script can promise a drop (spawn ... drops rare iron helm).
+        if request.HasShotDrop {
+            mods : HellfeatherItemMods.RollAs(request.ShotDrop, request.ShotDropRarity, rolls.Below(1000000))
+            mods.Unidentified = HellfeatherItemMods.DropsUnidentified(mods.Rarity)
+            loot.AddWith(request.ShotDrop, mods)
+            if request.ShotDropOnly {
+                loot.Dropped = true
+                return loot
+            }
+        }
+        int own = Kinds[request.Kind].LootIndex
+        HellfeatherEnemyRank rank = Kinds[request.Kind].Rank
+        bool final = HellfeatherDrops.IsFinalBoss(Kinds[request.Kind].Name)
+        int wantGear = HellfeatherDrops.GearAtLeast(rank, final)
+        int support = HellfeatherDrops.SupportDrops(rank, final)
+        float boost = HellfeatherDrops.RarityBoost(rank, final)
+        if own < 0 && wantGear == 0 && support == 0 { return loot }
+        loot.Dropped = true
+        int level = request.Level
+        int gear = 0
+        if own >= 0 {
+            HellfeatherItems [] quest
+            for roll : 0; roll < Loots[own].Rolls; roll++ {
+                item : RollLootWith(own, level, rolls)
+                if item == HellfeatherItems.None || request.Holds(item) { continue }
+                // One of a quest item per kill, too.
+                if HellfeatherItems.IsQuest(item) {
+                    bool again = false
+                    for dropped : quest {
+                        if dropped == item { again = true }
+                    }
+                    if again { continue }
+                    quest += item
+                }
+                if AddFound(loot, item, boost, rolls) { gear++ }
+                int gold = RollGoldWith(own, rolls)
+                if gold > 0 { loot.AddGold(gold) }
+            }
+        }
+        // Pieces of gear up to the rank's least, from its own table and then,
+        // if that has too little gear, from the area's.
+        int from = own >= 0 ? own | request.AreaTable
+        for tries : 0; tries < 60 && gear < wantGear; tries++ {
+            if tries == 20 { from = request.AreaTable }
+            item : PickLootWith(from, level, rolls)
+            if item == HellfeatherItems.None || HellfeatherItemMods.GroupOf(item) == HellfeatherModGroup.None || request.Holds(item) { continue }
+            if AddFound(loot, item, boost, rolls) { gear++ }
+        }
+        for n : 0; n < support; n++ { AddSupport(loot, level, rolls) }
+        return loot
+    }
+
+    // One dropped item, its mods rolled at the boost. True when it is gear.
+    -bool AddFound(HellfeatherLoot& loot, HellfeatherItems item, float boost, QuaxelRandom& rolls)
+    {
+        mods : HellfeatherItemMods.RollBoosted(item, (uint)rolls.Below(2147483647), boost)
+        mods.Unidentified = HellfeatherItemMods.DropsUnidentified(mods.Rarity)
+        if HellfeatherItems.IsArrow(item) {
+            mods.Clear()
+            mods.Stack = 15 + rolls.Below(HellfeatherArrows.Stack - 14)
+        }
+        loot.AddWith(item, mods)
+        return HellfeatherItemMods.GroupOf(item) != HellfeatherModGroup.None
+    }
+
+    // A supportive drop: coins, more in harder places, or a potion.
+    -AddSupport(HellfeatherLoot& loot, int level, QuaxelRandom& rolls)
+    {
+        if rolls.Unit() < 0.5 {
+            loot.AddGold(15 + Math.Max(1, level) * 8 + rolls.Below(25))
+            return
+        }
+        loot.AddPlain(rolls.Unit() < 0.65 ? HellfeatherItems.HealthPotion | HellfeatherItems.ManaPotion)
+    }
+
+    // Black feathers from a slain bird of the Moult: now and then from a
+    // common one, always from the strong, and one more in a Featherfall.
+    // 0 for none.
+    int RollKillFeathers(int kind, bool featherfall, QuaxelRandom& rolls)
+    {
+        if kind < 0 || kind >= Kinds.Len { return 0 }
+        int most = Kinds[kind].Feathers
+        if most <= 0 { return 0 }
+        bool common = Kinds[kind].Rank == HellfeatherEnemyRank.Normal
+        if common && !featherfall && rolls.Unit() >= HellfeatherFeatherfall.DropChance { return 0 }
+        int amount = 1 + rolls.Below(most)
+        if common { amount = Math.Min(amount, 2) }
+        if featherfall { amount += 1 }
+        return amount
+    }
+}
+T{
+    // The rule rolls only from the stream it is given: the same stream gives
+    // the same drops.
+    KillLootRepeatsFromTheSameStream()
+    {
+        HellfeatherEnemySpawner spawner
+        spawner.Data = HellfeatherEnemyData.Build()
+        QuaxelWorld world()
+        T.IsTrue(spawner.Load(world))
+        HellfeatherLootRequest request
+        request.Kind = spawner.Table.KindNamed("Mardra")
+        T.IsTrue(request.Kind >= 0)
+        request.Level = 5
+        request.AreaTable = 0
+        QuaxelRandom a
+        a.Begin((uint)9)
+        QuaxelRandom b
+        b.Begin((uint)9)
+        first : spawner.Table.RollKillLoot(request, a)
+        again : spawner.Table.RollKillLoot(request, b)
+        T.IsTrue(first.Dropped)
+        T.IsTrue(first.Drops.Len > (long)0)
+        T.AreEqual(first.Drops.Len, again.Drops.Len)
+        for n : 0; n < first.Drops.Len; n++ {
+            T.AreEqual(first.Drops[n].Item, again.Drops[n].Item)
+            T.AreEqual(first.Drops[n].Mods.Rarity, again.Drops[n].Mods.Rarity)
+            T.AreEqual(first.Drops[n].Amount, again.Drops[n].Amount)
+        }
+        // A spent enemy drops nothing.
+        request.LootDone = true
+        none : spawner.Table.RollKillLoot(request, a)
+        T.AreEqual(none.Drops.Len, (long)0)
+    }
+
+    // Quest items she holds are left out of the roll.
+    HeldQuestItemsDoNotDrop()
+    {
+        HellfeatherLootRequest request
+        request.Hold(HellfeatherItems.TitheLedger)
+        T.IsTrue(request.Holds(HellfeatherItems.TitheLedger))
+        T.IsFalse(request.Holds(HellfeatherItems.LisesFile))
+    }
+}

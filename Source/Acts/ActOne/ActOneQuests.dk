@@ -257,7 +257,7 @@ HellfeatherQuests
     }
 }
 
-HellfeatherGame : QuaxelGameInstance
+HellfeatherSim
 {
     // Whether one of Act I's people or things has something new to say.
     bool NewsActOne(int spot)
@@ -279,7 +279,89 @@ HellfeatherGame : QuaxelGameInstance
         if People.Spots[spot].Kind == HellfeatherSpotKind.Pedestal { return q.Millrace == 3 }
         return false
     }
+}
 
+HellfeatherSim
+{
+    // A kill that counts toward Act I's quests: ducks off the Ford, Old
+    // Greyneck, and Mardra.
+    CountActOneKill(QuaxelWorld& world, int i)
+    {
+        if Enemies[i].Move == HellfeatherMove.Brood {
+            Quests.Millrace = Math.Max(Quests.Millrace, 3)
+            int pedestal = People.FindKind(HellfeatherSpotKind.Pedestal, HellfeatherRealm.UndercroftDeep)
+            if pedestal >= 0 { People.Spots[pedestal].Shown = true }
+            Banner.Show("Mardra falls. Her ring cracks", 3.5)
+            return
+        }
+        if Spawner.Table.Kinds[Enemies[i].Kind].Name == "OldGreyneck" {
+            Quests.GreyneckSlain = true
+            Banner.Show("Old Greyneck is dead", 3.0)
+        }
+        if Quests.Ford == 1 && Spawner.Table.Kinds[Enemies[i].Kind].Feathers > 0 && ZoneOf(i) == HellfeatherZone.FordRoad { Quests.DucksCleared++ }
+    }
+}
+
+HellfeatherSim
+{
+    // A Hollowed Bearer let out of its frame: worth more than killing it.
+    -FreeBearer(QuaxelWorld& world, int spot)
+    {
+        if spot < 0 || spot >= People.Spots.Len { return }
+        int i = People.Spots[spot].Enemy
+        if !EnemiesRunHere() || i < 0 || i >= Enemies.Len || Enemies[i].Health <= 0 { return }
+        Enemies[i].Health = 0
+        Enemies[i].Freed = true
+        Enemies[i].LootDropped = true
+        EnemyPlay(world, i, "death")
+        EarnEnemy(world, i, true)
+        Quests.BearersFreed++
+        People.Spots[spot].Shown = false
+    }
+
+    // Moves Act I's quests along on what happened in the world this step: the
+    // ambush and the raid cleared, and the bearer spot following the nearest
+    // chained bearer.
+    StepActOne(QuaxelWorld& world)
+    {
+        if Quests.Rooms == 3 && FightWon(HellfeatherQuestFight.Ambush) {
+            Quests.Rooms = 4
+            SignalFightWon(HellfeatherQuestFight.Ambush)
+            EarnEvent(world, HellfeatherQuestEvent.AmbushWon)
+            Banner.Show("Rooms Remember: done", 3.0)
+        }
+        if Quests.Dark == 1 && FightWon(HellfeatherQuestFight.Raid) {
+            Quests.Dark = 2
+            SignalFightWon(HellfeatherQuestFight.Raid)
+            Banner.Show("The raiders are down. Moth is waiting", 3.0)
+        }
+        // The Bearer spot follows the nearest chained bearer beside her.
+        int bearerSpot = People.FindKind(HellfeatherSpotKind.Bearer, Terrain.Realm)
+        if bearerSpot >= 0 {
+            vec3 player = PlayerPlace.Position
+            int nearest = -1
+            float best = 2.6
+            for i : 0; i < Enemies.Len; i++ {
+                if !Enemies[i].Awake || Enemies[i].Health <= 0 || Enemies[i].Move != HellfeatherMove.Chained { continue }
+                vec3 at = Enemies[i].Place.Position
+                float gap = Math.Hypot(at.X - player.X, at.Z - player.Z)
+                if gap < best {
+                    best = gap
+                    nearest = i
+                }
+            }
+            People.Spots[bearerSpot].Shown = nearest >= 0
+            People.Spots[bearerSpot].Enemy = nearest
+            if nearest >= 0 {
+                vec3 at = Enemies[nearest].Place.Position
+                People.Spots[bearerSpot].Feet = vec3(at.X, at.Y - Enemies[nearest].Radius, at.Z)
+            }
+        }
+    }
+}
+
+HellfeatherSim
+{
     // A click on one of Act I's things within reach: the garret's locked door,
     // the millrace hatch and the stairs below it, bearers, Jessa's desk and
     // boots, Mardra's pedestal and the child beside it, and the mill's portal.
@@ -545,70 +627,57 @@ HellfeatherGame : QuaxelGameInstance
         }
         EndTalk(person, forced)
     }
+}
 
-    // Carries out one of Act I's replies.
-    -AnswerActOne(QuaxelWorld& world, HellfeatherReply reply, int spot)
+HellfeatherSim
+{
+    // Carries out one of Act I's replies. True when it was one. What she sees
+    // of Jessa's death goes through ShowJessaDying; the rest is the story's,
+    // the same on the server's copy of her (Replies.dk).
+    bool AnswerActOne(QuaxelWorld& world, HellfeatherReply reply, int spot)
     {
-        vec3 player = world.GetPosition(PlayerNode)
+        vec3 player = PlayerPlace.Position
         if reply == HellfeatherReply.TakeCommission {
             Quests.Moult = 1
-            Inventory.Items.Gold += 25
+            EarnReply(world, reply)
             Banner.Show("The Dead Woman's Reason", 3.0)
         } else if reply == HellfeatherReply.GoToJessa {
             Quests.Moult = 2
         } else if reply == HellfeatherReply.JessaDies {
             Quests.Moult = 3
             Quests.TitheMark = true
-            // She lets go and dies, and the mark takes in Wren's arm.
+            // She lets go and dies, and the mark takes in Wren's arm, which
+            // holds her in pain while it lasts.
             int jessa = People.FindPerson(HellfeatherPerson.Jessa)
             if jessa >= 0 {
                 People.Spots[jessa].Title = "Jessa Brune, dead"
                 People.Spots[jessa].Rest = "dead"
-                if People.Spots[jessa].Visual != 0 { world.PlayClip(People.Spots[jessa].Visual, "death") }
             }
-            TakeMark(world)
+            MarkSeconds = HellfeatherMark.PainSeconds
             Banner.Show("The Tithe-mark lives in you now", 3.5)
-            GainExperience(60)
-            // In the close-up she dies before Wren's eyes, and the mark takes
-            // there, before the conversation lets her go.
-            if CloseUp.Shown && spot >= 0 {
-                CloseUp.ThemRest = "dead"
-                CloseUp.PlayThem(world, "death")
-                CloseUp.Mark(world)
-                SetMarkLight(world, 0.0)
-                Talk.Begin("Jessa Brune", spot, true)
-                Talk.Narrate("Her grip tightens once, hard enough to bruise, and lets go. Her hand falls open on the blanket.")
-                Talk.Narrate("Under your skin the silver goes on burning, a lattice from wrist to elbow, long after she is still.")
-                Talk.Offer("...", HellfeatherReply.Leave)
-            }
+            EarnReply(world, reply)
+            ShowJessaDying(world, jessa, spot)
         } else if reply == HellfeatherReply.MatthewPays || reply == HellfeatherReply.MatthewPaysCleave || reply == HellfeatherReply.MatthewPaysDash || reply == HellfeatherReply.MatthewPaysWarCry {
-            if reply == HellfeatherReply.MatthewPaysCleave { Give(world, HellfeatherItems.RuneCleave) }
-            if reply == HellfeatherReply.MatthewPaysDash { Give(world, HellfeatherItems.RuneDash) }
-            if reply == HellfeatherReply.MatthewPaysWarCry { Give(world, HellfeatherItems.RuneWarCry) }
-            // From the conversation: the three runes wait in the reward window.
-            if reply == HellfeatherReply.MatthewPays { OfferReward(HellfeatherPerson.Matthew, HellfeatherItems.RuneCleave, HellfeatherItems.RuneDash, HellfeatherItems.RuneWarCry, true) }
+            // The rune she chose, or from the conversation all three waiting in
+            // the reward window, with Matthew's pay (HellfeatherGrantRules).
+            EarnReply(world, reply)
             Quests.Moult = 4
             Quests.Rooms = Math.Max(Quests.Rooms, 1)
-            Inventory.Items.Gold += 25
-            GainExperience(100)
             Banner.Show("Jessa's garret is open above Pell's", 3.0)
         } else if reply == HellfeatherReply.TakeBounty {
             Quests.Ford = 1
             Banner.Show("Feathers on the Ford", 3.0)
         } else if reply == HellfeatherReply.ClaimBounty {
             Quests.ReevePaid = true
-            Inventory.Items.Gold += 80
-            GainExperience(60)
+            EarnReply(world, reply)
             if Quests.FeathersGiven { Quests.Ford = 2 }
         } else if reply == HellfeatherReply.GiveFeathers {
-            Inventory.Items.TakeStack(HellfeatherItems.BlackFeather, HellfeatherQuests.FeathersWanted)
             Quests.FeathersGiven = true
-            OfferReward(HellfeatherPerson.Edda, HellfeatherItems.EddasQuillCharm, HellfeatherItems.None, HellfeatherItems.None, false)
-            GainExperience(60)
+            EarnReply(world, reply)
             if Quests.ReevePaid { Quests.Ford = 2 }
         } else if reply == HellfeatherReply.SearchGarret {
             Quests.Rooms = 2
-            Give(world, HellfeatherItems.BlackHoney)
+            EarnReply(world, reply)
             int vale = People.FindPerson(HellfeatherPerson.Vale)
             if vale >= 0 {
                 People.Spots[vale].Shown = true
@@ -628,8 +697,7 @@ HellfeatherGame : QuaxelGameInstance
         } else if reply == HellfeatherReply.TakeThimble {
             Quests.Seamstress = 1
             Quests.SeveringKnown = true
-            OfferReward(HellfeatherPerson.Marra, HellfeatherItems.MarrasThimble, HellfeatherItems.None, HellfeatherItems.None, false)
-            GainExperience(80)
+            EarnReply(world, reply)
         } else if reply == HellfeatherReply.MothRaid {
             Quests.Dark = 1
             int raid = HellfeatherQuestFight.Raid
@@ -645,7 +713,7 @@ HellfeatherGame : QuaxelGameInstance
         } else if reply == HellfeatherReply.TakeKey {
             Quests.Dark = 3
             Banner.Show("The grey ring is yours", 2.5)
-            GainExperience(120)
+            EarnReply(world, reply)
             int vale = People.FindPerson(HellfeatherPerson.Vale)
             if vale >= 0 { People.Spots[vale].Shown = false }
         } else if reply == HellfeatherReply.TakeBoots {
@@ -653,7 +721,7 @@ HellfeatherGame : QuaxelGameInstance
             Quests.BootsTaken = true
             int boots = People.FindKind(HellfeatherSpotKind.Boots, HellfeatherRealm.Garret)
             if boots >= 0 { People.Spots[boots].Shown = false }
-            Give(world, HellfeatherItems.JessasWaterwalkers)
+            EarnReply(world, reply)
         } else if reply == HellfeatherReply.Hoard {
             OpenShop(HellfeatherMerchant.Ravens)
         } else if reply == HellfeatherReply.OpenMillrace {
@@ -662,9 +730,7 @@ HellfeatherGame : QuaxelGameInstance
         } else if reply == HellfeatherReply.Sever {
             Quests.Millrace = 4
             if spot >= 0 && spot < People.Spots.Len { SeveringBlast(world, People.Spots[spot].Feet) }
-            Give(world, HellfeatherItems.RuneDash)
-            Give(world, HellfeatherItems.MardrasRingShards)
-            GainExperience(300)
+            EarnReply(world, reply)
             int lise = People.FindPerson(HellfeatherPerson.Lise)
             if lise >= 0 { People.Spots[lise].Shown = true }
             // The wire's light opens a way out, up to the mill.
@@ -680,77 +746,9 @@ HellfeatherGame : QuaxelGameInstance
             Talk.Offer("Follow the road north (Act II)", HellfeatherReply.Interlude)
         } else if reply == HellfeatherReply.FreeBearer {
             FreeBearer(world, spot)
+        } else {
+            return false
         }
-    }
-
-    // A Hollowed Bearer let out of its frame: worth more than killing it.
-    -FreeBearer(QuaxelWorld& world, int spot)
-    {
-        if spot < 0 || spot >= People.Spots.Len { return }
-        int i = People.Spots[spot].Enemy
-        if i < 0 || i >= Enemies.Len || Enemies[i].Health <= 0 { return }
-        Enemies[i].Health = 0
-        Enemies[i].Freed = true
-        Enemies[i].LootDropped = true
-        world.PlayClip(Enemies[i].VisualNode, "death")
-        GainExperience(Spawner.Table.Kinds[Enemies[i].Kind].Experience * 2)
-        Quests.BearersFreed++
-        People.Spots[spot].Shown = false
-    }
-
-    // Moves Act I's quests along on what happened in the world this step: the
-    // ambush and the raid cleared, and the bearer spot following the nearest
-    // chained bearer.
-    StepActOne(QuaxelWorld& world)
-    {
-        if Quests.Rooms == 3 && FightWon(HellfeatherQuestFight.Ambush) {
-            Quests.Rooms = 4
-            GainExperience(120)
-            Banner.Show("Rooms Remember: done", 3.0)
-        }
-        if Quests.Dark == 1 && FightWon(HellfeatherQuestFight.Raid) {
-            Quests.Dark = 2
-            Banner.Show("The raiders are down. Moth is waiting", 3.0)
-        }
-        // The Bearer spot follows the nearest chained bearer beside her.
-        int bearerSpot = People.FindKind(HellfeatherSpotKind.Bearer, Terrain.Realm)
-        if bearerSpot >= 0 {
-            vec3 player = world.GetPosition(PlayerNode)
-            int nearest = -1
-            float best = 2.6
-            for i : 0; i < Enemies.Len; i++ {
-                if !Enemies[i].Awake || Enemies[i].Health <= 0 || Enemies[i].Move != HellfeatherMove.Chained { continue }
-                vec3 at = world.GetPosition(Enemies[i].Node)
-                float gap = Math.Hypot(at.X - player.X, at.Z - player.Z)
-                if gap < best {
-                    best = gap
-                    nearest = i
-                }
-            }
-            People.Spots[bearerSpot].Shown = nearest >= 0
-            People.Spots[bearerSpot].Enemy = nearest
-            if nearest >= 0 {
-                vec3 at = world.GetPosition(Enemies[nearest].Node)
-                People.Spots[bearerSpot].Feet = vec3(at.X, at.Y - Enemies[nearest].Radius, at.Z)
-            }
-        }
-    }
-
-    // A kill that counts toward Act I's quests: ducks off the Ford, Old
-    // Greyneck, and Mardra.
-    CountActOneKill(QuaxelWorld& world, int i)
-    {
-        if Enemies[i].Move == HellfeatherMove.Brood {
-            Quests.Millrace = Math.Max(Quests.Millrace, 3)
-            int pedestal = People.FindKind(HellfeatherSpotKind.Pedestal, HellfeatherRealm.UndercroftDeep)
-            if pedestal >= 0 { People.Spots[pedestal].Shown = true }
-            Banner.Show("Mardra falls. Her ring cracks", 3.5)
-            return
-        }
-        if Spawner.Table.Kinds[Enemies[i].Kind].Name == "OldGreyneck" {
-            Quests.GreyneckSlain = true
-            Banner.Show("Old Greyneck is dead", 3.0)
-        }
-        if Quests.Ford == 1 && Spawner.Table.Kinds[Enemies[i].Kind].Feathers > 0 && ZoneOf(i) == HellfeatherZone.FordRoad { Quests.DucksCleared++ }
+        return true
     }
 }

@@ -1,0 +1,290 @@
+
+// Tests of the whole game, kept beside it.
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+}
+T{
+    VelocityAcceleratesDeceleratesAndTriggersTurn180OnReversal()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.W, true)
+        // First step accelerates smoothly rather than snapping instantly to max speed.
+        game.Simulate(world, input, 1)
+        float speedAfter1 = game.Controllers[0].Anim.CurrentSpeed()
+        T.IsTrue(speedAfter1 > 0.1 && speedAfter1 < game.PlayerSpeed() * 0.5)
+        // Sustained input reaches full cruise speed and runs.
+        game.Simulate(world, input, 20)
+        T.IsTrue(Math.Abs(game.Controllers[0].Anim.CurrentSpeed() - game.PlayerSpeed()) < 0.05)
+        T.AreEqual(world.CurrentClipName(game.Controllers[0].VisualNode), "run")
+        // Sharp 180-deg reversal (W -> S) triggers turn_180 pivot clip.
+        input.SetDown(QuaxelKey.W, false)
+        input.SetDown(QuaxelKey.S, true)
+        game.Simulate(world, input, 1)
+        T.AreEqual(world.CurrentClipName(game.Controllers[0].VisualNode), "turn_180")
+        // Releasing input decelerates smoothly to rest and returns to idle.
+        input.Clear()
+        game.Simulate(world, input, 30)
+        T.AreEqual(game.Controllers[0].Anim.CurrentSpeed(), 0.0)
+        T.AreEqual(world.CurrentClipName(game.Controllers[0].VisualNode), "idle")
+    }
+
+    SplitRigTwistsUpTo45DegreesAndStrafesOrBackpedalsBeyond45()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.W, true)
+        game.Simulate(world, input, 20)
+        vec3 moveDir = HellfeatherMovement.Direction(world.GetCamera(game.CameraNode), input)
+        int lower = game.Controllers[0].VisualNode
+        int upper = game.Controllers[0].UpperVisualNode
+
+        // Aim 30 deg left (within +-45 deg): legs keep running forward, upper twists ~+30 deg.
+        vec3 aim30 = QuaxelAngle.TurnLeftXZ(moveDir, 30.0 * QuaxelAngle.DegToRad)
+        game.HasMouseAimOverride = true
+        game.MouseAimOverride = aim30
+        game.RequestSlot(HellfeatherActionSlot.Left)
+        game.Simulate(world, input, 4)
+        T.AreEqual(world.CurrentClipName(upper), "attack")
+        T.AreEqual(world.CurrentClipName(lower), "run")
+        T.IsTrue(game.Controllers[0].Anim.UpperTwist > 0.35 && game.Controllers[0].Anim.UpperTwist <= HellfeatherLocomotionConfig.MaxUpperTwistRad + 0.001)
+        T.IsTrue(game.PlayerAimFacing(world).Dot(aim30) > 0.96)
+
+        // Aim 180 deg behind while running forward: upper twist clamps to +-45 deg,
+        // lower body rotates toward mouse, and legs transition to walk_back/strafe.
+        game.Simulate(world, input, 35)
+        vec3 aimBack = moveDir * -1.0
+        game.MouseAimOverride = aimBack
+        game.RequestSlot(HellfeatherActionSlot.Left)
+        game.Simulate(world, input, 14)
+        T.IsTrue(Math.Abs(game.Controllers[0].Anim.UpperTwist) <= HellfeatherLocomotionConfig.MaxUpperTwistRad + 0.001)
+        string kiteClip = world.CurrentClipName(lower)
+        T.IsTrue(kiteClip == "walk_back" || kiteClip == "strafe_l" || kiteClip == "strafe_r")
+        T.IsTrue(game.PlayerAimFacing(world).Dot(aimBack) > 0.9)
+    }
+
+    MeleeAttackAndDashAimTowardMouseInsteadOfNearestEnemy()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        vec3 origin = game.PlayerPlace.Position
+        // Enemy behind (at -X), mouse aiming +X: basic Attack misses enemy behind.
+        int behindIdx = 0
+        QuaxelTransform behindPose = game.Enemies[behindIdx].Place
+        behindPose.Position = vec3(origin.X - 1.1, game.Enemies[behindIdx].Radius, origin.Z)
+        game.PlaceEnemy(world, behindIdx, behindPose)
+        int frontIdx = (int)game.Enemies.Len
+        game.AddScripted(world, "EvilDuck", origin.X + 1.1, origin.Z)
+        int behindHp = game.Enemies[behindIdx].Health
+        int frontHp = game.Enemies[frontIdx].Health
+
+        game.HasMouseAimOverride = true
+        game.MouseAimOverride = vec3(1.0, 0.0, 0.0)
+        QuaxelInputState input
+        game.RequestSlot(HellfeatherActionSlot.Left)
+        game.Simulate(world, input, 20)
+        // Enemy in front of mouse is struck; enemy behind is untouched.
+        T.IsTrue(game.Enemies[frontIdx].Health < frontHp)
+        T.AreEqual(game.Enemies[behindIdx].Health, behindHp)
+
+        // Dash aims toward mouse even when WASD is held in another direction.
+        game.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        game.Actions.Slots.Assign(HellfeatherActionSlot.F, HellfeatherAction.Dash)
+        game.MouseAimOverride = vec3(0.0, 0.0, 1.0)
+        vec3 dashStart = game.PlayerPlace.Position
+        input.SetDown(QuaxelKey.A, true)
+        game.RequestSlot(HellfeatherActionSlot.F)
+        vec3 dashEnd = game.Simulate(world, input, 12)
+        T.IsTrue(dashEnd.Z > dashStart.Z + 1.5)
+    }
+
+    ThrustLocksHeadingStopsCleanlyAndBlocksMidSwingAimOverwrite()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Actions.Slots.Known[HellfeatherAction.Thrust] = true
+        game.Actions.Slots.Known[HellfeatherAction.ShieldWall] = true
+        game.Actions.Slots.Known[HellfeatherAction.Cleave] = true
+        game.Actions.Slots.Assign(HellfeatherActionSlot.Q, HellfeatherAction.Thrust)
+        game.Actions.Slots.Assign(HellfeatherActionSlot.E, HellfeatherAction.ShieldWall)
+        game.Actions.Slots.Assign(HellfeatherActionSlot.Right, HellfeatherAction.Cleave)
+        game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.RoundShield
+
+        // 1. Mid-swing ShieldWall (prio 30) must NOT overwrite Attack's (prio 50) AimDir or clip.
+        QuaxelInputState input
+        vec3 east = vec3(1.0, 0.0, 0.0)
+        vec3 north = vec3(0.0, 0.0, 1.0)
+        game.HasMouseAimOverride = true
+        game.MouseAimOverride = east
+        game.RequestSlot(HellfeatherActionSlot.Left)
+        game.Simulate(world, input, 1)
+        T.AreEqual(world.CurrentClipName(game.Controllers[0].UpperVisualNode), "attack")
+        T.IsTrue(game.Controllers[0].Anim.AimDir.Dot(east) > 0.99)
+        // Cast ShieldWall aimed north while Attack is still swinging east.
+        game.MouseAimOverride = north
+        game.RequestSlot(HellfeatherActionSlot.E)
+        game.Simulate(world, input, 1)
+        T.AreEqual(world.CurrentClipName(game.Controllers[0].UpperVisualNode), "attack")
+        T.IsTrue(game.Controllers[0].Anim.ActiveAction == HellfeatherAction.Attack)
+
+        // 2. Thrust aims along mouse, locks LowerFacing even if mouse whips sideways mid-lunge,
+        //    blocks Cleave without spending mana, and settles velocity to 0 on completion.
+        game.Simulate(world, input, 30)
+        game.PlayerMana = game.PlayerMaxMana()
+        game.MouseAimOverride = east
+        game.RequestSlot(HellfeatherActionSlot.Q)
+        game.Simulate(world, input, 1)
+        T.AreEqual(world.CurrentClipName(game.Controllers[0].UpperVisualNode), "thrust")
+        T.IsTrue(game.Controllers[0].Anim.LowerFacing.Dot(east) > 0.99)
+        int manaBeforeBlockedCleave = game.PlayerMana
+        // Whip mouse north mid-lunge and attempt Cleave while thrusting.
+        game.MouseAimOverride = north
+        game.RequestSlot(HellfeatherActionSlot.Right)
+        game.Simulate(world, input, 4)
+        T.AreEqual(game.PlayerMana, manaBeforeBlockedCleave)
+        T.IsTrue(game.Controllers[0].Anim.LowerFacing.Dot(east) > 0.99)
+        // Finish the lunge (0.25s total) with no WASD held -> velocity settles cleanly to 0.
+        game.Simulate(world, input, 14)
+        T.IsTrue(game.Controllers[0].Anim.CurrentSpeed() < 0.05)
+
+        // 3. Full-body pain clip blocks Dash from snapping LowerFacing or AimDir.
+        int lower = game.Controllers[0].VisualNode
+        int upper = game.Controllers[0].UpperVisualNode
+        game.Controllers[0].Anim.TriggerFullBody(world, lower, upper, "pain")
+        vec3 facingBeforePain = game.Controllers[0].Anim.LowerFacing
+        T.IsFalse(game.Controllers[0].Anim.TriggerAction(world, lower, upper, HellfeatherAction.Dash, north))
+        T.IsTrue(game.Controllers[0].Anim.LowerFacing.Dot(facingBeforePain) > 0.99)
+    }
+
+    AllDirectionalAndSelfAbilitiesUseSplitRigCorrectly()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int lower = game.Controllers[0].VisualNode
+        int upper = game.Controllers[0].UpperVisualNode
+
+        // SummonSkeleton prefers the corpse closest to the mouse cursor and aims toward it.
+        vec3 player = game.PlayerPlace.Position
+        int nearCorpse = (int)game.Enemies.Len
+        game.AddScripted(world, "EvilDuck", player.X + 1.5, player.Z)
+        game.Enemies[nearCorpse].Health = 0
+        int bossCorpse = (int)game.Enemies.Len
+        game.AddScripted(world, "Mardra", player.X, player.Z + 4.5)
+        game.Enemies[bossCorpse].Health = 0
+        game.Actions.Slots.Known[HellfeatherAction.SummonSkeleton] = true
+        game.Actions.Slots.Assign(HellfeatherActionSlot.Q, HellfeatherAction.SummonSkeleton)
+        game.HasMouseAimOverride = true
+        game.MouseAimOverride = vec3(0.0, 0.0, 4.5)
+        QuaxelInputState input
+        game.RequestSlot(HellfeatherActionSlot.Q)
+        game.Simulate(world, input, 2)
+        T.AreEqual(game.Skeletons.Len, 1)
+        T.IsTrue(game.Skeletons[0].IsUnique)
+        T.AreEqual(world.CurrentClipName(upper), "summon")
+        T.IsTrue(game.Controllers[0].Anim.AimDir.Dot(vec3(0.0, 0.0, 1.0)) > 0.99)
+
+        // Instant directional skills (ShieldWall, CrowsFeed, CrowStrike, PiercingShot, Multishot, Volley)
+        // play over running legs, clamp UpperTwist to +-45 deg, and hold cast aim during recovery.
+        input.SetDown(QuaxelKey.W, true)
+        game.Simulate(world, input, 20)
+        vec3 moveDir = HellfeatherMovement.Direction(world.GetCamera(game.CameraNode), input)
+        vec3 sideAim = QuaxelAngle.TurnLeftXZ(moveDir, 1.5707963)
+        vec3 oppositeAim = sideAim * -1.0
+
+        game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.RoundShield
+        game.Inventory.Items.AddStack(HellfeatherItems.BlackFeather, 10)
+        game.Actions.Slots.Known[HellfeatherAction.ShieldWall] = true
+        game.Actions.Slots.Known[HellfeatherAction.CrowStrike] = true
+        game.Actions.Slots.Known[HellfeatherAction.CrowsFeed] = true
+        game.Actions.Slots.Known[HellfeatherAction.WarCry] = true
+        game.Actions.Slots.Known[HellfeatherAction.FlameWave] = true
+        game.Actions.Slots.Known[HellfeatherAction.Afterburn] = true
+        game.Actions.Slots.Known[HellfeatherAction.SummonCrows] = true
+        game.Actions.Slots.Known[HellfeatherAction.PiercingShot] = true
+        game.Actions.Slots.Known[HellfeatherAction.Multishot] = true
+        game.Actions.Slots.Known[HellfeatherAction.Volley] = true
+
+        // ShieldWall aimed sideways holds cast direction even if mouse moves opposite next tick.
+        game.PlayerMana = game.PlayerMaxMana()
+        game.Actions.Slots.Assign(HellfeatherActionSlot.Q, HellfeatherAction.ShieldWall)
+        game.MouseAimOverride = sideAim
+        game.RequestSlot(HellfeatherActionSlot.Q)
+        game.Simulate(world, input, 1)
+        T.AreEqual(world.CurrentClipName(upper), "shield")
+        T.IsTrue(game.ShieldWall.Active && game.ShieldWall.Facing.Dot(sideAim) > 0.99)
+        game.MouseAimOverride = oppositeAim
+        game.Simulate(world, input, 2)
+        T.IsTrue(game.Controllers[0].Anim.AimDir.Dot(sideAim) > 0.99)
+        T.IsTrue(Math.Abs(game.Controllers[0].Anim.UpperTwist) <= HellfeatherLocomotionConfig.MaxUpperTwistRad + 0.001)
+
+        // CrowStrike with mouse aimed away does NOT pull behind onto an un-aimed enemy.
+        vec3 curPos = game.PlayerPlace.Position
+        int behindEnemy = (int)game.Enemies.Len
+        game.AddScripted(world, "Mardra", curPos.X + oppositeAim.X * 2.2, curPos.Z + oppositeAim.Z * 2.2)
+        game.Enemies[behindEnemy].Health = 500
+        game.Enemies[behindEnemy].MaxHealth = 500
+        game.PlayerMana = game.PlayerMaxMana()
+        game.Actions.Slots.Assign(HellfeatherActionSlot.Q, HellfeatherAction.CrowStrike)
+        game.MouseAimOverride = sideAim * 4.5
+        game.RequestSlot(HellfeatherActionSlot.Q)
+        game.Simulate(world, input, 1)
+        T.AreEqual(world.CurrentClipName(upper), "cast")
+        T.AreEqual(game.Enemies[behindEnemy].Health, 500)
+        T.IsTrue(game.Controllers[0].Anim.AimDir.Dot(sideAim) > 0.99)
+
+        // Bow skills (Attack with Bow, PiercingShot, Multishot, Volley) aim along mouse & clamp twist.
+        game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.None
+        game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.HuntingBow
+        game.MouseAimOverride = sideAim
+        game.PlayerMana = game.PlayerMaxMana()
+        game.Actions.Slots.Assign(HellfeatherActionSlot.Q, HellfeatherAction.PiercingShot)
+        game.RequestSlot(HellfeatherActionSlot.Q)
+        game.Simulate(world, input, 1)
+        T.AreEqual(world.CurrentClipName(upper), "cast")
+        T.IsTrue(game.ArrowShots.Len >= 1)
+        vec3 arrowDir = Math.Normalize(vec3(game.ArrowShots[0].Velocity.X, 0.0, game.ArrowShots[0].Velocity.Z))
+        T.IsTrue(arrowDir.Dot(sideAim) > 0.99)
+        T.IsTrue(Math.Abs(game.Controllers[0].Anim.UpperTwist) <= HellfeatherLocomotionConfig.MaxUpperTwistRad + 0.001)
+
+        game.ClearArrowShots(world)
+        game.PlayerMana = game.PlayerMaxMana()
+        game.Actions.Slots.Assign(HellfeatherActionSlot.Q, HellfeatherAction.Multishot)
+        game.RequestSlot(HellfeatherActionSlot.Q)
+        game.Simulate(world, input, 1)
+        T.AreEqual(game.ArrowShots.Len, 5)
+        vec3 centerArrow = Math.Normalize(vec3(game.ArrowShots[2].Velocity.X, 0.0, game.ArrowShots[2].Velocity.Z))
+        T.IsTrue(centerArrow.Dot(sideAim) > 0.99)
+
+        game.ClearArrowShots(world)
+        game.PlayerMana = game.PlayerMaxMana()
+        game.Actions.Slots.Assign(HellfeatherActionSlot.Q, HellfeatherAction.Volley)
+        game.RequestSlot(HellfeatherActionSlot.Q)
+        game.Simulate(world, input, 1)
+        T.IsTrue(game.ArrowShots.Len >= 5)
+        T.IsTrue(game.Controllers[0].Anim.AimDir.Dot(sideAim) > 0.99)
+
+        // Self-targeted skills (WarCry, FlameWave, Afterburn, SummonCrows) play upper clips without locking aim.
+        game.ClearArrowShots(world)
+        game.Simulate(world, input, 25)
+        HellfeatherAction [4] selfSkills = {HellfeatherAction.WarCry, HellfeatherAction.FlameWave, HellfeatherAction.Afterburn, HellfeatherAction.SummonCrows}
+        string [4] selfClips = {"shout", "wave", "summon", "summon"}
+        for s : 0; s < 4; s++ {
+            game.PlayerMana = game.PlayerMaxMana()
+            game.Actions.Slots.Cooldowns[selfSkills[s]] = 0.0
+            game.Actions.Slots.Assign(HellfeatherActionSlot.Q, selfSkills[s])
+            game.RequestSlot(HellfeatherActionSlot.Q)
+            game.Simulate(world, input, 1)
+            T.AreEqual(world.CurrentClipName(upper), selfClips[s])
+            T.IsTrue(Math.Abs(game.Controllers[0].Anim.UpperTwist) <= HellfeatherLocomotionConfig.MaxUpperTwistRad + 0.001)
+            T.IsTrue(world.CurrentClipName(lower) != "idle")
+        }
+    }
+}

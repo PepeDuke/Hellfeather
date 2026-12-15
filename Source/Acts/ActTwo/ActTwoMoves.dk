@@ -94,24 +94,22 @@ HellfeatherMoves
     bool IsActTwo(HellfeatherMove move) { return move >= HellfeatherMove.Lash }
 }
 
-HellfeatherGame : QuaxelGameInstance
+HellfeatherSim
 {
-    HellfeatherHindrance Hindrance
-
     // Her speed after Act II's slows and roots, as a share.
     float HinderedPace() { return Hindrance.Rooted() ? 0.0 | (float)(100 - Hindrance.SlowNow()) / 100.0 }
 
-    StepHindrance(QuaxelWorld& world, float deltaSeconds)
+    // Turns a direction on the ground by an angle in radians.
+    -vec3 Turned(vec3 direction, float angle)
     {
-        if PlayerHealth <= 0 {
-            Hindrance.Clear()
-            return
-        }
-        int dealt = Hindrance.Step(deltaSeconds)
-        if dealt > 0 { DamagePlayer(world, dealt) }
-        if Hindrance.Rooted() { DashSeconds = 0.0 }
+        float c = Math.Cos(angle)
+        float s = Math.Sin(angle)
+        return vec3(direction.X * c - direction.Z * s, 0.0, direction.X * s + direction.Z * c)
     }
+}
 
+HellfeatherSim
+{
     // What a blow that landed leaves on her.
     -Hinder(HellfeatherShotEffect effect)
     {
@@ -124,6 +122,23 @@ HellfeatherGame : QuaxelGameInstance
         }
     }
 
+    // A shot's effect, once it has hit her.
+    ShotLanded(HellfeatherShotEffect effect) { Hinder(effect) }
+}
+
+HellfeatherSim
+{
+    StepHindrance(QuaxelWorld& world, float deltaSeconds)
+    {
+        if PlayerHealth <= 0 {
+            Hindrance.Clear()
+            return
+        }
+        int dealt = Hindrance.Step(deltaSeconds)
+        if dealt > 0 { DamagePlayer(world, dealt) }
+        if Hindrance.Rooted() { DashSeconds = 0.0 }
+    }
+
     // A blow from enemy i in reach that leaves an effect on her if it lands.
     -LandWith(QuaxelWorld& world, int i, float reach, int damage, float knock, HellfeatherShotEffect effect)
     {
@@ -132,9 +147,9 @@ HellfeatherGame : QuaxelGameInstance
             SkeletonHitByMelee(world, i, reach, damage, false)
             return
         }
-        if ShieldBlocksAttack(world, world.GetPosition(Enemies[i].Node), damage) { return }
+        if ShieldBlocksAttack(world, Enemies[i].Place.Position, damage) { return }
         if !HitPlayerAs(world, Enemies[i].Kind, damage) { return }
-        if knock > 0.0 { Knock(world, world.GetPosition(Enemies[i].Node), knock) }
+        if knock > 0.0 { Knock(world, Enemies[i].Place.Position, knock) }
         Hinder(effect)
     }
 
@@ -144,17 +159,6 @@ HellfeatherGame : QuaxelGameInstance
         long before = Shots.Len
         Fire(world, from, direction, bolt, kind)
         if Shots.Len > before { Shots[(int)Shots.Len - 1].Effect = effect }
-    }
-
-    // A shot's effect, once it has hit her.
-    ShotLanded(HellfeatherShotEffect effect) { Hinder(effect) }
-
-    // Turns a direction on the ground by an angle in radians.
-    -vec3 Turned(vec3 direction, float angle)
-    {
-        float c = Math.Cos(angle)
-        float s = Math.Sin(angle)
-        return vec3(direction.X * c - direction.Z * s, 0.0, direction.X * s + direction.Z * c)
     }
 
     // One step of an Act II move for a living, awake enemy that has noticed her.
@@ -186,12 +190,12 @@ HellfeatherGame : QuaxelGameInstance
             if StrikeNow(world, i) { LandWith(world, i, Enemies[i].Reach, Enemies[i].Damage, knock, effect) }
             return
         }
-        FaceAlong(world, visual, direction)
+        FaceEnemy(world, i, direction)
         if distance > Enemies[i].Reach {
             Stride(world, i, direction, Enemies[i].Speed * Pace(i), deltaSeconds)
-            world.PlayClip(visual, "walk")
+            EnemyPlay(world, i, "walk")
         } else if Enemies[i].Cooldown > 0.0 {
-            world.PlayClip(visual, "idle")
+            EnemyPlay(world, i, "idle")
         } else {
             WindUp(world, i, windup)
             Enemies[i].Cooldown = EnemyPeckCooldown() + windup
@@ -202,29 +206,29 @@ HellfeatherGame : QuaxelGameInstance
     -StepVolley(QuaxelWorld& world, int i, vec3 direction, float distance, float deltaSeconds, float nearest, float farthest, int count, HellfeatherShotEffect effect)
     {
         int visual = Enemies[i].VisualNode
-        FaceAlong(world, visual, direction)
+        FaceEnemy(world, i, direction)
         if Enemies[i].Phase == 1 {
             if Enemies[i].PhaseTime < 0.4 { Enemies[i].Aim = direction }
             if Enemies[i].PhaseTime < 0.6 { return }
-            vec3 from = world.GetPosition(Enemies[i].Node)
+            vec3 from = Enemies[i].Place.Position
             for n : 0; n < count; n++ {
                 float spread = count > 1 ? ((float)n / (float)(count - 1) - 0.5) * 0.7 | 0.0
                 vec3 line = Turned(Enemies[i].Aim, spread)
                 FireWith(world, from + line * 0.6, line, false, Enemies[i].Kind, effect)
             }
-            world.SetAnimationSpeed(visual, 1.0)
+            EnemyAnimSpeed(world, i, 1.0)
             NextPhase(i, 0)
             Enemies[i].Cooldown = 2.4
             return
         }
         if distance < nearest {
             Stride(world, i, direction * -1.0, Enemies[i].Speed, deltaSeconds)
-            world.PlayClip(visual, "walk")
+            EnemyPlay(world, i, "walk")
         } else if distance > farthest {
             Stride(world, i, direction, Enemies[i].Speed, deltaSeconds)
-            world.PlayClip(visual, "walk")
+            EnemyPlay(world, i, "walk")
         } else if Enemies[i].Cooldown > 0.0 {
-            world.PlayClip(visual, "idle")
+            EnemyPlay(world, i, "idle")
         } else {
             NextPhase(i, 1)
             Enemies[i].Aim = direction
@@ -237,13 +241,13 @@ HellfeatherGame : QuaxelGameInstance
     {
         int visual = Enemies[i].VisualNode
         if Enemies[i].Phase == 1 {
-            FaceAlong(world, visual, direction)
+            FaceEnemy(world, i, direction)
             if Enemies[i].PhaseTime < 1.2 { return }
-            vec3 at = world.GetPosition(Enemies[i].Node)
+            vec3 at = Enemies[i].Place.Position
             AddScripted(world, "BladelockArbalist", at.X - direction.X * 3.0 + direction.Z * 2.0, at.Z - direction.Z * 3.0 - direction.X * 2.0)
             AddScripted(world, "BladelockArbalist", at.X - direction.X * 3.0 - direction.Z * 2.0, at.Z - direction.Z * 3.0 + direction.X * 2.0)
             Banner.Show("A horn on the road", 2.0)
-            world.SetAnimationSpeed(visual, 1.0)
+            EnemyAnimSpeed(world, i, 1.0)
             NextPhase(i, 2)
             return
         }
@@ -255,8 +259,8 @@ HellfeatherGame : QuaxelGameInstance
         }
         if Attacking(world, i) {
             if StrikeNow(world, i) && PlayerGap(world, i) <= Enemies[i].Reach + PeckDodgeMargin() && HitPlayer(world, i) {
-                int taken = Math.Min(Inventory.Items.Gold, 5 + Spawner.LootRandom.Below(11))
-                Inventory.Items.Gold -= taken
+                // The authority rolls what the strike takes.
+                SettleAmount(HellfeatherGrantKind.Theft, 0)
             }
             return
         }
@@ -272,7 +276,7 @@ HellfeatherGame : QuaxelGameInstance
             Enemies[i].MoveTimer += deltaSeconds
             if Enemies[i].MoveTimer > 14.0 {
                 Enemies[i].MoveTimer = 0.0
-                vec3 at = world.GetPosition(Enemies[i].Node)
+                vec3 at = Enemies[i].Place.Position
                 for n : 0; n < 3; n++ { AddScripted(world, "CygnetBrood", at.X + Math.Cos((float)n * 2.1) * 2.0, at.Z + Math.Sin((float)n * 2.1) * 2.0) }
                 Banner.Show("The matriarch calls her brood", 2.0)
             }
@@ -285,7 +289,7 @@ HellfeatherGame : QuaxelGameInstance
                 }
                 return
             }
-            FaceAlong(world, visual, direction)
+            FaceEnemy(world, i, direction)
             if Enemies[i].Cooldown <= 0.0 {
                 WindUp(world, i, 0.8)
                 Enemies[i].Cooldown = 2.0
@@ -302,7 +306,7 @@ HellfeatherGame : QuaxelGameInstance
     {
         int visual = Enemies[i].VisualNode
         if !Enemies[i].Provoked && distance > 3.5 {
-            world.PlayClip(visual, "idle")
+            EnemyPlay(world, i, "idle")
             return
         }
         Enemies[i].Provoked = true
@@ -322,15 +326,15 @@ HellfeatherGame : QuaxelGameInstance
             }
             return
         }
-        FaceAlong(world, visual, direction)
+        FaceEnemy(world, i, direction)
         if distance > Enemies[i].Reach {
             Stride(world, i, direction, Enemies[i].Speed * Pace(i), deltaSeconds)
-            world.PlayClip(visual, "walk")
+            EnemyPlay(world, i, "walk")
         } else if Enemies[i].Cooldown > 0.0 {
-            world.PlayClip(visual, "idle")
+            EnemyPlay(world, i, "idle")
         } else {
-            vec3 chest = world.GetPosition(Enemies[i].Node) + vec3(0.0, 0.9, 0.0)
-            world.StartEffect(red ? QuaxelEffectStyle.Fire() | QuaxelEffectStyle.Sparks(), chest, vec3(0.0, 1.0, 0.0))
+            vec3 chest = Enemies[i].Place.Position + vec3(0.0, 0.9, 0.0)
+            ShowEffect(world, red ? QuaxelEffectStyle.Fire() | QuaxelEffectStyle.Sparks(), chest, vec3(0.0, 1.0, 0.0))
             WindUp(world, i, 0.8)
             Enemies[i].Cooldown = EnemyPeckCooldown() + 0.8
         }
@@ -342,16 +346,16 @@ HellfeatherGame : QuaxelGameInstance
     {
         if Enemies[i].Phase == 3 {
             if Enemies[i].PhaseTime < 1.2 { return }
-            vec3 player = world.GetPosition(PlayerNode)
+            vec3 player = PlayerPlace.Position
             if Math.Hypot(player.X - Enemies[i].Aim.X, player.Z - Enemies[i].Aim.Z) < 1.2 { Hinder(HellfeatherShotEffect.Root) }
             NextPhase(i, 0)
             Enemies[i].Cooldown = 1.5
             return
         }
         if Enemies[i].Phase == 0 && Enemies[i].Cooldown <= 0.0 && Enemies[i].Strikes >= 2 && distance < 8.0 {
-            vec3 player = world.GetPosition(PlayerNode)
+            vec3 player = PlayerPlace.Position
             Enemies[i].Aim = vec3(player.X, 0.0, player.Z)
-            world.StartEffect(QuaxelEffectStyle.Dust(), player, vec3(0.0, 1.0, 0.0))
+            ShowEffect(world, QuaxelEffectStyle.Dust(), player, vec3(0.0, 1.0, 0.0))
             Enemies[i].Strikes = 0
             NextPhase(i, 3)
             WindUp(world, i, 0.6)
@@ -367,7 +371,7 @@ HellfeatherGame : QuaxelGameInstance
     {
         if Enemies[i].Strikes == 0 && distance < 6.0 {
             Enemies[i].Strikes = 1
-            vec3 at = world.GetPosition(Enemies[i].Node)
+            vec3 at = Enemies[i].Place.Position
             AddScripted(world, "HospiceOrderly", at.X - direction.X * 4.0, at.Z - direction.Z * 4.0)
             Banner.Show("Alarm!", 1.5)
         }
@@ -379,23 +383,23 @@ HellfeatherGame : QuaxelGameInstance
     -StepScream(QuaxelWorld& world, int i, vec3 direction, float distance, float deltaSeconds)
     {
         int visual = Enemies[i].VisualNode
-        FaceAlong(world, visual, direction)
+        FaceEnemy(world, i, direction)
         if Attacking(world, i) {
             if StrikeNow(world, i) && distance < 5.0 {
                 HitPlayer(world, i)
                 Hindrance.Slow(2.0, 50)
-                world.StartEffect(QuaxelEffectStyle.Dust(), world.GetPosition(Enemies[i].Node), vec3(0.0, 1.0, 0.0))
+                ShowEffect(world, QuaxelEffectStyle.Dust(), Enemies[i].Place.Position, vec3(0.0, 1.0, 0.0))
             }
             return
         }
         if distance < 3.0 {
             Stride(world, i, direction * -1.0, Enemies[i].Speed, deltaSeconds)
-            world.PlayClip(visual, "walk")
+            EnemyPlay(world, i, "walk")
         } else if distance > 6.0 {
             Stride(world, i, direction, Enemies[i].Speed, deltaSeconds)
-            world.PlayClip(visual, "walk")
+            EnemyPlay(world, i, "walk")
         } else if Enemies[i].Cooldown > 0.0 {
-            world.PlayClip(visual, "idle")
+            EnemyPlay(world, i, "idle")
         } else {
             WindUp(world, i, 0.9)
             Enemies[i].Cooldown = 4.0
@@ -416,13 +420,13 @@ HellfeatherGame : QuaxelGameInstance
             }
             return
         }
-        FaceAlong(world, visual, direction)
+        FaceEnemy(world, i, direction)
         float reach = pole ? Enemies[i].Reach + 0.9 | Enemies[i].Reach
         if distance > reach {
             Stride(world, i, direction, Enemies[i].Speed * Pace(i), deltaSeconds)
-            world.PlayClip(visual, "walk")
+            EnemyPlay(world, i, "walk")
         } else if Enemies[i].Cooldown > 0.0 {
-            world.PlayClip(visual, "idle")
+            EnemyPlay(world, i, "idle")
         } else {
             WindUp(world, i, pole ? 0.8 | 0.5)
             Enemies[i].Cooldown = EnemyPeckCooldown() + 0.6
@@ -446,7 +450,7 @@ HellfeatherGame : QuaxelGameInstance
         Enemies[i].MoveTimer += deltaSeconds
         if Enemies[i].MoveTimer > 9.0 {
             Enemies[i].MoveTimer = 0.0
-            vec3 at = world.GetPosition(Enemies[i].Node)
+            vec3 at = Enemies[i].Place.Position
             AddScripted(world, "AnimatedShuttle", at.X + 1.5, at.Z + 1.0)
             AddScripted(world, "AnimatedShuttle", at.X - 1.5, at.Z + 1.0)
             Banner.Show("The loom weaves", 1.5)
@@ -463,8 +467,8 @@ HellfeatherGame : QuaxelGameInstance
             Enemies[i].MoveTimer = 0.0
             int bound = FramesBound()
             if bound > 0 {
-                Enemies[i].Health = Math.Min(Enemies[i].MaxHealth, Enemies[i].Health + bound * Enemies[i].MaxHealth / 60)
-                world.StartEffect(QuaxelEffectStyle.Sparks(), world.GetPosition(Enemies[i].Node) + vec3(0.0, 0.8, 0.0), vec3(0.0, 1.0, 0.0))
+                HealEnemy(i, bound * Enemies[i].MaxHealth / 60)
+                ShowEffect(world, QuaxelEffectStyle.Sparks(), Enemies[i].Place.Position + vec3(0.0, 0.8, 0.0), vec3(0.0, 1.0, 0.0))
                 Banner.Show("You become my problem", 1.5)
             }
         }

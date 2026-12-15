@@ -1,0 +1,294 @@
+// The cutscene her online client plays, as the server has it (Multiplayer.md
+// section 27). Offline a scene holds the whole game still; online her area on
+// the server does the same from the tick her client names, so nothing hurts
+// her and nothing moves on behind the scene. The server ends it: when her
+// client says it is over or skipped, when she plays on, or at the longest the
+// scene can run, counted in her own steps. Only what she sent counts: a
+// command the server made up, hers being late or lost, ends nothing. It is then in her record, and what the scene leaves in the
+// world (the opening's spared ducks) is made here, as every enemy is.
+
+HellfeatherSim
+{
+    HellfeatherCutscene ServerScene = HellfeatherCutscene.None
+    // Whether her area holds still for it yet, where she stood as it began to,
+    // and from which of her ticks it does.
+    bool ServerSceneHolds
+    vec3 ServerSceneAt
+    uint32 ServerSceneTick
+    // Seconds since it was asked for, or since it holds.
+    float ServerSceneSeconds
+    // How long her client has played it: a step for each command of hers.
+    float ServerScenePlayed
+    // The last command's tick.
+    uint32 PuppetTick
+
+    // Her client began a scene. Refused unless it may play here and now, and
+    // it plays once: a client can't have itself protected whenever it likes.
+    bool StartServerScene(HellfeatherCutscene scene, uint32 fromTick)
+    {
+        if !NetPuppet || ServerScene != HellfeatherCutscene.None || CutsceneSeen(scene) || PlayerHealth <= 0 { return false }
+        if scene != HellfeatherCutscene.Opening || !OpeningReady() { return false }
+        // Where the server has her trails her client by a moment.
+        HellfeatherCutsceneVolume ring = OpeningVolume()
+        ring.Inner -= HellfeatherServerScene.Slack
+        ring.Outer += HellfeatherServerScene.Slack
+        if !ring.Contains(Terrain.Realm, PlayerPlace.Position) { return false }
+        if fromTick > PuppetTick + HellfeatherServerScene.FurthestTicks { return false }
+        ServerScene = scene
+        ServerSceneHolds = false
+        ServerSceneTick = fromTick
+        ServerSceneSeconds = 0.0
+        ServerScenePlayed = 0.0
+        return true
+    }
+
+    // A step of her area while her client plays a scene. True while the area
+    // holds still.
+    bool StepServerScene(QuaxelWorld& world, QuaxelPlayerCommand cmd, float deltaSeconds)
+    {
+        PuppetTick = cmd.Tick
+        if ServerScene == HellfeatherCutscene.None { return false }
+        ServerSceneSeconds += deltaSeconds
+        if !ServerSceneHolds {
+            if cmd.Tick < ServerSceneTick {
+                if ServerSceneSeconds < HellfeatherServerScene.WaitSeconds { return false }
+            }
+            ServerSceneHolds = true
+            ServerSceneAt = PlayerPlace.Position
+            ServerSceneSeconds = 0.0
+        }
+        // Moving or acting, she plays again, whatever her client said. A
+        // press counts by its button: the count alone also rises for one
+        // made before the scene whose own command was lost.
+        bool playing = GroundDistance(PlayerPlace.Position, ServerSceneAt) > HellfeatherServerScene.Slack
+        if !cmd.Guessed {
+            ServerScenePlayed += deltaSeconds
+            vec3 way = cmd.MoveDirection()
+            if cmd.Buttons != (uint16)0 || Math.Hypot(way.X, way.Z) > 0.01 { playing = true }
+        }
+        // A client that stutters plays it for longer than it lasts.
+        bool over = ServerScenePlayed >= HellfeatherServerScene.Longest(ServerScene) || ServerSceneSeconds >= HellfeatherServerScene.PatienceSeconds
+        if playing || over {
+            FinishServerScene(world)
+            return false
+        }
+        return true
+    }
+
+    // The scene is over: in her record, and its ducks are real.
+    FinishServerScene(QuaxelWorld& world)
+    {
+        HellfeatherCutscene scene = ServerScene
+        if scene == HellfeatherCutscene.None { return }
+        // Skipped before her area had even held, she stands where it would.
+        vec3 feet = ServerSceneHolds ? ServerSceneAt | PlayerPlace.Position
+        ServerScene = HellfeatherCutscene.None
+        ServerSceneHolds = false
+        Quests.CutscenesSeen |= 1 << scene.Value
+        // Nothing of it on other ground, should she have left meanwhile.
+        if scene == HellfeatherCutscene.Opening && Terrain.Realm == HellfeatherRealm.Fenmarch { AddSparedDucks(world, feet) }
+    }
+}
+
+HellfeatherServerScene
+#{
+    // World units she may stand from where a scene says, for the moment the
+    // server trails her client.
+    #float Slack = 2.0
+    // Ticks ahead of her last command a scene may begin, and the seconds the
+    // server waits for that command before it begins regardless.
+    #uint32 FurthestTicks = 120
+    #float WaitSeconds = 2.0
+
+    // Seconds it waits for a client that stutters through the scene.
+    #float PatienceSeconds = 90.0
+
+    // The longest a scene holds her, in her own steps: its length and a little.
+    float Longest(HellfeatherCutscene scene)
+    {
+        if scene == HellfeatherCutscene.Opening { return HellfeatherOpeningScene.Longest + 2.0 }
+        return 0.0
+    }
+}
+T{
+    // While her client plays the opening, her area on the server holds still
+    // with an enemy at her throat; over, it is in her record and the spared
+    // ducks stand where her client showed them. It can't be had again.
+    HerAreaHoldsStillForTheSceneAndTheServerEndsIt()
+    {
+        HellfeatherSim sim()
+        QuaxelWorld world()
+        vec3 at
+        T.IsTrue(HellfeatherServerSceneTests.StandInTheRing(sim, world, at))
+        int near = sim.SpawnTestEnemy(world, at + vec3(1.2, 0.0, 0.0))
+        T.IsTrue(near >= 0)
+        uint32 tick = HellfeatherServerSceneTests.Steps(sim, world, at, (uint32)10, 30)
+        sim.PlayerHealth = sim.PlayerMaxHealth()
+        T.IsTrue(HellfeatherServerSceneTests.Ask(sim, world, HellfeatherItemActionKind.StartCutscene, tick + (uint32)5))
+        // Until the tick it named, the world goes on.
+        tick = HellfeatherServerSceneTests.Steps(sim, world, at, tick, 5)
+        T.IsFalse(sim.ServerSceneHolds)
+        tick = HellfeatherServerSceneTests.Steps(sim, world, at, tick, 1)
+        T.IsTrue(sim.ServerSceneHolds)
+        T.IsTrue(sim.PlayerInvulnerable())
+        int health = sim.PlayerHealth
+        vec3 enemyAt = sim.Enemies[near].Place.Position
+        int ducks = HellfeatherServerSceneTests.Living(sim)
+        tick = HellfeatherServerSceneTests.Steps(sim, world, at, tick, 1100)
+        T.IsTrue(sim.ServerSceneHolds)
+        T.AreEqual(sim.PlayerHealth, health)
+        T.IsTrue(sim.Enemies[near].Place.Position (0.0001)== enemyAt)
+        T.IsFalse(sim.CutsceneSeen(HellfeatherCutscene.Opening))
+
+        T.IsTrue(HellfeatherServerSceneTests.Ask(sim, world, HellfeatherItemActionKind.SeeCutscene, (uint32)0))
+        T.AreEqual(sim.ServerScene, HellfeatherCutscene.None)
+        T.IsFalse(sim.PlayerInvulnerable())
+        T.IsTrue(sim.CutsceneSeen(HellfeatherCutscene.Opening))
+        T.AreEqual(HellfeatherServerSceneTests.Living(sim), ducks + HellfeatherOpeningScene.AsideCount())
+        vec3 home = sim.OpeningDuckHome(at, sim.OpeningToward(at), HellfeatherOpeningScene.AllDucks() - 1)
+        bool found = false
+        for enemy : sim.Enemies {
+            if Math.Hypot(enemy.Place.Position.X - home.X, enemy.Place.Position.Z - home.Z) < 0.5 { found = true }
+        }
+        T.IsTrue(found)
+        // Said again, nothing more comes of it.
+        T.IsTrue(HellfeatherServerSceneTests.Ask(sim, world, HellfeatherItemActionKind.SeeCutscene, (uint32)0))
+        T.AreEqual(HellfeatherServerSceneTests.Living(sim), ducks + HellfeatherOpeningScene.AsideCount())
+        T.IsFalse(HellfeatherServerSceneTests.Ask(sim, world, HellfeatherItemActionKind.StartCutscene, tick))
+    }
+
+    // Her client never says it is over (it hung, or lies): the scene ends by
+    // itself at its longest, and is seen all the same.
+    ASceneNobodyEndsIsOverAtItsLongest()
+    {
+        HellfeatherSim sim()
+        QuaxelWorld world()
+        vec3 at
+        T.IsTrue(HellfeatherServerSceneTests.StandInTheRing(sim, world, at))
+        uint32 tick = HellfeatherServerSceneTests.Steps(sim, world, at, (uint32)10, 2)
+        T.IsTrue(HellfeatherServerSceneTests.Ask(sim, world, HellfeatherItemActionKind.StartCutscene, tick))
+        tick = HellfeatherServerSceneTests.Steps(sim, world, at, tick, 1300)
+        T.IsTrue(sim.ServerSceneHolds)
+        tick = HellfeatherServerSceneTests.Steps(sim, world, at, tick, 100)
+        T.IsFalse(sim.ServerSceneHolds)
+        T.IsTrue(sim.CutsceneSeen(HellfeatherCutscene.Opening))
+    }
+
+    // Her client stutters: the commands the server makes up meanwhile, even
+    // walking on as she last did, end nothing, and neither does a press from
+    // before the scene whose command was lost. However long it takes her, the
+    // ducks come only once she is through it.
+    AStutteringClientSeesTheSceneOutBeforeTheDucksCome()
+    {
+        HellfeatherSim sim()
+        QuaxelWorld world()
+        vec3 at
+        T.IsTrue(HellfeatherServerSceneTests.StandInTheRing(sim, world, at))
+        uint32 tick = HellfeatherServerSceneTests.Steps(sim, world, at, (uint32)10, 2)
+        T.IsTrue(HellfeatherServerSceneTests.Ask(sim, world, HellfeatherItemActionKind.StartCutscene, tick))
+        int before = HellfeatherServerSceneTests.Living(sim)
+        // Her press came before the scene; its own command never did.
+        QuaxelPlayerCommand still
+        still.ActionSeq = (uint32)7
+        // Half of all ticks are made up: 40 s for her 20.
+        for n : 0; n < 2400; n++ {
+            still.Tick = tick
+            still.Guessed = n % 60 >= 30
+            still.MoveX = still.Guessed ? QuaxelPlayerCommand.QuantizeAxis(1.0) | (int16)0
+            sim.StepPuppet(world, at, still, n == 0)
+            tick++
+        }
+        T.IsTrue(sim.ServerSceneHolds)
+        T.AreEqual(HellfeatherServerSceneTests.Living(sim), before)
+        T.IsTrue(HellfeatherServerSceneTests.Ask(sim, world, HellfeatherItemActionKind.SeeCutscene, (uint32)0))
+        T.IsFalse(sim.ServerSceneHolds)
+        T.AreEqual(HellfeatherServerSceneTests.Living(sim), before + HellfeatherOpeningScene.AsideCount())
+    }
+
+    // She can't walk or fight behind a scene: either ends it.
+    PlayingOnEndsTheScene()
+    {
+        HellfeatherSim sim()
+        QuaxelWorld world()
+        vec3 at
+        T.IsTrue(HellfeatherServerSceneTests.StandInTheRing(sim, world, at))
+        uint32 tick = HellfeatherServerSceneTests.Steps(sim, world, at, (uint32)10, 2)
+        T.IsTrue(HellfeatherServerSceneTests.Ask(sim, world, HellfeatherItemActionKind.StartCutscene, tick))
+        tick = HellfeatherServerSceneTests.Steps(sim, world, at, tick, 10)
+        T.IsTrue(sim.ServerSceneHolds)
+        QuaxelPlayerCommand walk
+        walk.Tick = tick
+        walk.MoveX = QuaxelPlayerCommand.QuantizeAxis(1.0)
+        sim.StepPuppet(world, at, walk, false)
+        T.IsFalse(sim.ServerSceneHolds)
+        T.IsFalse(sim.PlayerInvulnerable())
+        T.IsTrue(sim.CutsceneSeen(HellfeatherCutscene.Opening))
+    }
+
+    // Only where and when the scene may play, and only for a scene the world
+    // has a place for.
+    ASceneIsRefusedAwayFromItsPlaceOrTime()
+    {
+        HellfeatherSim sim()
+        QuaxelWorld world()
+        vec3 at
+        T.IsTrue(HellfeatherServerSceneTests.StandInTheRing(sim, world, at))
+        vec3 home = vec3(0.0, sim.Terrain.GroundY(0.0, 0.0) + sim.PlayerRadius(), 0.0)
+        uint32 tick = HellfeatherServerSceneTests.Steps(sim, world, home, (uint32)10, 2)
+        T.IsFalse(HellfeatherServerSceneTests.Ask(sim, world, HellfeatherItemActionKind.StartCutscene, tick))
+        tick = HellfeatherServerSceneTests.Steps(sim, world, at, tick, 2)
+        T.IsFalse(HellfeatherServerSceneTests.Ask(sim, world, HellfeatherItemActionKind.StartCutscene, tick + (uint32)100000))
+        sim.Quests.Moult = 2
+        T.IsFalse(HellfeatherServerSceneTests.Ask(sim, world, HellfeatherItemActionKind.StartCutscene, tick))
+        sim.Quests.Moult = 0
+        T.IsFalse(sim.StartServerScene(HellfeatherCutscene.DuckTrophy, tick))
+        T.IsTrue(HellfeatherServerSceneTests.Ask(sim, world, HellfeatherItemActionKind.StartCutscene, tick))
+    }
+}
+
+HellfeatherServerSceneTests
+#{
+    // A server's area with her on the road outside Ravenford, in the ring.
+    bool StandInTheRing(HellfeatherSim& sim, QuaxelWorld& world, vec3& at)
+    {
+        sim.GameNetRole = QuaxelNetRole.Server
+        if !sim.PrepareSim(world) { return false }
+        vec3 spot = sim.OpeningSpot()
+        sim.LoadCutsceneGround(world, spot)
+        at = vec3(spot.X, sim.Terrain.GroundY(spot.X, spot.Z) + sim.PlayerRadius(), spot.Z)
+        QuaxelPlayerCommand still
+        sim.StepPuppet(world, at, still, false)
+        return true
+    }
+
+    // Steps on idle commands from Tick on. Gives the next one.
+    uint32 Steps(HellfeatherSim& sim, QuaxelWorld& world, vec3 at, uint32 tick, int steps)
+    {
+        uint32 next = tick
+        for n : 0; n < steps; n++ {
+            QuaxelPlayerCommand still
+            still.Tick = next
+            sim.StepPuppet(world, at, still, false)
+            next++
+        }
+        return next
+    }
+
+    bool Ask(HellfeatherSim& sim, QuaxelWorld& world, HellfeatherItemActionKind kind, uint32 tick)
+    {
+        HellfeatherItemAction action
+        action.Kind = kind
+        action.A = HellfeatherCutscene.Opening.Value
+        action.B = (int)tick
+        return sim.DoItemAction(world, action)
+    }
+
+    int Living(HellfeatherSim& sim)
+    {
+        int living = 0
+        for enemy : sim.Enemies {
+            if enemy.Health > 0 { living++ }
+        }
+        return living
+    }
+}

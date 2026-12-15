@@ -1,0 +1,731 @@
+// The two ends of the enemy stream (Multiplayer.md section 26). The server's
+// copy of her area writes a frame of views (ActorView.dk) for her; her
+// client, which runs no enemy rules (EnemiesRunHere), applies them to the
+// same Enemies records the show code draws. Both ends live in the sim, so a
+// test can join a server game and a client game without a network between.
+EnemyController
+{
+    // On her client: where the last frame put it, where it was shown when that
+    // frame came, how far between the two it is shown now (0 to 1), and the
+    // server tick of the last frame that had it.
+    vec3 MirrorFrom
+    vec3 MirrorTo
+    float MirrorBlend = 1.0
+    uint32 MirrorSeenTick
+}
+
+HellfeatherSim
+{
+    // Her client's side of the stream: which stream it is, the frame being put
+    // together, by its server tick, and the parts of it seen so far (a bit each).
+    uint32 MirrorStream
+    uint32 MirrorTick
+    int MirrorParts
+    int MirrorPartsSeen
+    // The newest complete frame, and what the stream did, for the net overlay
+    // and the tests.
+    uint32 MirrorCompleteTick
+    int MirrorFrames
+    int MirrorStaleParts
+    // Times the stream was found counting from lower again (ApplyActorDatagram).
+    int MirrorRestarts
+    int MirrorRefusedParts
+    int MirrorEnemiesAdded
+    int MirrorEnemiesRemoved
+    // Her health as the server last had it, -1 before the first frame.
+    int ServerPlayerHealth = -1
+}
+#{
+    // Seconds her client takes to move a mirrored enemy from where it was shown
+    // to where a frame puts it: one frame's interval at 20 Hz.
+    #float MirrorBlendSeconds = 0.05
+    // Ticks a part may be behind the newest and still just be late. One
+    // further back (2 s) is from a stream that counts from lower again.
+    #uint32 MirrorRestartTicks = 120
+    // A frame that moves an enemy this far puts it there at once (a respawn,
+    // a pull).
+    #float MirrorSnapDistance = 4.0
+    // Parts a frame may have; the enemies past them are the farthest.
+    #int MaxFrameParts = 12
+    // A frame's health that says it carries none of her own state (co-op
+    // keeps its members' apart): her client keeps its own.
+    #int NoPlayerState = -1
+}
+
+// The server's end.
+HellfeatherSim
+{
+    // Enemy i as her client shows it.
+    HellfeatherEnemyView ViewOfEnemy(int i)
+    {
+        HellfeatherEnemyView v
+        v.NetId = Enemies[i].NetId
+        v.Kind = Enemies[i].Kind
+        v.Position = Enemies[i].Place.Position
+        v.Facing = Enemies[i].Facing
+        v.Aim = Enemies[i].Aim
+        v.Health = Enemies[i].Health
+        v.MaxHealth = Enemies[i].MaxHealth
+        v.Damage = Enemies[i].Damage
+        v.Move = Enemies[i].Move
+        v.Phase = Enemies[i].Phase
+        v.PhaseTime = Enemies[i].PhaseTime
+        v.Stagger = Enemies[i].Stagger
+        v.FeedSeconds = Enemies[i].FeedSeconds
+        v.Fight = Enemies[i].Fight
+        int flags = 0
+        if Enemies[i].Awake { flags = flags | HellfeatherActorFlags.Awake }
+        if Enemies[i].Health > 0 { flags = flags | HellfeatherActorFlags.Alive }
+        if Enemies[i].Provoked { flags = flags | HellfeatherActorFlags.Provoked }
+        if Enemies[i].Fled { flags = flags | HellfeatherActorFlags.Fled }
+        if Enemies[i].Freed { flags = flags | HellfeatherActorFlags.Freed }
+        if Enemies[i].Respawns { flags = flags | HellfeatherActorFlags.Respawns }
+        if Enemies[i].LootDropped { flags = flags | HellfeatherActorFlags.LootDropped }
+        if Enemies[i].Pose.Playing { flags = flags | HellfeatherActorFlags.PosePlaying }
+        if Enemies[i].CorpseRaised { flags = flags | HellfeatherActorFlags.CorpseRaised }
+        v.Flags = flags
+        v.Clip = Enemies[i].Pose.Clip
+        v.Frame = Enemies[i].Pose.Frame
+        v.Elapsed = Enemies[i].Pose.Elapsed
+        v.Speed = Enemies[i].Pose.Speed
+        for status : HellfeatherStatus {
+            v.Meter[status] = Enemies[i].Afflictions.Meter[status]
+            v.BurstLeft[status] = Enemies[i].Afflictions.BurstLeft[status]
+        }
+        return v
+    }
+
+    // Her own state for the header of a frame of hers: what enemies change
+    // in her (health, statuses, daze, hindrance).
+    HellfeatherFrameHeader HerFrame(uint32 stream, uint32 tick, uint16 itemSeq)
+    {
+        HellfeatherFrameHeader h
+        h.Stream = stream
+        h.Tick = tick
+        h.Health = PlayerHealth
+        h.Dazed = DazedSeconds
+        h.ItemSeq = itemSeq
+        for status : HellfeatherStatus {
+            h.Meter[status] = PlayerAfflictions.Meter[status]
+            h.BurstLeft[status] = PlayerAfflictions.BurstLeft[status]
+        }
+        h.SlowSeconds = Hindrance.SlowSeconds
+        h.SlowPercent = Hindrance.SlowPercent
+        h.RootSeconds = Hindrance.RootSeconds
+        h.BleedSeconds = Hindrance.BleedSeconds
+        h.BleedPerSecond = Hindrance.BleedPerSecond
+        h.MarkSeconds = Hindrance.MarkSeconds
+        h.RotSeconds = Hindrance.RotSeconds
+        return h
+    }
+
+    // Writes this step's frame for her, standing at viewer (WriteActorFrameFor).
+    int WriteActorFrame(uint32 stream, uint32 tick, vec3 viewer, float radius, uint16 itemSeq, QuaxelGameDatagram []& out)
+    {
+        return WriteActorFrameFor(HerFrame(stream, tick, itemSeq), viewer, radius, out)
+    }
+
+    // Writes a frame with the header given (its stream, tick and the
+    // viewer's own state) for a client standing at viewer: every awake enemy
+    // within radius, living or a corpse, and every shot and summon, nearest
+    // first, in as many parts as they need up to MaxFrameParts (the farthest
+    // are left out past them). Out is cleared first. Returns the parts.
+    int WriteActorFrameFor(HellfeatherFrameHeader her, vec3 viewer, float radius, QuaxelGameDatagram []& out)
+    {
+        out.Clear()
+        // Each actor as its kind (FrameEnemy and the like) and index, kept in
+        // order of distance as it grows (a fight is tens, not thousands).
+        int [] kinds
+        int [] index
+        float [] distance
+        for i : 0; i < Enemies.Len; i++ {
+            if !Enemies[i].Awake || Enemies[i].NetId == (uint32)0 { continue }
+            NoteFrameActor(kinds, index, distance, HellfeatherSim.FrameEnemy, (int)i, Enemies[i].Place.Position, viewer, radius)
+        }
+        for s : 0; s < Shots.Len; s++ {
+            if Shots[s].NetId == (uint32)0 { continue }
+            NoteFrameActor(kinds, index, distance, HellfeatherSim.FrameShot, (int)s, Shots[s].Position, viewer, radius)
+        }
+        for s : 0; s < Skeletons.Len; s++ {
+            if Skeletons[s].NetId == (uint32)0 { continue }
+            NoteFrameActor(kinds, index, distance, HellfeatherSim.FrameSkeleton, (int)s, Bodies.At(Skeletons[s].Body), viewer, radius)
+        }
+        for c : 0; c < Crows.Len; c++ {
+            if Crows[c].NetId == (uint32)0 { continue }
+            NoteFrameActor(kinds, index, distance, HellfeatherSim.FrameCrow, (int)c, Crows[c].Position, viewer, radius)
+        }
+        // Which part each goes in: as many as fit a datagram.
+        int [] partOf
+        int part = 0
+        int used = HellfeatherActorView.HeaderBytes
+        int inPart = 0
+        for k : 0; k < kinds.Len; k++ {
+            int bytes = kinds[k] == HellfeatherSim.FrameEnemy ? HellfeatherActorView.EnemyBytes | HellfeatherActorView.BodyBytes
+            if used + bytes > QuaxelGameDatagram.MaxPayload || inPart >= 255 {
+                part++
+                used = HellfeatherActorView.HeaderBytes
+                inPart = 0
+            }
+            used += bytes
+            inPart++
+            partOf += part
+        }
+        int parts = Math.Min(part + 1, HellfeatherSim.MaxFrameParts)
+        HellfeatherFrameHeader h = her
+        h.Parts = parts
+        int k = 0
+        for p : 0; p < parts; p++ {
+            QuaxelPacketWriter w
+            h.Part = p
+            HellfeatherActorView.WriteHeader(w, h)
+            int count = 0
+            while k < kinds.Len && partOf[k] == p {
+                if kinds[k] == HellfeatherSim.FrameEnemy { HellfeatherActorView.WriteEnemy(w, ViewOfEnemy(index[k])) }
+                else if kinds[k] == HellfeatherSim.FrameShot { HellfeatherActorView.WriteBody(w, ViewOfShot(index[k])) }
+                else if kinds[k] == HellfeatherSim.FrameSkeleton { HellfeatherActorView.WriteBody(w, ViewOfSkeleton(index[k])) }
+                else { HellfeatherActorView.WriteBody(w, ViewOfCrow(index[k])) }
+                count++
+                k++
+            }
+            // The count is the header's last byte.
+            w.Data[HellfeatherActorView.HeaderBytes - 1] = (uint8)count
+            QuaxelGameDatagram d
+            d.Kind = QuaxelPacketKind.GameState
+            d.Put(w.Data, w.Length)
+            out += d
+        }
+        return parts
+    }
+
+    -NoteFrameActor(int []& kinds, int []& index, float []& distance, int kind, int i, vec3 at, vec3 viewer, float radius)
+    {
+        float d = Math.Hypot(at.X - viewer.X, at.Z - viewer.Z)
+        if d > radius { return }
+        int slot = (int)kinds.Len
+        kinds += kind
+        index += i
+        distance += d
+        while slot > 0 && distance[slot - 1] > d {
+            kinds[slot] = kinds[slot - 1]
+            index[slot] = index[slot - 1]
+            distance[slot] = distance[slot - 1]
+            kinds[slot - 1] = kind
+            index[slot - 1] = i
+            distance[slot - 1] = d
+            slot--
+        }
+    }
+}
+#{
+    // What each entry of a frame being written is.
+    #int FrameEnemy = 0
+    #int FrameShot = 1
+    #int FrameSkeleton = 2
+    #int FrameCrow = 3
+}
+
+// Her client's end.
+HellfeatherSim
+{
+    // Applies one part of a frame. A part of an older frame than one already
+    // under way is stale and dropped, unless it is so old that the stream must
+    // have started its count over: then it is followed from there, as waiting
+    // for the old count would freeze every enemy. One of another version is
+    // refused. When
+    // every part of a frame has come, an enemy it left out has gone from what
+    // she can see, and goes from her client. False when the part was not used.
+    bool ApplyActorDatagram(QuaxelWorld& world, QuaxelGameDatagram& datagram)
+    {
+        if !MirrorsEnemies() { return false }
+        QuaxelPacketReader r
+        r.Begin(datagram.Length)
+        HellfeatherFrameHeader h
+        bool read = HellfeatherActorView.ReadHeader(r, datagram.Data, h)
+        uint32 tick = h.Tick
+        int part = h.Part
+        int parts = h.Parts
+        int count = h.Count
+        if !read || h.Version != HellfeatherActorView.Version || h.What != HellfeatherActorView.Actors || parts < 1 || parts > HellfeatherSim.MaxFrameParts || part >= parts {
+            MirrorRefusedParts++
+            return false
+        }
+        // Another stream: whatever the last one showed goes.
+        if h.Stream != MirrorStream {
+            ForgetMirroredEnemies(world)
+            MirrorStream = h.Stream
+        }
+        if tick + HellfeatherSim.MirrorRestartTicks < MirrorTick {
+            MirrorTick = (uint32)0
+            MirrorCompleteTick = (uint32)0
+            MirrorPartsSeen = 0
+            MirrorRestarts++
+        }
+        if tick < MirrorTick || (tick == MirrorTick && (MirrorPartsSeen & (1 << part)) != 0) || tick <= MirrorCompleteTick {
+            MirrorStaleParts++
+            return false
+        }
+        if tick > MirrorTick {
+            MirrorTick = tick
+            MirrorParts = parts
+            MirrorPartsSeen = 0
+        }
+        MirrorPartsSeen = MirrorPartsSeen | (1 << part)
+        if h.Health != HellfeatherSim.NoPlayerState { TakeServerPlayer(world, h) }
+        for k : 0; k < count; k++ {
+            int actorKind = (int)r.ReadU8(datagram.Data)
+            bool good = !r.Failed
+            if good && actorKind == (int)HellfeatherActorKind.Enemy.Value {
+                HellfeatherEnemyView v
+                good = HellfeatherActorView.ReadEnemy(r, datagram.Data, v)
+                if good { MirrorEnemy(world, v, tick) }
+            } else if good && actorKind == (int)HellfeatherActorKind.Body.Value {
+                HellfeatherBodyView b
+                good = HellfeatherActorView.ReadBody(r, datagram.Data, b)
+                if good { MirrorBody(world, b, tick) }
+            } else {
+                good = false
+            }
+            if !good {
+                MirrorRefusedParts++
+                return false
+            }
+        }
+        if MirrorPartsSeen == (1 << MirrorParts) - 1 { CompleteMirrorFrame(world, tick) }
+        return true
+    }
+
+    // Every part of the frame of tick has come: the enemies it did not name go.
+    -CompleteMirrorFrame(QuaxelWorld& world, uint32 tick)
+    {
+        MirrorCompleteTick = tick
+        MirrorFrames++
+        for i : 0; i < Enemies.Len; i++ {
+            if !Enemies[i].Awake || Enemies[i].NetId == (uint32)0 || Enemies[i].MirrorSeenTick == tick { continue }
+            UnmirrorEnemy(world, (int)i)
+        }
+        CompleteMirrorBodies(world, tick)
+    }
+
+    // A view of the server's: the enemy it names takes it, joining her client
+    // when it is new there.
+    -MirrorEnemy(QuaxelWorld& world, HellfeatherEnemyView v, uint32 tick)
+    {
+        if v.NetId == (uint32)0 || v.Kind < 0 || v.Kind >= Spawner.Table.Kinds.Len { return }
+        int i = FindEnemy(v.NetId)
+        bool fresh = i < 0
+        if fresh {
+            EnemyController enemy = MakeEnemy(v.Kind, v.Position.X, v.Position.Z)
+            enemy.NetId = v.NetId
+            enemy.Home = v.Position
+            enemy.Place = QuaxelTransform.Make(v.Position, vec3(1.0, 1.0, 1.0))
+            i = MirrorSlot(enemy)
+            if !ShowEnemy(world, i, false) {
+                Enemies[i].NetId = (uint32)0
+                return
+            }
+            Enemies[i].MirrorFrom = v.Position
+            Enemies[i].MirrorTo = v.Position
+            Enemies[i].MirrorBlend = 1.0
+            MirrorEnemiesAdded++
+        }
+        bool wasAlive = !fresh && Enemies[i].Health > 0
+        bool alive = v.Has(HellfeatherActorFlags.Alive)
+        Enemies[i].MirrorSeenTick = tick
+        Enemies[i].Health = v.Health
+        Enemies[i].MaxHealth = v.MaxHealth
+        Enemies[i].Damage = v.Damage
+        Enemies[i].Move = v.Move
+        Enemies[i].Phase = v.Phase
+        Enemies[i].PhaseTime = v.PhaseTime
+        Enemies[i].Stagger = v.Stagger
+        Enemies[i].FeedSeconds = v.FeedSeconds
+        Enemies[i].Fight = v.Fight
+        Enemies[i].Aim = v.Aim
+        Enemies[i].Provoked = v.Has(HellfeatherActorFlags.Provoked)
+        Enemies[i].Fled = v.Has(HellfeatherActorFlags.Fled)
+        Enemies[i].Freed = v.Has(HellfeatherActorFlags.Freed)
+        Enemies[i].Respawns = v.Has(HellfeatherActorFlags.Respawns)
+        Enemies[i].LootDropped = v.Has(HellfeatherActorFlags.LootDropped)
+        bool raised = v.Has(HellfeatherActorFlags.CorpseRaised)
+        if raised != Enemies[i].CorpseRaised && Enemies[i].Node != 0 { world.SetHidden(Enemies[i].Node, raised) }
+        Enemies[i].CorpseRaised = raised
+        for status : HellfeatherStatus {
+            Enemies[i].Afflictions.Meter[status] = v.Meter[status]
+            Enemies[i].Afflictions.BurstLeft[status] = v.BurstLeft[status]
+        }
+        FaceEnemy(world, i, v.Facing)
+        MirrorPose(world, i, v)
+        // It fell on the server: her client shows the fall (its death clip
+        // comes with the pose).
+        if wasAlive && !alive {
+            Enemies[i].DeathTick = tick
+            Bleed(world, Enemies[i].Node, Enemies[i].Place.Position, true)
+        }
+        vec3 shown = Enemies[i].Place.Position
+        if fresh || Math.Hypot(v.Position.X - shown.X, v.Position.Z - shown.Z) > HellfeatherSim.MirrorSnapDistance {
+            Enemies[i].MirrorFrom = v.Position
+            Enemies[i].MirrorBlend = 1.0
+            QuaxelTransform place = Enemies[i].Place
+            place.Position = v.Position
+            PlaceEnemy(world, i, place)
+        } else {
+            Enemies[i].MirrorFrom = shown
+            Enemies[i].MirrorBlend = 0.0
+        }
+        Enemies[i].MirrorTo = v.Position
+    }
+
+    // Its clip clock as the server's, unless hers is already within a couple of
+    // frames of it on the same clip: then it runs on undisturbed, so a clip's
+    // calls (its sounds) are made once.
+    -MirrorPose(QuaxelWorld& world, int i, HellfeatherEnemyView v)
+    {
+        QuaxelAnimator pose = Enemies[i].Pose
+        bool sameClip = pose.Clip == v.Clip
+        if sameClip && Math.Abs(pose.Frame - v.Frame) <= 2 && pose.Playing == v.Has(HellfeatherActorFlags.PosePlaying) {
+            pose.Speed = v.Speed
+        } else {
+            pose.Clip = v.Clip
+            pose.Frame = v.Frame
+            pose.Elapsed = v.Elapsed
+            pose.Speed = v.Speed
+            pose.Playing = v.Has(HellfeatherActorFlags.PosePlaying)
+            // A new clip makes the calls of the frame it starts on.
+            pose.Entered = sameClip
+        }
+        KeepEnemyPose(world, i, pose)
+    }
+
+    // A slot for a mirrored enemy: one an enemy that went left behind, or a new one.
+    -int MirrorSlot(EnemyController enemy)
+    {
+        for i : 0; i < Enemies.Len; i++ {
+            if Enemies[i].NetId != (uint32)0 || Enemies[i].Awake { continue }
+            Enemies[i] = enemy
+            IndexEnemyId(enemy.NetId, (int)i)
+            return (int)i
+        }
+        return AddEnemy(enemy)
+    }
+
+    // An enemy the server no longer shows her goes: its nodes, and its slot is free.
+    -UnmirrorEnemy(QuaxelWorld& world, int i)
+    {
+        Enemies[i].Afflictions.Clear(world)
+        DropEnemyNodes(world, i)
+        Enemies[i].Node = 0
+        Enemies[i].VisualNode = 0
+        Enemies[i].Awake = false
+        Enemies[i].Grounded = false
+        Enemies[i].NetId = (uint32)0
+        MirrorEnemiesRemoved++
+    }
+
+    // Every mirrored enemy goes at once: a trip, a new connection, an instance.
+    ForgetMirroredEnemies(QuaxelWorld& world)
+    {
+        for i : 0; i < Enemies.Len; i++ {
+            if Enemies[i].Awake && Enemies[i].NetId != (uint32)0 { UnmirrorEnemy(world, (int)i) }
+        }
+        ForgetMirroredBodies(world)
+        MirrorTick = (uint32)0
+        MirrorCompleteTick = (uint32)0
+        MirrorPartsSeen = 0
+    }
+
+    // Each step on her client: every mirrored enemy moves on toward where the
+    // last frame put it.
+    -StepMirroredEnemies(QuaxelWorld& world, float deltaSeconds)
+    {
+        AgePredictedHits(deltaSeconds)
+        StepMirroredBodies(world, deltaSeconds)
+        for i : 0; i < Enemies.Len; i++ {
+            if !Enemies[i].Awake || Enemies[i].NetId == (uint32)0 || Enemies[i].MirrorBlend >= 1.0 { continue }
+            Enemies[i].MirrorBlend = Math.Min(1.0, Enemies[i].MirrorBlend + deltaSeconds / HellfeatherSim.MirrorBlendSeconds)
+            QuaxelTransform place = Enemies[i].Place
+            place.Position = Enemies[i].MirrorFrom.Lerp(Enemies[i].MirrorTo, Enemies[i].MirrorBlend)
+            PlaceEnemy(world, i, place)
+        }
+    }
+
+    // Her own state as the server has it, on her client. Only enemies change
+    // it, and they run on the server: her client shows each loss, and her fall
+    // when the server's health for her reaches 0. Her statuses and the daze
+    // are the server's too, so she is held where the server holds her.
+    -TakeServerPlayer(QuaxelWorld& world, HellfeatherFrameHeader h)
+    {
+        for status : HellfeatherStatus {
+            PlayerAfflictions.Meter[status] = h.Meter[status]
+            PlayerAfflictions.BurstLeft[status] = h.BurstLeft[status]
+        }
+        DazedSeconds = h.Dazed
+        // What slows and holds her is the server's, so she moves as it has her.
+        Hindrance.SlowSeconds = h.SlowSeconds
+        Hindrance.SlowPercent = h.SlowPercent
+        Hindrance.RootSeconds = h.RootSeconds
+        Hindrance.BleedSeconds = h.BleedSeconds
+        Hindrance.BleedPerSecond = h.BleedPerSecond
+        Hindrance.MarkSeconds = h.MarkSeconds
+        Hindrance.RotSeconds = h.RotSeconds
+        TakeServerHealth(world, h.Health, h.ItemSeq != ItemSeq || ItemActionsInFlight())
+    }
+
+    // The server put her somewhere else: lying fallen, that is how she gets up.
+    TakeServerTeleport(QuaxelWorld& world)
+    {
+        if PlayerHealth <= 0 { RevivePlayer(world) }
+    }
+
+    // Her health, as the server has it. Fallen, she gets up as the server moves
+    // her (TakeServerTeleport). Should her client have missed that, the
+    // server's health for her, up for two frames running, does it.
+    -TakeServerHealth(QuaxelWorld& world, int health, bool actionsInFlight)
+    {
+        int before = ServerPlayerHealth
+        ServerPlayerHealth = health
+        if PlayerHealth <= 0 {
+            if health > 0 && before > 0 { RevivePlayer(world) }
+            return
+        }
+        if health > 0 {
+            if health < PlayerHealth && before >= 0 {
+                ShowSound(world, HellfeatherSound.PlayerHurt)
+                Bleed(world, PlayerNode, PlayerPlace.Position, false)
+            }
+            // A potion she drank is hers at once; the server's health catches up.
+            if !actionsInFlight || health < PlayerHealth { PlayerHealth = Math.Min(health, PlayerMaxHealth()) }
+            return
+        }
+        if before > 0 {
+            PlayerHealth = 0
+            ShowSound(world, HellfeatherSound.PlayerHurt)
+            Bleed(world, PlayerNode, PlayerPlace.Position, true)
+            FallPlayer(world)
+        }
+    }
+
+    // The server's living enemies her client shows now.
+    int MirroredEnemyCount()
+    {
+        int n = 0
+        for i : 0; i < Enemies.Len; i++ {
+            if Enemies[i].Awake && Enemies[i].NetId != (uint32)0 && Enemies[i].Health > 0 { n++ }
+        }
+        return n
+    }
+
+    // Whether actions of hers on her items wait to go to the server (Show).
+    bool ItemActionsInFlight() { return false }
+
+    TakeServerHealthForTest(QuaxelWorld& world, int health) { TakeServerHealth(world, health, false) }
+
+    // For tests: wakes encounter e's members where they stand, with no ground.
+    bool ShowEnemyForTest(QuaxelWorld& world, int encounter)
+    {
+        int first = Spawner.Encounters[encounter].First
+        for i : first; i < first + Spawner.Encounters[encounter].Count; i++ {
+            Enemies[i].Place = QuaxelTransform.Make(Enemies[i].Home, vec3(1.0, 1.0, 1.0))
+            if !ShowEnemy(world, i, false) { return false }
+        }
+        Spawner.Encounters[encounter].Awake = true
+        return true
+    }
+
+    // For tests: applies the first parts of a frame, up to limit. Returns how
+    // many were used.
+    int ApplyFrameForTest(QuaxelWorld& world, QuaxelGameDatagram []& frame, int limit)
+    {
+        int used = 0
+        for p : 0; p < Math.Min(limit, (int)frame.Len); p++ {
+            QuaxelGameDatagram part = frame[p]
+            if ApplyActorDatagram(world, part) { used++ }
+        }
+        return used
+    }
+
+    // For tests: one step of the enemy rules, or of the mirror on her client.
+    UpdateEnemiesForTest(QuaxelWorld& world, float deltaSeconds) { UpdateEnemies(world, deltaSeconds) }
+}
+T{
+    // A server game runs its enemies and writes frames; a client game that
+    // runs none shows exactly them, and lets one go when a whole frame leaves
+    // it out.
+    TheClientShowsTheServersEnemiesAndOnlyThem()
+    {
+        QuaxelWorld world()
+        HellfeatherSim server()
+        server.GameNetRole = QuaxelNetRole.Server
+        server.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(server.Spawner.Load(world))
+        HellfeatherSim client()
+        client.GameNetRole = QuaxelNetRole.Client
+        client.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(client.Spawner.Load(world))
+
+        // Her client adds none of its own.
+        T.AreEqual(client.OpenEncounter(vec3(0.0, 0.0, 0.0), -1), -1)
+        T.AreEqual(client.EnemySpawnsRefused, 1)
+
+        int a = server.SpawnTestEnemy(world, vec3(2.0, 0.0, 0.0))
+        int b = server.SpawnTestEnemy(world, vec3(-3.0, 0.0, 1.0))
+        T.IsTrue(a >= 0 && b >= 0)
+        T.IsTrue(server.Enemies[a].NetId != server.Enemies[b].NetId)
+        T.AreEqual(server.FindEnemy(server.Enemies[b].NetId), b)
+        for e : 0; e < server.Spawner.Encounters.Len; e++ { T.IsTrue(server.ShowEnemyForTest(world, e)) }
+        server.Enemies[b].Health = 7
+        server.PlayerHealth = 25
+
+        QuaxelGameDatagram [] frame
+        T.AreEqual(server.WriteActorFrame((uint32)1, (uint32)30, vec3(0.0, 0.0, 0.0), 50.0, (uint16)0, frame), 1)
+        client.PlayerHealth = 40
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), (int)frame.Len)
+        T.AreEqual(client.MirrorFrames, 1)
+        T.AreEqual(client.MirrorEnemiesAdded, 2)
+        int cb = client.FindEnemy(server.Enemies[b].NetId)
+        T.IsTrue(cb >= 0)
+        T.AreEqual(client.Enemies[cb].Health, 7)
+        T.AreEqual(client.Enemies[cb].Kind, server.Enemies[b].Kind)
+        T.IsTrue(client.Enemies[cb].Place.Position.X (0.01)== server.Enemies[b].Place.Position.X)
+        T.AreEqual(client.PlayerHealth, 25)
+
+        // The same frame again is stale; an older one too.
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 0)
+        T.AreEqual(client.MirrorStaleParts, 1)
+
+        // Her client steps no enemy of its own.
+        int before = client.Enemies[cb].Health
+        for n : 0; n < 120; n++ { client.UpdateEnemiesForTest(world, 1.0 / 60.0) }
+        T.AreEqual(client.Enemies[cb].Health, before)
+
+        // b sleeps on the server: the next whole frame leaves it out.
+        server.Enemies[b].Awake = false
+        T.AreEqual(server.WriteActorFrame((uint32)1, (uint32)33, vec3(0.0, 0.0, 0.0), 50.0, (uint16)0, frame), 1)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), (int)frame.Len)
+        T.AreEqual(client.FindEnemy(server.Enemies[b].NetId), -1)
+        T.AreEqual(client.MirrorEnemiesRemoved, 1)
+        T.IsTrue(client.FindEnemy(server.Enemies[a].NetId) >= 0)
+    }
+
+    // A stream that counts from lower again is followed at once, not when its
+    // count has caught up; a part merely late is still stale.
+    AStreamThatStartsItsCountOverIsFollowed()
+    {
+        QuaxelWorld world()
+        HellfeatherSim server()
+        server.GameNetRole = QuaxelNetRole.Server
+        server.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(server.Spawner.Load(world))
+        HellfeatherSim client()
+        client.GameNetRole = QuaxelNetRole.Client
+        client.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(client.Spawner.Load(world))
+        int a = server.SpawnTestEnemy(world, vec3(2.0, 0.0, 0.0))
+        T.IsTrue(a >= 0)
+        for e : 0; e < server.Spawner.Encounters.Len; e++ { T.IsTrue(server.ShowEnemyForTest(world, e)) }
+
+        QuaxelGameDatagram [] frame
+        server.WriteActorFrame((uint32)1, (uint32)3600, vec3(0.0, 0.0, 0.0), 50.0, (uint16)0, frame)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 1)
+        // Late by a few frames: dropped.
+        server.WriteActorFrame((uint32)1, (uint32)3591, vec3(0.0, 0.0, 0.0), 50.0, (uint16)0, frame)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 0)
+        T.AreEqual(client.MirrorRestarts, 0)
+
+        server.Enemies[a].Health = 5
+        server.WriteActorFrame((uint32)1, (uint32)3, vec3(0.0, 0.0, 0.0), 50.0, (uint16)0, frame)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 1)
+        T.AreEqual(client.MirrorRestarts, 1)
+        int ca = client.FindEnemy(server.Enemies[a].NetId)
+        T.IsTrue(ca >= 0)
+        T.AreEqual(client.Enemies[ca].Health, 5)
+        // The same enemy throughout: it neither went nor came again.
+        T.AreEqual(client.MirrorEnemiesAdded, 1)
+        server.WriteActorFrame((uint32)1, (uint32)6, vec3(0.0, 0.0, 0.0), 50.0, (uint16)0, frame)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 1)
+        T.AreEqual(client.MirrorRestarts, 1)
+    }
+
+    // Fallen online, she lies until the server has her up, however long her
+    // own clock says: as it moves her, or by its health if that was missed.
+    FallenOnlineSheGetsUpWhenTheServerSaysSo()
+    {
+        QuaxelWorld world()
+        HellfeatherSim client()
+        T.IsTrue(client.PrepareSim(world))
+        client.GameNetRole = QuaxelNetRole.Client
+        HellfeatherIntent nothing
+        client.TakeServerHealthForTest(world, 30)
+        vec3 at = client.PlayerPlace.Position
+        client.TakeServerHealthForTest(world, 0)
+        T.AreEqual(client.PlayerHealth, 0)
+        for n : 0; n < 400; n++ { client.SimStep(world, nothing, 1.0 / 60.0) }
+        T.AreEqual(client.PlayerHealth, 0)
+        client.TakeServerTeleport(world)
+        T.AreEqual(client.PlayerHealth, client.PlayerMaxHealth())
+        // Her place comes with the server's move state, not from here.
+        T.IsTrue(client.PlayerPlace.Position (0.0001)== at)
+        // A frame from before that doesn't fell her again.
+        client.TakeServerHealthForTest(world, 0)
+        T.IsTrue(client.PlayerHealth > 0)
+
+        // The move missed: one frame of health may yet precede it, two tell.
+        client.TakeServerHealthForTest(world, 50)
+        client.TakeServerHealthForTest(world, 0)
+        T.AreEqual(client.PlayerHealth, 0)
+        client.TakeServerHealthForTest(world, 100)
+        T.AreEqual(client.PlayerHealth, 0)
+        client.TakeServerHealthForTest(world, 100)
+        T.IsTrue(client.PlayerHealth > 0)
+    }
+
+    // A frame too big for one datagram comes in parts; an enemy goes only once
+    // every part of a frame has come.
+    AFrameInPartsRemovesNothingUntilItIsWhole()
+    {
+        QuaxelWorld world()
+        HellfeatherSim server()
+        server.GameNetRole = QuaxelNetRole.Server
+        server.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(server.Spawner.Load(world))
+        HellfeatherSim client()
+        client.GameNetRole = QuaxelNetRole.Client
+        client.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(client.Spawner.Load(world))
+        for n : 0; n < 40; n++ { server.SpawnTestEnemy(world, vec3((float)(n % 8) * 1.5, 0.0, (float)(n / 8) * 1.5)) }
+        for e : 0; e < server.Spawner.Encounters.Len; e++ { T.IsTrue(server.ShowEnemyForTest(world, e)) }
+        QuaxelGameDatagram [] frame
+        int parts = server.WriteActorFrame((uint32)1, (uint32)60, vec3(0.0, 0.0, 0.0), 100.0, (uint16)0, frame)
+        T.IsTrue(parts >= 3)
+        for d : frame { T.IsTrue(d.Length <= QuaxelGameDatagram.MaxPayload) }
+        client.ApplyFrameForTest(world, frame, 99)
+        T.AreEqual(client.MirrorEnemiesAdded, 40)
+
+        // The farthest sleep; the next frame's last part is lost: nothing goes.
+        for n : 30; n < 40; n++ { server.Enemies[n].Awake = false }
+        int next = server.WriteActorFrame((uint32)1, (uint32)63, vec3(0.0, 0.0, 0.0), 100.0, (uint16)0, frame)
+        client.ApplyFrameForTest(world, frame, next - 1)
+        T.AreEqual(client.MirrorEnemiesRemoved, 0)
+        // The one after comes whole.
+        server.WriteActorFrame((uint32)1, (uint32)66, vec3(0.0, 0.0, 0.0), 100.0, (uint16)0, frame)
+        client.ApplyFrameForTest(world, frame, 99)
+        T.AreEqual(client.MirrorEnemiesRemoved, 10)
+        T.AreEqual(client.MirrorFrames, 2)
+    }
+
+    AFrameOfAnotherVersionIsRefused()
+    {
+        QuaxelWorld world()
+        HellfeatherSim client()
+        client.GameNetRole = QuaxelNetRole.Client
+        QuaxelPacketWriter w
+        HellfeatherFrameHeader h
+        h.Tick = (uint32)9
+        h.Parts = 1
+        HellfeatherActorView.WriteHeader(w, h)
+        w.Data[0] = (uint8)(HellfeatherActorView.Version + 1)
+        QuaxelGameDatagram d
+        d.Put(w.Data, w.Length)
+        T.IsFalse(client.ApplyActorDatagram(world, d))
+        T.AreEqual(client.MirrorRefusedParts, 1)
+    }
+}

@@ -1,0 +1,348 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    -float AutosaveTimer = 120.0
+
+    // Counts play time and saves now and then while she plays.
+    -StepSaving(float deltaSeconds)
+    {
+        PlayedSeconds += deltaSeconds
+        AutosaveTimer -= deltaSeconds
+        if AutosaveTimer > 0.0 { return }
+        AutosaveTimer = HellfeatherSaves.AutosaveSeconds
+        SaveCharacter()
+    }
+
+    // Closing the window saves her too.
+    Stopped()
+    {
+        if Started && !Restart { SaveCharacter() }
+        // A clip changed behind a clock's back (see BodyClocks.dk).
+        if AnimationDrift() > 0 {
+            Print("ANIMATION_DRIFT total steps:")
+            Print(AnimationDrift())
+        }
+    }
+}
+T{
+    // A wand saved in the off hand, from before wands went in the main hand,
+    // moves there on load, and a shield stays beside it.
+    AWandSavedInTheOffHandMovesToTheMainHand()
+    {
+        HellfeatherGame game()
+        game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.BoneWand
+        game.RehomeMisworn()
+        T.AreEqual(game.Inventory.Items.Equipped[HellfeatherSlot.MainHand], HellfeatherItems.BoneWand)
+        T.AreEqual(game.Inventory.Items.Equipped[HellfeatherSlot.OffHand], HellfeatherItems.None)
+        // With the main hand taken it goes to the bag instead.
+        game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.EmberWand
+        game.RehomeMisworn()
+        T.AreEqual(game.Inventory.Items.Equipped[HellfeatherSlot.OffHand], HellfeatherItems.None)
+        T.IsTrue(game.Inventory.Items.CountOf(HellfeatherItems.EmberWand) == 1)
+    }
+
+    // Her record as bytes, loaded into a game already running: what she
+    // carries, wears, has learned and has done comes across; an online game
+    // never writes a save slot.
+    HerRecordLoadsIntoARunningGame()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Inventory.Items.Gold = 777
+        game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.ShortSword
+        HellfeatherItemMods magic
+        magic.Clear()
+        magic.Rarity = HellfeatherRarity.Magic
+        magic.Kinds[0] = HellfeatherModKind.Strength
+        magic.Values[0] = 3
+        magic.Count = 1
+        T.IsTrue(game.Inventory.Items.AddWith(HellfeatherItems.Ring, magic))
+        game.Passives.Level.Gain(500)
+        game.Passives.Tree.Allocated[1] = true
+        game.Quests.Moult = 2
+        uint8 [] record
+        T.IsTrue(game.WriteRecord(record))
+
+        HellfeatherGame other()
+        QuaxelWorld otherWorld()
+        other.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(other.Prepare(otherWorld))
+        int bagBefore = (int)other.Inventory.Items.Bag.Len
+        T.IsTrue(other.LoadRecord(record))
+        T.AreEqual(other.Inventory.Items.Gold, 777)
+        T.AreEqual(other.Inventory.Items.Equipped[HellfeatherSlot.MainHand], HellfeatherItems.ShortSword)
+        T.AreEqual(other.Passives.Level.Level, game.Passives.Level.Level)
+        T.IsTrue(other.Passives.Tree.Allocated[1])
+        T.AreEqual(other.Quests.Moult, 2)
+        T.AreEqual((int)other.Inventory.Items.Bag.Len, (int)game.Inventory.Items.Bag.Len)
+        T.AreEqual(other.PlayerHealth, other.PlayerMaxHealth())
+        T.IsTrue(bagBefore >= 0)
+        other.ActiveSlot = 5
+        T.IsFalse(other.SaveCharacter())
+        uint8 [] broken = {(uint8)1, (uint8)2}
+        T.IsFalse(other.LoadRecord(broken))
+    }
+
+    ACharacterSavesAndLoadsWhatSheCarriesAndHasDone()
+    {
+        HellfeatherSaves.Folder = ".duck/test-saves"
+        HellfeatherSaves.Delete(3)
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.ActiveSlot = 3
+        game.Inventory.Items.Gold = 1234
+        game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.ShortSword
+        HellfeatherItemMods magic
+        magic.Clear()
+        magic.Rarity = HellfeatherRarity.Magic
+        magic.Kinds[0] = HellfeatherModKind.Strength
+        magic.Values[0] = 3
+        magic.Count = 1
+        T.IsTrue(game.Inventory.Items.AddWith(HellfeatherItems.Ring, magic))
+        game.Passives.Level.Gain(500)
+        game.Passives.Tree.Allocated[1] = true
+        game.Quests.Moult = 2
+        game.Quests.GreyneckSlain = true
+        game.Actions.Slots.Kills = 17
+        game.Waypoints[1].Lit = true
+        game.PlayedSeconds = 3725.0
+        HellfeatherItemMods kept
+        kept.Clear()
+        kept.Rarity = HellfeatherRarity.Magic
+        kept.Kinds[0] = HellfeatherModKind.Strength
+        kept.Values[0] = 4
+        kept.Count = 1
+        game.Stash.Chest.PutWithAt(HellfeatherItems.KiteShield, kept, 3, 2)
+        int bagged = (int)game.Inventory.Items.Bag.Len
+        game.OfferReward(HellfeatherPerson.Matthew, HellfeatherItems.RuneCleave, HellfeatherItems.RuneDash, HellfeatherItems.RuneWarCry, true)
+        T.IsTrue(game.SaveCharacter())
+
+        HellfeatherSaveSummary summary = HellfeatherSaves.ReadSummary(3)
+        T.IsTrue(summary.Readable)
+        T.AreEqual(summary.Level, game.Passives.Level.Level)
+        T.AreEqual(summary.Gear[1], HellfeatherItems.ShortSword)
+        T.IsTrue(summary.Played() == "1h 2m")
+
+        HellfeatherGame loaded()
+        loaded.ActiveSlot = 3
+        loaded.LoadSlot = 3
+        QuaxelWorld again()
+        T.IsTrue(loaded.Prepare(again))
+        T.AreEqual(loaded.Inventory.Items.Gold, 1234)
+        T.AreEqual(loaded.Inventory.Items.Equipped[HellfeatherSlot.MainHand], HellfeatherItems.ShortSword)
+        T.AreEqual((int)loaded.Inventory.Items.Bag.Len, bagged)
+        bool ring = false
+        for entry : loaded.Inventory.Items.Bag {
+            if entry.Item == HellfeatherItems.Ring && entry.Mods.Count == 1 && entry.Mods.Kinds[0] == HellfeatherModKind.Strength && entry.Mods.Values[0] == 3 { ring = true }
+        }
+        T.IsTrue(ring)
+        T.AreEqual(loaded.Passives.Level.Level, game.Passives.Level.Level)
+        T.AreEqual(loaded.Passives.Level.Experience, game.Passives.Level.Experience)
+        T.IsTrue(loaded.Passives.Tree.Allocated[1])
+        T.AreEqual(loaded.Quests.Moult, 2)
+        T.IsTrue(loaded.Quests.GreyneckSlain)
+        T.AreEqual(loaded.Actions.Slots.Kills, 17)
+        T.IsTrue(loaded.Waypoints[1].Lit)
+        T.AreEqual(loaded.PlayedSeconds, 3725.0)
+        // What she left in her chest is there, where she left it, mods and all.
+        T.AreEqual(loaded.Residence, HellfeatherResidence.RavenfordHouse)
+        T.AreEqual(loaded.Stash.Chest.Entries.Len, (long)1)
+        T.AreEqual(loaded.Stash.Chest.EntryAt(3, 2), 0)
+        T.AreEqual(loaded.Stash.Chest.Entries[0].Item, HellfeatherItems.KiteShield)
+        T.AreEqual(loaded.Stash.Chest.Entries[0].Mods.Values[0], 4)
+        // Matthew still holds the runes she left with him.
+        T.AreEqual(loaded.Rewards.Len, (long)1)
+        T.IsTrue(loaded.Rewards[0].Person == HellfeatherPerson.Matthew)
+        T.IsTrue(loaded.Rewards[0].PickOne)
+        T.AreEqual(loaded.Rewards[0].Count, 3)
+        T.IsTrue(loaded.Rewards[0].Items[1] == HellfeatherItems.RuneDash)
+        T.IsTrue(HellfeatherSaves.Delete(3))
+        T.IsFalse(HellfeatherSaves.Exists(3))
+        HellfeatherSaves.Folder = "Saves"
+    }
+
+    SnapshotsAlternateAndABrokenNewestFallsBack()
+    {
+        HellfeatherSaves.Folder = ".duck/test-saves"
+        HellfeatherSaves.Delete(5)
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.ActiveSlot = 5
+        game.Inventory.Items.Gold = 10
+        T.IsTrue(game.SaveCharacter())
+        game.Inventory.Items.Gold = 20
+        T.IsTrue(game.SaveCharacter())
+        game.Inventory.Items.Gold = 30
+        T.IsTrue(game.SaveCharacter())
+        // Three saves: a holds generations 1 and 3, b holds 2.
+        int generation = 0
+        T.AreEqual(HellfeatherSaves.Newest(5, generation), 0)
+        T.AreEqual(generation, 3)
+        QuaxelJson json
+        T.IsTrue(HellfeatherSaves.ReadNewest(5, json))
+        T.AreEqual(json.Int(json.Find(0, "inventory"), "gold", 0), 30)
+        // The newest breaks: the older one loads.
+        {
+            file broken
+            T.IsTrue(broken.Create(HellfeatherSaves.Snapshot(5, 0)))
+            broken.Write("not a save")
+        }
+        T.AreEqual(HellfeatherSaves.Newest(5, generation), 1)
+        T.AreEqual(generation, 2)
+        HellfeatherGame loaded()
+        T.IsTrue(loaded.LoadCharacter(5))
+        T.AreEqual(loaded.Inventory.Items.Gold, 20)
+        // The next save takes the broken one's place, as generation 3 again.
+        T.IsTrue(game.SaveCharacter())
+        T.AreEqual(HellfeatherSaves.Newest(5, generation), 0)
+        T.AreEqual(generation, 3)
+        HellfeatherSaves.Delete(5)
+        HellfeatherSaves.Folder = "Saves"
+    }
+
+    MissingAndUnknownFieldsAreFine()
+    {
+        HellfeatherSaves.Folder = ".duck/test-saves"
+        HellfeatherSaves.EnsureFolder()
+        // Hand-written: only gold and one quest, an item the game does not
+        // know, and a section from some later game.
+        string text = "{\"format\": \"Hellfeather save\", \"version\": 1, \"generation\": 1, \"inventory\": {\"gold\": 77, \"bag\": [{\"item\": \"NoSuchThing\", \"x\": 0, \"y\": 0}]}, \"quests\": {\"ford\": 2}, \"pets\": [1, 2]}"
+        uint8 [] plain
+        QuaxelBytes.AppendText(plain, text)
+        uint8 [] packed
+        QuaxelGzip.Compress(plain, packed)
+        T.IsTrue(QuaxelFiles.WriteBytes(HellfeatherSaves.Snapshot(6, 1), packed))
+        HellfeatherGame game()
+        game.LoadSlot = 6
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.AreEqual(game.Inventory.Items.Gold, 77)
+        T.AreEqual(game.Inventory.Items.Bag.Len, (long)0)
+        T.AreEqual(game.Quests.Ford, 2)
+        // What it lacked kept the starting kit.
+        T.AreEqual(game.Inventory.Items.Equipped[HellfeatherSlot.MainHand], HellfeatherItems.HandAxe)
+        T.IsFalse(game.Quests.CheckpointFight)
+        // A save from a newer game is not loaded.
+        string newer = "{\"format\": \"Hellfeather save\", \"version\": 99}"
+        uint8 [] newerPlain
+        QuaxelBytes.AppendText(newerPlain, newer)
+        uint8 [] newerPacked
+        QuaxelGzip.Compress(newerPlain, newerPacked)
+        T.IsTrue(QuaxelFiles.WriteBytes(HellfeatherSaves.Snapshot(6, 1), newerPacked))
+        HellfeatherSaveSummary summary = HellfeatherSaves.ReadSummary(6)
+        T.IsFalse(summary.Readable)
+        HellfeatherSaves.Delete(6)
+        HellfeatherSaves.Folder = "Saves"
+    }
+
+    // Tools/Saves/Fixture.sav was edited and packed again by Python's gzip,
+    // which names the file in its header and uses dynamic Huffman codes.
+    // An unidentified find's mods stay in the offline vault across a save,
+    // and identify after loading.
+    TheVaultKeepsSealedModsAcrossASave()
+    {
+        HellfeatherSaves.Folder = ".duck/test-saves-vault"
+        HellfeatherSaves.Delete(4)
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        mods : HellfeatherItemMods.RollAs(HellfeatherItems.Amulet, HellfeatherRarity.Rare, 23)
+        mods.Unidentified = true
+        int count = mods.Count
+        sealed : game.Authority.Seal(HellfeatherItems.Amulet, mods)
+        T.IsTrue(game.Inventory.Items.AddWith(HellfeatherItems.Amulet, sealed))
+        game.ActiveSlot = 4
+        T.IsTrue(game.SaveCharacter())
+        HellfeatherGame loaded()
+        loaded.ActiveSlot = 4
+        loaded.LoadSlot = 4
+        QuaxelWorld again()
+        T.IsTrue(loaded.Prepare(again))
+        int at = -1
+        for i : 0; i < loaded.Inventory.Items.Bag.Len; i++ {
+            if loaded.Inventory.Items.Bag[i].Item == HellfeatherItems.Amulet { at = i }
+        }
+        T.IsTrue(at >= 0)
+        T.AreEqual(loaded.Inventory.Items.Bag[at].Mods.Count, 0)
+        T.AreEqual(loaded.Inventory.Items.Bag[at].Mods.Sealed, sealed.Sealed)
+        T.AreEqual(loaded.Authority.SealTickets.Len, (long)1)
+        loaded.Inventory.Items.Bag[at].Mods.Unidentified = false
+        loaded.RevealIdentified(at)
+        T.AreEqual(loaded.Inventory.Items.Bag[at].Mods.Count, count)
+        // A new ticket never repeats one that was saved.
+        HellfeatherItemMods other = mods
+        other.Sealed = (uint)0
+        again2 : loaded.Authority.Seal(HellfeatherItems.Amulet, other)
+        T.IsTrue(again2.Sealed > sealed.Sealed)
+        HellfeatherSaves.Delete(4)
+        HellfeatherSaves.Folder = "Saves"
+    }
+
+    ACharacterSavedInActTwoLoadsIntoActTwo()
+    {
+        HellfeatherSaves.Folder = ".duck/test-saves-act"
+        HellfeatherSaves.Delete(2)
+        HellfeatherGame game()
+        game.StartAt = "camp"
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.AreEqual(game.Terrain.Realm, HellfeatherRealm.Thornmere)
+        game.ActiveSlot = 2
+        T.IsTrue(game.SaveCharacter())
+        HellfeatherGame loaded()
+        loaded.ActiveSlot = 2
+        loaded.LoadSlot = 2
+        QuaxelWorld again()
+        T.IsTrue(loaded.Prepare(again))
+        T.IsTrue(loaded.Quests.ActTwo)
+        T.AreEqual(loaded.Terrain.Realm, HellfeatherRealm.Thornmere)
+        HellfeatherSaves.Delete(2)
+        HellfeatherSaves.Folder = "Saves"
+    }
+
+    ASaveRepackedByAGzipToolStillLoads()
+    {
+        QuaxelJson json
+        T.IsTrue(HellfeatherSaves.ReadSnapshot("Tools/Saves/Fixture.sav", json))
+        int inventory = json.Find(0, "inventory")
+        T.AreEqual(json.Int(inventory, "gold", 0), 4321)
+        T.AreEqual(json.Count(json.Find(inventory, "bag")), 9)
+        T.AreEqual(json.Int(json.Find(0, "quests"), "ford", 0), 2)
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.LoadInventory(json)
+        T.AreEqual(game.Inventory.Items.Gold, 4321)
+        T.AreEqual(game.Inventory.Items.CountOf(HellfeatherItems.HealthPotion), 8)
+        bool rare = false
+        for entry : game.Inventory.Items.Bag {
+            if entry.Item == HellfeatherItems.Ring && entry.Mods.Rarity == HellfeatherRarity.Rare && entry.Mods.Count == 3 { rare = true }
+        }
+        T.IsTrue(rare)
+    }
+
+    StampsOrderTheSavesAndFreeSlotsFillFromTheFirst()
+    {
+        HellfeatherSaves.Folder = ".duck/test-saves"
+        for slot : 1; slot <= HellfeatherSaves.Slots; slot++ { HellfeatherSaves.Delete(slot) }
+        T.AreEqual(HellfeatherSaves.FreeSlot(), 1)
+        T.AreEqual(HellfeatherSaves.MostRecent(), 0)
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.ActiveSlot = 2
+        T.IsTrue(game.SaveCharacter())
+        game.ActiveSlot = 1
+        T.IsTrue(game.SaveCharacter())
+        T.AreEqual(HellfeatherSaves.MostRecent(), 1)
+        game.ActiveSlot = 2
+        T.IsTrue(game.SaveCharacter())
+        T.AreEqual(HellfeatherSaves.MostRecent(), 2)
+        T.AreEqual(HellfeatherSaves.FreeSlot(), 3)
+        HellfeatherSaves.Delete(1)
+        HellfeatherSaves.Delete(2)
+        HellfeatherSaves.Folder = "Saves"
+    }
+}

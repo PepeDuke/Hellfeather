@@ -1,0 +1,120 @@
+// A server-run area (Multiplayer.md section 13): the server keeps its own copy
+// of the game for each online player and steps it from that player's
+// commands, so enemies, combat and the story run where the player can't
+// change them. Movement stays with the server's shared move step: each step
+// puts her where the server has her first. Menus, cutscenes and the camera
+// never wait on her here; the mouse is the command's aim.
+
+HellfeatherSim
+{
+    // The action a command's buttons ask for. Several actions share Ability4;
+    // it stands for the Fireball here, as in the server's shared step.
+    HellfeatherAction ActionForButtons(QuaxelPlayerCommand cmd)
+    {
+        if cmd.HasButton(QuaxelCommandButtons.Dash) { return HellfeatherAction.Dash }
+        if cmd.HasButton(QuaxelCommandButtons.Secondary) { return HellfeatherAction.Cleave }
+        if cmd.HasButton(QuaxelCommandButtons.Primary) { return HellfeatherAction.Attack }
+        if cmd.HasButton(QuaxelCommandButtons.Ability1) { return HellfeatherAction.Thrust }
+        if cmd.HasButton(QuaxelCommandButtons.Ability2) { return HellfeatherAction.WarCry }
+        if cmd.HasButton(QuaxelCommandButtons.Ability3) { return HellfeatherAction.ShieldWall }
+        if cmd.HasButton(QuaxelCommandButtons.Ability4) { return HellfeatherAction.Fireball }
+        return HellfeatherAction.None
+    }
+
+    // For tests: puts the weakest kind of enemy at a spot, awake on the next
+    // step. Returns its index, or -1 without a spot or a kind.
+    int SpawnTestEnemy(QuaxelWorld& world, vec3 at) { return SpawnTestEnemyOf(world, at, "") }
+
+    // As SpawnTestEnemy, of the kind named, or the weakest without a name.
+    int SpawnTestEnemyOf(QuaxelWorld& world, vec3 at, string kindName)
+    {
+        int kind = Length(kindName) > 0 ? Spawner.Table.KindNamed(kindName) | -1
+        if Length(kindName) > 0 && kind < 0 { return -1 }
+        for k : 0; k < Spawner.Table.Kinds.Len; k++ {
+            if Length(kindName) > 0 || Spawner.Table.Kinds[k].MaxHealth <= 0 { continue }
+            if kind < 0 || Spawner.Table.Kinds[k].MaxHealth < Spawner.Table.Kinds[kind].MaxHealth { kind = (int)k }
+        }
+        if kind < 0 { return -1 }
+        EnemyController enemy = MakeEnemy(kind, at.X, at.Z)
+        int encounter = OpenEncounter(enemy.Home, -1)
+        if encounter < 0 { return -1 }
+        return AddMember(encounter, enemy)
+    }
+}
+
+HellfeatherSim
+{
+    // One server step of her area. Position is where the server's move step
+    // has her; NewAction is true on the command that pressed an action.
+    StepPuppet(QuaxelWorld& world, vec3 position, QuaxelPlayerCommand cmd, bool newAction)
+    {
+        if Controllers.Len > 0 && PlayerPlaced {
+            QuaxelTransform placed = PlayerPlace
+            placed.Position = position
+            PlacePlayer(world, placed)
+        }
+        // Her client plays a cutscene: her area holds still with her, as the
+        // game does offline.
+        if StepServerScene(world, cmd, (float)Quaxel.FixedDeltaSeconds()) { return }
+        SteerByCommand(world, cmd, newAction)
+        StepOnce(world)
+    }
+
+    // A command stands for the keys and the mouse: it steers her, aims her
+    // and, when it pressed one, asks for an action. The step that follows
+    // reads it through the same intent as keys (ReadIntent).
+    SteerByCommand(QuaxelWorld& world, QuaxelPlayerCommand cmd, bool newAction)
+    {
+        NetPuppet = true
+        PuppetPlaying()
+        PuppetSteering = cmd.MoveDirection()
+        HasMouseAimOverride = true
+        MouseAimOverride = HellfeatherCommandBuilder.AimDirectionFromYaw(cmd.AimYaw)
+        NoteCommandActions(cmd.ActionSeq)
+        if newAction {
+            RequestedAction = ActionForButtons(cmd)
+            PressedAction = cmd.ActionSeq
+        }
+    }
+
+    // One fixed step as the engine takes it: clips, the step, effects and
+    // sockets, unless the world is held.
+    StepOnce(QuaxelWorld& world)
+    {
+        float seconds = (float)Quaxel.FixedDeltaSeconds()
+        world.BeginStep()
+        bool paused = HoldsWorld()
+        if !paused {
+            world.AdvanceAnimations(seconds)
+            AdvanceKeptPoses(world, seconds)
+        }
+        StepPuppetRules(world, seconds)
+        if !paused { world.AdvanceEffects(seconds) }
+        world.UpdateSockets()
+        world.EndStep()
+    }
+
+    // The step itself. A sim alone runs the rules on what the command asks;
+    // the game runs its whole front (FixedStep), which reads the same intent.
+    -StepPuppetRules(QuaxelWorld& world, float deltaSeconds)
+    {
+        // Puts on whatever she equipped since the last step, as the game's
+        // front does: her weapon's model is where her blade breaks things.
+        for controller : Controllers {
+            DressPlayer(world, controller.VisualNode)
+            controller.UpperVisualNode = Wardrobe.UpperNode
+        }
+        HellfeatherIntent intent
+        if !InCloseUp() { intent.Direction = PuppetSteering }
+        SimStep(world, intent, deltaSeconds)
+    }
+
+    // The game is driven by commands now: no menu stands in the way.
+    -PuppetPlaying() { }
+
+    // Whether the world stands still this step (a menu, a scene): never on a sim alone.
+    -bool HoldsWorld() { return false }
+
+    // Other players' poses, on an online client (Net/Client).
+    AdvanceRemotePoses(QuaxelWorld& world, float deltaSeconds) { }
+}

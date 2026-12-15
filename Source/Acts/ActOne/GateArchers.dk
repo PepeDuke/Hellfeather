@@ -12,8 +12,13 @@ HellfeatherGateArcher
     float FacingZ = 1.0
     int Node
     int Visual
-    // Whether the terrain owns Node (HellfeatherGame.StepGroundOwnership).
+    // Whether the terrain owns Node (HellfeatherGame.StepGroundOwnership),
+    // or, with no node, holds Key.
     bool Owned
+    // Whether he stands on the span now (with a node, while he has one).
+    bool Raised
+    // His key while nothing shows him (QuaxelTerrain.Hold).
+    int Key
     // Seconds into the shoot clip, or below zero while idle.
     float Clock = -1.0
     bool Loosed
@@ -24,6 +29,8 @@ HellfeatherGateArcher
 // and strikes it if the enemy is still there.
 HellfeatherGateArrow
 {
+    // Its place (see Sim/Bodies.dk); Node only shows it.
+    int Body
     int Node
     vec3 Position
     vec3 Velocity
@@ -65,13 +72,8 @@ HellfeatherGateArchers
     string Model(int index) { return index == 0 ? "Assets/GateArcher.qvox" | "Assets/GateArcherHooded.qvox" }
 }
 
-HellfeatherGame : QuaxelGameInstance
+HellfeatherSim
 {
-    // The left one, then the right, once she first comes near.
-    HellfeatherGateArcher [] GateArchers
-    HellfeatherGateArrow [] GateArrows
-    -QuaxelRandom GateRandom
-
     // Where the gate's span is, or false before the Fenmarch is built.
     -bool GateSpan(vec3& middle)
     {
@@ -81,36 +83,19 @@ HellfeatherGame : QuaxelGameInstance
         middle.Y += HellfeatherGateArchers.WalkY
         return true
     }
+}
 
-    // Gives the archers nodes while she is near the town, takes them away
-    // otherwise, and lets them shoot.
-    StepGateArchers(QuaxelWorld& world, float deltaSeconds)
-    {
-        StepGateArrows(world, deltaSeconds)
-        while GateArchers.Len < 2 {
-            HellfeatherGateArcher archer
-            GateArchers += archer
-        }
-        vec3 player = world.GetPosition(PlayerNode)
-        vec3 span = vec3(0.0, 0.0, 0.0)
-        bool near = Terrain.Realm == HellfeatherRealm.Fenmarch && GateSpan(span)
-        near = near && Math.Hypot(span.X - player.X, span.Z - player.Z) < HellfeatherSpots.WakeRadius
-        for i : 0; i < 2; i++ {
-            if !near {
-                DropGateArcher(world, i)
-                continue
-            }
-            if GateArchers[i].Node == 0 && !RaiseGateArcher(world, i, span) { continue }
-            StepGateArcher(world, i, deltaSeconds)
-        }
-    }
-
+HellfeatherSim
+{
     -DropGateArcher(QuaxelWorld& world, int i)
     {
-        if GateArchers[i].Node == 0 { return }
-        world.DestroyNode(GateArchers[i].Node)
+        if !GateArchers[i].Raised { return }
+        if GateArchers[i].Node != 0 { world.DestroyNode(GateArchers[i].Node) }
+        else if GateArchers[i].Owned { Terrain.Release(GateArchers[i].Key) }
         GateArchers[i].Node = 0
         GateArchers[i].Visual = 0
+        GateArchers[i].Raised = false
+        GateArchers[i].Owned = false
         GateArchers[i].Clock = -1.0
     }
 
@@ -123,6 +108,20 @@ HellfeatherGame : QuaxelGameInstance
             archer.Node = 0
             archer.Visual = 0
             archer.Owned = false
+            archer.Raised = false
+            archer.Clock = -1.0
+            return true
+        }
+        return false
+    }
+
+    // The same for an archer the terrain held by key.
+    -bool GateArcherUnloadedKey(int key)
+    {
+        for archer : GateArchers {
+            if !archer.Raised || archer.Key != key || archer.Node != 0 { continue }
+            archer.Owned = false
+            archer.Raised = false
             archer.Clock = -1.0
             return true
         }
@@ -131,6 +130,16 @@ HellfeatherGame : QuaxelGameInstance
 
     -bool RaiseGateArcher(QuaxelWorld& world, int i, vec3 span)
     {
+        GateArchers[i].Key = HellfeatherHoldKeys.Kind * HellfeatherHoldKeys.Archer + i + 1
+        if !MakesNodes() {
+            float away = i == 0 ? -1.0 | 1.0
+            GateArchers[i].Feet = span + vec3(away * HellfeatherGateArchers.StandX, 0.0, HellfeatherGateArchers.StandZ)
+            GateArchers[i].Raised = true
+            GateArchers[i].Owned = false
+            GateArchers[i].Clock = -1.0
+            GateArchers[i].Cooldown = (float)i * 0.7
+            return true
+        }
         int animation = People.AnimationFor(world, HellfeatherGateArchers.Model(i))
         if animation < 0 { return false }
         float side = i == 0 ? -1.0 | 1.0
@@ -149,6 +158,7 @@ HellfeatherGame : QuaxelGameInstance
         world.SkipAnimation(visual, (float)i * 1.7)
         GateArchers[i].Node = node
         GateArchers[i].Visual = visual
+        GateArchers[i].Raised = true
         GateArchers[i].Owned = false
         GateArchers[i].Clock = -1.0
         GateArchers[i].Cooldown = (float)i * 0.7
@@ -170,10 +180,52 @@ HellfeatherGame : QuaxelGameInstance
         return NearestLivingEnemy(world, GateArchers[i].Feet, HellfeatherGateArchers.Range)
     }
 
+    // Turns an archer toward a point at TurnRate.
+    -TurnGateArcher(QuaxelWorld& world, int i, vec3 toward, float deltaSeconds)
+    {
+        vec3 flat = vec3(toward.X - GateArchers[i].Feet.X, 0.0, toward.Z - GateArchers[i].Feet.Z)
+        if flat.Length() < 0.05 { return }
+        flat = Math.Normalize(flat)
+        float have = Math.Atan2(GateArchers[i].FacingX, GateArchers[i].FacingZ)
+        float want = Math.Atan2(flat.X, flat.Z)
+        float turn = Math.Mod(want - have + 9.42477796, 6.28318531) - 3.14159265
+        float step = HellfeatherGateArchers.TurnRate * deltaSeconds
+        float angle = have + Math.Clamp(turn, -step, step)
+        GateArchers[i].FacingX = Math.Sin(angle)
+        GateArchers[i].FacingZ = Math.Cos(angle)
+        if GateArchers[i].Visual != 0 { world.SetTransform(GateArchers[i].Visual, GateArcherPose(i)) }
+    }
+}
+
+HellfeatherSim
+{
+    // Gives the archers nodes while she is near the town, takes them away
+    // otherwise, and lets them shoot.
+    StepGateArchers(QuaxelWorld& world, float deltaSeconds)
+    {
+        StepGateArrows(world, deltaSeconds)
+        while GateArchers.Len < 2 {
+            HellfeatherGateArcher archer
+            GateArchers += archer
+        }
+        vec3 player = PlayerPlace.Position
+        vec3 span = vec3(0.0, 0.0, 0.0)
+        bool near = Terrain.Realm == HellfeatherRealm.Fenmarch && GateSpan(span)
+        near = near && Math.Hypot(span.X - player.X, span.Z - player.Z) < HellfeatherSpots.WakeRadius
+        for i : 0; i < 2; i++ {
+            if !near {
+                DropGateArcher(world, i)
+                continue
+            }
+            if !GateArchers[i].Raised && !RaiseGateArcher(world, i, span) { continue }
+            StepGateArcher(world, i, deltaSeconds)
+        }
+    }
+
     -StepGateArcher(QuaxelWorld& world, int i, float deltaSeconds)
     {
         int target = GateTarget(world, i)
-        if target >= 0 { TurnGateArcher(world, i, world.GetPosition(Enemies[target].Node), deltaSeconds) }
+        if target >= 0 { TurnGateArcher(world, i, Enemies[target].Place.Position, deltaSeconds) }
         if GateArchers[i].Clock < 0.0 {
             GateArchers[i].Cooldown -= deltaSeconds
             if GateArchers[i].Cooldown > 0.0 || target < 0 { return }
@@ -194,32 +246,15 @@ HellfeatherGame : QuaxelGameInstance
         }
     }
 
-    // Turns an archer toward a point at TurnRate.
-    -TurnGateArcher(QuaxelWorld& world, int i, vec3 toward, float deltaSeconds)
-    {
-        vec3 flat = vec3(toward.X - GateArchers[i].Feet.X, 0.0, toward.Z - GateArchers[i].Feet.Z)
-        if flat.Length() < 0.05 { return }
-        flat = Math.Normalize(flat)
-        float have = Math.Atan2(GateArchers[i].FacingX, GateArchers[i].FacingZ)
-        float want = Math.Atan2(flat.X, flat.Z)
-        float turn = Math.Mod(want - have + 9.42477796, 6.28318531) - 3.14159265
-        float step = HellfeatherGateArchers.TurnRate * deltaSeconds
-        float angle = have + Math.Clamp(turn, -step, step)
-        GateArchers[i].FacingX = Math.Sin(angle)
-        GateArchers[i].FacingZ = Math.Cos(angle)
-        world.SetTransform(GateArchers[i].Visual, GateArcherPose(i))
-    }
-
     -LooseGateArrow(QuaxelWorld& world, int i, int enemy)
     {
         vec3 facing = vec3(GateArchers[i].FacingX, 0.0, GateArchers[i].FacingZ)
         vec3 start = GateArchers[i].Feet + facing * HellfeatherGateArchers.BowAhead + vec3(0.0, HellfeatherGateArchers.BowUp, 0.0)
-        vec3 mark = world.GetPosition(Enemies[enemy].Node) + vec3(0.0, 0.4, 0.0)
+        vec3 mark = Enemies[enemy].Place.Position + vec3(0.0, 0.4, 0.0)
         vec3 path = mark - start
         float length = path.Length()
         if length < 0.1 { return }
         vec3 dir = path * (1.0 / length)
-        int node = world.CreateNode()
         QuaxelTransform pose = QuaxelTransform.Make(start, vec3(0.06, 0.06, 0.06))
         vec3 flat = vec3(dir.X, 0.0, dir.Z)
         if flat.Length() > 0.01 {
@@ -232,11 +267,18 @@ HellfeatherGame : QuaxelGameInstance
         quat down = quat.FromEuler(pitch, 0.0, 0.0)
         vec3 head = down.Rotate(vec3(0.0, 0.0, 1.0))
         pose.Rotation = (head.Y < 0.0) == (dir.Y < 0.0) ? down | quat.FromEuler(-pitch, 0.0, 0.0)
-        world.AttachTransform(node, pose)
-        world.SetCatchesEffects(node, false)
-        int volume = ArrowModel(world)
-        if volume >= 0 { world.AttachVoxels(node, volume) }
+        int body = Bodies.Make("gate arrow", pose)
+        int node = 0
+        if MakesNodes() {
+            node = world.CreateNode()
+            world.AttachTransform(node, pose)
+            Bodies.Show(world, body, node, 0, -1)
+            world.SetCatchesEffects(node, false)
+            int volume = ArrowModel(world)
+            if volume >= 0 { world.AttachVoxels(node, volume) }
+        }
         HellfeatherGateArrow arrow
+        arrow.Body = body
         arrow.Node = node
         arrow.Position = start
         arrow.Velocity = dir * HellfeatherGateArchers.ArrowSpeed
@@ -244,7 +286,7 @@ HellfeatherGame : QuaxelGameInstance
         arrow.Enemy = enemy
         arrow.Mark = mark
         GateArrows += arrow
-        Sfx.Play(world, HellfeatherSound.BowShot)
+        ShowSound(world, HellfeatherSound.BowShot)
     }
 
     // Moves the gate's arrows, and strikes with those that reach their mark.
@@ -256,13 +298,11 @@ HellfeatherGame : QuaxelGameInstance
             GateArrows[s].Position = GateArrows[s].Position + GateArrows[s].Velocity * deltaSeconds
             if GateArrows[s].Left <= 0.0 {
                 StrikeWithGateArrow(world, s)
-                world.DestroyNode(GateArrows[s].Node)
+                Bodies.Free(world, GateArrows[s].Body)
                 GateArrows -= [s]
                 continue
             }
-            QuaxelTransform pose = world.GetTransform(GateArrows[s].Node)
-            pose.Position = GateArrows[s].Position
-            world.SetTransform(GateArrows[s].Node, pose)
+            Bodies.MoveTo(world, GateArrows[s].Body, GateArrows[s].Position)
             s++
         }
     }
@@ -271,101 +311,16 @@ HellfeatherGame : QuaxelGameInstance
     -StrikeWithGateArrow(QuaxelWorld& world, int s)
     {
         int enemy = GateArrows[s].Enemy
-        if enemy < 0 || enemy >= Enemies.Len || !Enemies[enemy].Awake || Enemies[enemy].Health <= 0 || Enemies[enemy].Node == 0 { return }
-        if GroundDistance(GateArrows[s].Mark, world.GetPosition(Enemies[enemy].Node)) > Enemies[enemy].Radius + 0.45 { return }
+        if enemy < 0 || enemy >= Enemies.Len || !Enemies[enemy].Awake || Enemies[enemy].Health <= 0 { return }
+        if GroundDistance(GateArrows[s].Mark, Enemies[enemy].Place.Position) > Enemies[enemy].Radius + 0.45 { return }
         int damage = HellfeatherGateArchers.MinDamage + (int)(GateRandom.Unit() * (float)(HellfeatherGateArchers.MaxDamage - HellfeatherGateArchers.MinDamage + 1))
         DamageEnemyDirect(world, enemy, GateArrows[s].Position, Math.Min(damage, HellfeatherGateArchers.MaxDamage), 0, 0, 0, false)
-        Sfx.Play(world, HellfeatherSound.ArrowHit)
+        ShowSound(world, HellfeatherSound.ArrowHit)
     }
 
     ClearGateArrows(QuaxelWorld& world)
     {
-        for arrow : GateArrows { world.DestroyNode(arrow.Node) }
+        for arrow : GateArrows { Bodies.Free(world, arrow.Body) }
         GateArrows.Clear()
-    }
-}
-T{
-    // The people, ravens and gate archers near her stand on the terrain's
-    // ground: it owns their nodes, and when it lets that ground go they lose
-    // them, to get new ones as she comes back.
-    WhatStandsInTownBelongsToItsGround()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        QuaxelInputState input
-        game.Simulate(world, input, 30)
-        int spot = -1
-        for i : 0; i < game.People.Spots.Len; i++ {
-            if spot < 0 && game.People.Spots[i].Node != 0 { spot = (int)i }
-        }
-        T.IsTrue(spot >= 0)
-        int person = game.People.Spots[spot].Node
-        T.IsTrue(game.People.Spots[spot].Owned && game.Terrain.Owns(world, person))
-        int bird = -1
-        for i : 0; i < game.Ravens.Birds.Len; i++ {
-            if bird < 0 && game.Ravens.Birds[i].Awake { bird = (int)i }
-        }
-        T.IsTrue(bird >= 0)
-        T.IsTrue(game.Terrain.Owns(world, game.Ravens.Birds[bird].Node))
-        T.IsTrue(game.GateArchers[0].Node != 0)
-        int archer = game.GateArchers[0].Node
-        T.IsTrue(game.Terrain.Owns(world, archer))
-
-        // The town's ground is let go while she stands still.
-        vec3 home = world.GetPosition(game.PlayerNode)
-        vec3 far = home + vec3(400.0, 0.0, 0.0)
-        int calls = 0
-        while !game.Terrain.IsReady(far) && calls < 4000 {
-            T.IsTrue(game.Terrain.Stream(world, far, 100000))
-            calls++
-        }
-        game.StepGroundOwnership(world)
-        T.IsFalse(world.Exists(person))
-        T.AreEqual(game.People.Spots[spot].Node, 0)
-        T.IsFalse(game.People.Spots[spot].Owned)
-        T.IsFalse(game.Ravens.Birds[bird].Awake)
-        T.IsFalse(world.Exists(archer))
-        T.AreEqual(game.GateArchers[0].Node, 0)
-
-        // Back home, each stands again on a new node the terrain owns.
-        calls = 0
-        while !game.Terrain.IsReady(home) && calls < 4000 {
-            T.IsTrue(game.Terrain.Stream(world, home, 100000))
-            calls++
-        }
-        game.Simulate(world, input, 30)
-        T.IsTrue(game.People.Spots[spot].Node != 0 && game.People.Spots[spot].Node != person)
-        T.IsTrue(game.Terrain.Owns(world, game.People.Spots[spot].Node))
-        T.IsTrue(game.GateArchers[0].Node != 0 && game.Terrain.Owns(world, game.GateArchers[0].Node))
-        int awake = 0
-        for b : game.Ravens.Birds {
-            if b.Awake && game.Terrain.Owns(world, b.Node) { awake++ }
-        }
-        T.IsTrue(awake > 0)
-    }
-
-    TheGateArchersStandOnTheSpanAndShootWhatComesNear()
-    {
-        HellfeatherGame game()
-        QuaxelWorld world()
-        T.IsTrue(game.Prepare(world))
-        game.StepGateArchers(world, 0.016)
-        T.AreEqual(game.GateArchers.Len, 2)
-        for archer : game.GateArchers {
-            T.IsTrue(archer.Node != 0)
-            // Up on the walk, over the gate, either side of the road.
-            T.IsTrue(archer.Feet.Y > game.Terrain.GroundY(0.0, Ravenford.Wall + 3.0) + 5.0)
-            T.IsTrue(Math.Abs(archer.Feet.Z - Ravenford.Wall) < 1.0)
-        }
-        T.IsTrue(game.GateArchers[0].Feet.X < -1.0 && game.GateArchers[1].Feet.X > 1.0)
-        // A duck on the road outside the gate is shot at.
-        int duck = game.AddScripted(world, "EvilDuck", 0.0, Ravenford.Wall + 6.0)
-        T.IsTrue(duck >= 0 && game.Enemies[duck].Awake)
-        int before = game.Enemies[duck].Health
-        for step : 0; step < 240; step++ { game.StepGateArchers(world, 1.0 / 60.0) }
-        T.IsTrue(game.Enemies[duck].Health < before)
-        // They turned to face it, out along the road.
-        T.IsTrue(game.GateArchers[0].FacingZ > 0.5)
     }
 }

@@ -45,7 +45,10 @@ HellfeatherSpotKind : int
     // A patient bound to a frame in the relay chapel: cutting it frees them.
     Frame,
     // Something to look at and no more, such as the child beside Mardra.
-    Remains
+    Remains,
+    // Orra's Crossing Quay hub notice boards.
+    PartyBoard,
+    Leaderboard
 }
 
 HellfeatherPerson : int
@@ -71,7 +74,13 @@ HellfeatherPerson : int
     Pilgrim,
     Dyer,
     // Edda's raven in its cage at the encampment.
-    EddaRaven
+    EddaRaven,
+    // Generic Crossing Factor at The Quay's Escrow Tables (buy/sell + feather trade, no story dialog).
+    CrossingTrader,
+    // Moth's Cousin at The Under-Arch Cellar ("Moth's Ferry") — runes, blades & blind relic gambling.
+    CrossingMoth,
+    // Bram, Host of The Dry Feather tavern & riverside patio — hearth rest & gear trade.
+    CrossingInnkeeper
 }
 
 HellfeatherSpot
@@ -103,8 +112,14 @@ HellfeatherSpot
     float Opening
     int Node
     int Visual
-    // Whether the terrain owns Node (HellfeatherGame.StepGroundOwnership).
+    // Whether the terrain owns Node (HellfeatherGame.StepGroundOwnership),
+    // or, with no node, holds Key.
     bool Owned
+    // Whether it stands in the world now, near her (with a node, while it
+    // has one).
+    bool Standing
+    // Its key while nothing shows it (QuaxelTerrain.Hold).
+    int Key
     // The enemy a Bearer spot stands for.
     int Enemy = -1
     // Where an Entrance or Exit goes.
@@ -120,6 +135,11 @@ HellfeatherSpots
     HellfeatherHudMask Mask
     -string [] Paths
     -int [] Animations
+    // False when nothing shows the people (see HellfeatherGroundItems).
+    bool MakesNodes = true
+    -int Serial
+    // Keys of spots that stopped standing while the terrain held them.
+    -int [] Released
 
     int Add(HellfeatherSpotKind kind, string title, HellfeatherRealm realm, vec3 feet)
     {
@@ -139,6 +159,20 @@ HellfeatherSpots
         Spots[index].Model = model
         Spots[index].Voxel = voxel
         Spots[index].Height = height
+        Spots[index].Top = (float)height * voxel + 0.15
+        return index
+    }
+
+    // Registers an unlabeled animated ambient townsfolk figure (no floating nameplate or click hover).
+    int AddAmbient(HellfeatherRealm realm, vec3 feet, string model, float voxel, int height, float facingX, float facingZ)
+    {
+        int index = Add(HellfeatherSpotKind.Person, "", realm, feet)
+        Spots[index].Person = HellfeatherPerson.None
+        Spots[index].Model = model
+        Spots[index].Voxel = voxel
+        Spots[index].Height = height
+        Spots[index].FacingX = facingX
+        Spots[index].FacingZ = facingZ
         Spots[index].Top = (float)height * voxel + 0.15
         return index
     }
@@ -175,6 +209,7 @@ HellfeatherSpots
         for -spot : Spots {
             if spot.Realm != realm { continue }
             if spot.Node != 0 { world.DestroyNode(spot.Node) }
+            if spot.Node == 0 && spot.Owned { Released += spot.Key }
             Spots -= spot
         }
         Hovered = -1
@@ -192,11 +227,20 @@ HellfeatherSpots
                     spot.Node = 0
                     spot.Visual = 0
                 }
+                else if spot.Owned { Released += spot.Key }
+                spot.Standing = false
+                spot.Owned = false
                 continue
             }
-            if spot.Node != 0 || (Length(spot.Model) == 0 && spot.Volume < 0) { continue }
-            spot.Node = world.CreateNode()
+            if spot.Standing || (Length(spot.Model) == 0 && spot.Volume < 0) { continue }
+            if spot.Key == 0 {
+                Serial++
+                spot.Key = HellfeatherHoldKeys.Kind * HellfeatherHoldKeys.Person + Serial
+            }
+            spot.Standing = true
             spot.Owned = false
+            if !MakesNodes { continue }
+            spot.Node = world.CreateNode()
             world.AttachTransform(spot.Node, QuaxelTransform.Make(spot.Feet, vec3(1.0, 1.0, 1.0)))
             world.SetCatchesEffects(spot.Node, false)
             spot.Visual = world.CreateChild(spot.Node)
@@ -220,9 +264,30 @@ HellfeatherSpots
             spot.Node = 0
             spot.Visual = 0
             spot.Owned = false
+            spot.Standing = false
             return true
         }
         return false
+    }
+
+    // The same for a spot the terrain held by key.
+    bool UnloadedKey(int key)
+    {
+        for spot : Spots {
+            if spot.Key != key || !spot.Standing || spot.Node != 0 { continue }
+            spot.Owned = false
+            spot.Standing = false
+            return true
+        }
+        return false
+    }
+
+    // Pops the keys of spots that stopped standing while the terrain held them.
+    TakeReleased(int []& keys)
+    {
+        keys.Clear()
+        for key : Released { keys += key }
+        Released.Clear()
     }
 
     // The model's pose over its feet, centred halfway up. Part open, it grows
@@ -249,6 +314,9 @@ HellfeatherSpots
             Spots[index].Node = 0
             Spots[index].Visual = 0
         }
+        else if Spots[index].Owned { Released += Spots[index].Key }
+        Spots[index].Standing = false
+        Spots[index].Owned = false
         Spots[index].Shown = true
         // Below zero is the wait before it starts to grow.
         Spots[index].Open = -delay / seconds
@@ -323,7 +391,7 @@ HellfeatherSpots
         int gridWidth = width / scale
         int gridHeight = height / scale
         for i : 0; i < Spots.Len; i++ {
-            if !Spots[i].Shown || IsClosing(i) || Spots[i].Realm != realm { continue }
+            if !Spots[i].Shown || IsClosing(i) || Spots[i].Realm != realm || Length(Spots[i].Title) == 0 { continue }
             vec3 feet = Spots[i].Feet
             if Math.Hypot(feet.X - player.X, feet.Z - player.Z) > WakeRadius { continue }
             vec4 low = screen * vec4(feet, 1.0)

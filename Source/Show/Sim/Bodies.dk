@@ -1,0 +1,252 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+}
+
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+}
+T{
+    // Bodies are rules data: they move and are freed with no world drawing them.
+    BodiesWorkWithNothingDrawn()
+    {
+        QuaxelWorld world()
+        HellfeatherBodies bodies
+        int a = bodies.Make("test", QuaxelTransform.Make(vec3(1.0, 2.0, 3.0), vec3(1.0, 1.0, 1.0)))
+        int b = bodies.Make("test", QuaxelTransform.Make(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)))
+        bodies.MoveTo(world, a, vec3(4.0, 5.0, 6.0))
+        vec3 moved = bodies.At(a)
+        T.IsTrue(moved.X (0.0)== 4.0)
+        T.IsFalse(bodies.Play(world, a, "fly"))
+        T.AreEqual(bodies.Clip(world, a), "")
+        bodies.Free(world, a)
+        T.IsFalse(bodies.Has(a))
+        T.AreEqual(bodies.Count(), 1)
+        // A freed slot is reused.
+        T.AreEqual(bodies.Make("test", QuaxelTransform.Make(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0))), a)
+        T.IsTrue(bodies.Has(b))
+    }
+
+    // A drawn body's model shows its clock and place; a clip set on the model
+    // directly is caught, counted and undone; freeing it removes its nodes.
+    ADrawnBodyFollowsItsDataAndCatchesDirectChanges()
+    {
+        QuaxelWorld world()
+        int animation = QuaxelAssets.LoadVoxelAnimation(world, "Assets/Raven.qvox")
+        T.IsTrue(animation >= 0)
+        HellfeatherBodies bodies
+        int body = bodies.Make("raven", QuaxelTransform.Make(vec3(1.0, 0.0, 1.0), vec3(1.0, 1.0, 1.0)))
+        int node = world.CreateNode()
+        world.AttachTransform(node, QuaxelTransform.Make(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)))
+        int visual = world.CreateChild(node)
+        world.AttachTransform(visual, QuaxelTransform.Make(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)))
+        bodies.Show(world, body, node, visual, animation)
+        T.IsTrue(bodies.Play(world, body, "fly"))
+        bodies.Face(world, body, vec3(1.0, 0.0, 0.0))
+        bodies.MoveTo(world, body, vec3(2.0, 1.0, 2.0))
+        for n : 0; n < 90; n++ {
+            world.AdvanceAnimations(1.0 / 60.0)
+            bodies.Advance(world, 1.0 / 60.0)
+        }
+        T.AreEqual(bodies.Drift, 0)
+        T.AreEqual(bodies.PlacesOff(world), 0)
+        T.IsTrue(world.ShowsAnimator(visual, bodies.PoseOf(body)))
+        T.IsTrue(world.RestartClip(visual, "caw"))
+        world.AdvanceAnimations(1.0 / 60.0)
+        bodies.Advance(world, 1.0 / 60.0)
+        T.AreEqual(bodies.Drift, 1)
+        T.AreEqual(world.CurrentClipName(visual), "fly")
+        bodies.Free(world, body)
+        T.IsFalse(world.Exists(node))
+        T.IsFalse(world.Exists(visual))
+    }
+
+    // Casts every rune skill three times in combat (with required gear/items,
+    // crows active, and a corpse for SummonSkeleton) and verifies that all
+    // animations and body transforms stay in sync, and that body-spawning
+    // skills actually spawn bodies.
+    EverySkillKeepsEverythingInStep()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        HellfeatherItems defaultMain = game.Inventory.Items.Equipped[HellfeatherSlot.MainHand]
+        HellfeatherItems defaultOff = game.Inventory.Items.Equipped[HellfeatherSlot.OffHand]
+        HellfeatherItems shield = HellfeatherItems.None
+        for gear : HellfeatherItems {
+            HellfeatherItemKind gearKind = HellfeatherItems.Get(gear)
+            if gearKind.Gear == HellfeatherGear.Shield && !HellfeatherItems.IsQuiver(gear) {
+                shield = gear
+                break
+            }
+        }
+        HellfeatherAction [] made
+        for item : HellfeatherItems {
+            if !HellfeatherRunes.IsRune(item) { continue }
+            HellfeatherAction action = HellfeatherRunes.SkillOf(item)
+            HellfeatherActionKind kind = HellfeatherAction.Get(action)
+            HellfeatherBodyChecks.ClearRunes(game)
+            T.IsTrue(HellfeatherBodyChecks.Socket(game, item))
+            if item != HellfeatherItems.RuneSummonCrows { T.IsTrue(HellfeatherBodyChecks.Socket(game, HellfeatherItems.RuneSummonCrows)) }
+            game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = kind.NeedsBow ? HellfeatherItems.HuntingBow | defaultMain
+            game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = kind.NeedsBow ? HellfeatherItems.None | (kind.NeedsShield ? shield | defaultOff)
+            game.Inventory.Items.Bag.Clear()
+            game.Inventory.Items.AddStack(HellfeatherItems.BlackFeather, 40)
+            if kind.Item != HellfeatherItems.None { game.Inventory.Items.AddStack(kind.Item, Math.Max(1, kind.ItemCount) * 5) }
+            game.PlayerHealth = game.PlayerMaxHealth()
+            if action == HellfeatherAction.SummonSkeleton {
+                vec3 player = game.PlayerPlace.Position
+                int corpse = (int)game.Enemies.Len
+                game.AddScripted(world, "EvilDuck", player.X + 2.0, player.Z)
+                game.Enemies[corpse].Health = 0
+            }
+            int crowMost = 0
+            if game.Crows.Len == 0 {
+                game.PlayerMana = game.PlayerMaxMana()
+                game.Actions.Slots.Cooldowns[HellfeatherAction.SummonCrows] = 0.0
+                game.RequestedAction = HellfeatherAction.SummonCrows
+                T.IsTrue(HellfeatherBodyChecks.StepsInStep(game, world, 10, crowMost))
+            }
+            bool madeBody = action == HellfeatherAction.SummonCrows
+            for cast : 0; cast < 3; cast++ {
+                int before = game.BodiesInUse()
+                int most = 0
+                game.PlayerHealth = game.PlayerMaxHealth()
+                game.PlayerMana = game.PlayerMaxMana()
+                game.Actions.Slots.Cooldowns[action] = 0.0
+                game.RequestedAction = action
+                if !HellfeatherBodyChecks.StepsInStep(game, world, 40, most) {
+                    Print(action)
+                    T.Fail("a skill left something out of step")
+                }
+                if most > before { madeBody = true }
+            }
+            if madeBody { made += action }
+        }
+        // Those that make bodies did, so the check above had something to check.
+        HellfeatherAction [6] makers = {HellfeatherAction.ShieldWall, HellfeatherAction.SummonSkeleton, HellfeatherAction.SummonCrows, HellfeatherAction.Fireball, HellfeatherAction.PiercingShot, HellfeatherAction.Multishot}
+        for maker : makers {
+            bool found = false
+            for m : made { if m == maker { found = true } }
+            if !found {
+                Print(maker)
+                T.Fail("this skill made nothing to check")
+            }
+        }
+    }
+
+    // A skeleton rises from the corpse of every kind of enemy there is.
+    EveryEnemyKindRisesAsASkeletonInStep()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.IsTrue(HellfeatherBodyChecks.Socket(game, HellfeatherItems.RuneSummonSkeleton))
+        vec3 player = game.PlayerPlace.Position
+        for k : 0; k < game.Spawner.Table.Kinds.Len; k++ {
+            string kindName = game.Spawner.Table.Kinds[k].Name
+            int corpse = (int)game.Enemies.Len
+            game.AddScripted(world, kindName, player.X + 2.0, player.Z)
+            if corpse >= game.Enemies.Len { continue }
+            game.Enemies[corpse].Health = 0
+            game.PlayerMana = game.PlayerMaxMana()
+            game.Actions.Slots.Cooldowns[HellfeatherAction.SummonSkeleton] = 0.0
+            game.RequestedAction = HellfeatherAction.SummonSkeleton
+            int most = 0
+            T.IsTrue(HellfeatherBodyChecks.StepsInStep(game, world, 30, most))
+            if game.Skeletons.Len != 1 || game.Skeletons[0].SourceName != kindName {
+                Print(kindName)
+                T.Fail("no skeleton rose from this kind")
+            }
+        }
+        // One rune holds one skeleton: the others were freed with their models.
+        T.AreEqual(game.Skeletons.Len, 1)
+    }
+
+    // Every item can be dropped, lies where it fell, and can be picked up.
+    EveryItemDropsAndIsPickedUp()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        vec3 player = game.PlayerPlace.Position
+        for item : HellfeatherItems {
+            if item == HellfeatherItems.None { continue }
+            game.Inventory.Items.Bag.Clear()
+            vec3 spot = vec3(player.X + 1.0, game.Terrain.GroundY(player.X + 1.0, player.Z), player.Z)
+            if !game.Ground.Place(world, item, spot) {
+                Print(item)
+                T.Fail("this item could not be dropped")
+                continue
+            }
+            int index = (int)game.Ground.Entries.Len - 1
+            T.IsTrue(game.Ground.Entries[index].Position.X (0.0)== spot.X)
+            if !game.TakeFromGround(world, index) {
+                Print(item)
+                T.Fail("this item could not be picked up")
+            }
+        }
+    }
+}
+
+// Checks that hold for every body, every skill and every item, so a new
+// summon, projectile, skill or item is covered the moment it is added.
+HellfeatherBodyChecks
+#{
+    // Removes every socketed rune from the board so the next skill starts clean.
+    ClearRunes(HellfeatherGame& game)
+    {
+        while game.Runes.Board.Sockets.Len > 0 {
+            game.Runes.Board.Lift(game.Runes.Board.Sockets[0].X, game.Runes.Board.Sockets[0].Y)
+        }
+    }
+
+    // Opens every cell of the rune board and sockets a rune wherever it fits.
+    bool Socket(HellfeatherGame& game, HellfeatherItems rune)
+    {
+        bool opened = true
+        while opened {
+            opened = false
+            for y : 0; y < HellfeatherRuneBoard.Rows; y++ {
+                for x : 0; x < HellfeatherRuneBoard.Columns; x++ { if game.Runes.Board.Expand(x, y, 1) { opened = true } }
+            }
+        }
+        for y : 0; y < HellfeatherRuneBoard.Rows; y++ {
+            for x : 0; x < HellfeatherRuneBoard.Columns; x++ {
+                if game.Runes.Board.CanPlace(rune, x, y) && Empty(game, rune, x, y) {
+                    game.Runes.Board.Place(rune, x, y)
+                    game.SyncRuneSkills()
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    // Whether no rune covers any cell a rune would take there.
+    -bool Empty(HellfeatherGame& game, HellfeatherItems rune, int x, int y)
+    {
+        HellfeatherItemKind kind = HellfeatherItems.Get(rune)
+        for cy : y; cy < y + kind.Height; cy++ {
+            for cx : x; cx < x + kind.Width; cx++ { if game.Runes.Board.SocketAt(cx, cy) >= 0 { return false } }
+        }
+        return true
+    }
+
+    // Steps a game, failing at the first step on which a drawn body, her or an
+    // enemy is not showing its data.
+    bool StepsInStep(HellfeatherGame& game, QuaxelWorld& world, int steps, int& most)
+    {
+        QuaxelInputState input
+        for n : 0; n < steps; n++ {
+            game.Simulate(world, input, 1)
+            most = Math.Max(most, game.BodiesInUse())
+            if game.AnimationDrift() != 0 || game.Bodies.PlacesOff(world) != 0 {
+                Print("out of step after steps:")
+                Print(n)
+                return false
+            }
+        }
+        return true
+    }
+}

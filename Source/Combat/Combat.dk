@@ -159,96 +159,19 @@ HellfeatherSkillEffects
     }
 }
 
-HellfeatherGame : QuaxelGameInstance
+HellfeatherSim
 {
-    // Damage and dodge rolls. Seeded on first use: from the clock, or from the
-    // world seed in a pinned run.
-    QuaxelRandom CombatRandom
-    -bool CombatSeeded
-
-    // A seed for one of the run's random streams, from the world seed, so a
-    // pinned run rolls the same every time. Salt keeps the streams apart.
-    uint RunSeed(uint salt) { return (WorldSeed * (uint)0x9E3779B1) ^ (salt * (uint)0x85EBCA6B) }
-
-    // Restarts every random stream for scene number scene of a movie script
-    // ("reseed 2"): what follows rolls the same however the lines before it
-    // changed. Mixed with the world seed, so another seed gives other rolls.
-    ReseedScene(QuaxelWorld& world, int scene)
-    {
-        uint mixed = RunSeed((uint)0x5CE7E) ^ ((uint)scene * (uint)0xC2B2AE35)
-        Spawner.LootRandom.Begin(mixed ^ (uint)2)
-        CombatRandom.Begin(mixed ^ (uint)3)
-        CombatSeeded = true
-        FallingFeathers.SeedWith(mixed ^ (uint)4)
-        world.SeedSoundRandom(mixed ^ (uint)5)
-        world.ReseedEffects(mixed ^ (uint)6)
-    }
-
-    // A roll in 0..1, excluding 1.
-    float CombatRoll()
-    {
-        if !CombatSeeded {
-            long now = 0
-            QuaxelPlatform.ReadClock(now)
-            CombatRandom.Begin(PinWorldSeed ? RunSeed(3) | (uint)((now >> 4) & (long)0x7FFFFFFF))
-            CombatSeeded = true
-        }
-        return CombatRandom.Unit()
-    }
-
-    // What her blow does to an enemy: a roll in the range, or -1 when the
-    // enemy's armor turns it aside.
-    int RollStrike(QuaxelWorld& world, int i, HellfeatherDamageRange range)
-    {
-        stats : Stats()
-        // A scorched enemy's armor is cut.
-        int armor = Spawner.Table.Kinds[Enemies[i].Kind].Armor * (100 - Enemies[i].Afflictions.ArmorCut()) / 100
-        if HellfeatherCombat.Dodges(CombatRoll(), armor, stats.Accuracy()) {
-            PuffMiss(world, world.GetPosition(Enemies[i].Node))
-            return -1
-        }
-        return range.Roll(CombatRoll())
-    }
-
-    // An enemy's blow with its own Damage. False when she dodged it.
-    bool HitPlayer(QuaxelWorld& world, int i) { return HitPlayerAs(world, Enemies[i].Kind, Enemies[i].Damage) }
-
-    // A blow from an enemy of a kind, with physical damage and the kind's
-    // accuracy and elements. False when she dodged it.
-    bool HitPlayerAs(QuaxelWorld& world, int kind, int physical)
-    {
-        if PlayerHealth <= 0 || PlayerInvulnerable() { return false }
-        stats : Stats()
-        int accuracy = kind >= 0 ? Spawner.Table.Kinds[kind].Accuracy | 0
-        // Scorched, her defense is cut; shocked or frozen, blows land harder.
-        int defense = stats.Defense * (100 - PlayerAfflictions.ArmorCut()) / 100
-        if HellfeatherCombat.Dodges(CombatRoll(), defense, accuracy) {
-            PuffMiss(world, world.GetPosition(PlayerNode))
-            return false
-        }
-        if kind < 0 {
-            DamagePlayer(world, Hindrance.Worsen(PlayerAfflictions.Worsened(physical)))
-            return true
-        }
-        int fire = Spawner.Table.Kinds[kind].Fire
-        int cold = Spawner.Table.Kinds[kind].Cold
-        int lightning = Spawner.Table.Kinds[kind].Lightning
-        DamagePlayer(world, Hindrance.Worsen(PlayerAfflictions.Worsened(HellfeatherCombat.BlowAgainst(stats, physical, fire, cold, lightning))))
-        AfflictPlayer(world, fire, cold, lightning)
-        return true
-    }
-
     -PuffMiss(QuaxelWorld& world, vec3 at)
     {
         vec3 feet = vec3(at.X, Terrain.GroundY(at.X, at.Z), at.Z)
-        world.StartEffect(HellfeatherSkillEffects.Miss(), feet, vec3(0.0, 1.0, 0.0))
+        ShowEffect(world, HellfeatherSkillEffects.Miss(), feet, vec3(0.0, 1.0, 0.0))
     }
 
-    // Her lower-body facing on the ground, from her model.
+    // Her lower-body facing on the ground (her VisualPose).
     -vec3 PlayerFacing(QuaxelWorld& world)
     {
         if Controllers.Len == 0 { return vec3(0.0, 0.0, 1.0) }
-        QuaxelTransform pose = world.GetTransform(Controllers[0].VisualNode)
+        QuaxelTransform pose = Controllers[0].Anim.VisualKnown ? Controllers[0].Anim.VisualPose | world.GetTransform(Controllers[0].VisualNode)
         return Math.Normalize(vec3(pose.FacingX, 0.0, pose.FacingZ))
     }
 
@@ -263,7 +186,7 @@ HellfeatherGame : QuaxelGameInstance
     // grace radius so enemies standing directly on her still get struck.
     bool InAttackArc(QuaxelWorld& world, int i, vec3 origin)
     {
-        vec3 at = world.GetPosition(Enemies[i].Node)
+        vec3 at = Enemies[i].Place.Position
         vec3 toward = vec3(at.X - origin.X, 0.0, at.Z - origin.Z)
         if toward.Length() < 0.55 + Enemies[i].Radius { return true }
         return PlayerAimFacing(world).Dot(Math.Normalize(toward)) >= HellfeatherCombat.AttackArcCosine
@@ -273,7 +196,7 @@ HellfeatherGame : QuaxelGameInstance
     // round her sides, not behind her.
     bool InSweep(QuaxelWorld& world, int i, vec3 origin)
     {
-        vec3 at = world.GetPosition(Enemies[i].Node)
+        vec3 at = Enemies[i].Place.Position
         vec3 toward = vec3(at.X - origin.X, 0.0, at.Z - origin.Z)
         if toward.Length() < 0.01 { return true }
         return PlayerAimFacing(world).Dot(Math.Normalize(toward)) >= HellfeatherCombat.SweepCosine
@@ -299,17 +222,17 @@ HellfeatherGame : QuaxelGameInstance
             vec3 spot = forward * Math.Cos(angle) + right * Math.Sin(angle)
             vec3 along = forward * Math.Sin(angle) - right * Math.Cos(angle)
             vec3 at = origin + spot * radius + vec3(0.0, 0.35, 0.0)
-            started += world.StartEffect(HellfeatherSkillEffects.CleaveStreak(), at, along)
+            started += ShowEffect(world, HellfeatherSkillEffects.CleaveStreak(), at, along)
         }
     }
 
     // The war cry's shockwave, rising from the ground at her feet.
     CryWave(QuaxelWorld& world)
     {
-        vec3 at = world.GetPosition(PlayerNode)
+        vec3 at = PlayerPlace.Position
         vec3 feet = vec3(at.X, Terrain.GroundY(at.X, at.Z), at.Z)
-        world.StartEffect(HellfeatherSkillEffects.WarCryWave(), feet, vec3(0.0, 1.0, 0.0))
-        world.StartEffect(QuaxelEffectStyle.Dust(), feet, vec3(0.0, 1.0, 0.0))
+        ShowEffect(world, HellfeatherSkillEffects.WarCryWave(), feet, vec3(0.0, 1.0, 0.0))
+        ShowEffect(world, QuaxelEffectStyle.Dust(), feet, vec3(0.0, 1.0, 0.0))
     }
 
     // Plays an action's clip on her upper body, oriented toward aimDir.
@@ -318,6 +241,74 @@ HellfeatherGame : QuaxelGameInstance
         for controller : Controllers {
             controller.Anim.TriggerAction(world, controller.VisualNode, controller.UpperVisualNode, action, aimDir)
         }
+    }
+}
+
+HellfeatherSim
+{
+    // A seed for one of the run's random streams, from the world seed, so a
+    // pinned run rolls the same every time. Salt keeps the streams apart.
+    uint RunSeed(uint salt) { return (WorldSeed * (uint)0x9E3779B1) ^ (salt * (uint)0x85EBCA6B) }
+
+    // A roll in 0..1, excluding 1.
+    float CombatRoll()
+    {
+        if !CombatSeeded {
+            long now = 0
+            QuaxelPlatform.ReadClock(now)
+            CombatRandom.Begin(PinWorldSeed ? RunSeed(3) | (uint)((now >> 4) & (long)0x7FFFFFFF))
+            CombatSeeded = true
+        }
+        return CombatRandom.Unit()
+    }
+
+    // What her blow does to an enemy: a roll in the range, or -1 when the
+    // enemy's armor turns it aside.
+    int RollStrike(QuaxelWorld& world, int i, HellfeatherDamageRange range)
+    {
+        stats : Stats()
+        // A scorched enemy's armor is cut.
+        int armor = Spawner.Table.Kinds[Enemies[i].Kind].Armor * (100 - Enemies[i].Afflictions.ArmorCut()) / 100
+        // Online the rolls are the enemy's pair of her action's block, so her
+        // client and the server roll the same (Sim/HitRolls.dk).
+        int slot = EnemyRollSlot(i)
+        if HellfeatherCombat.Dodges(HitRoll(slot), armor, stats.Accuracy()) {
+            PuffMiss(world, Enemies[i].Place.Position)
+            NoteHit(i, -1)
+            return -1
+        }
+        return range.Roll(HitRoll(slot + 1))
+    }
+}
+
+HellfeatherSim
+{
+    // An enemy's blow with its own Damage. False when she dodged it.
+    bool HitPlayer(QuaxelWorld& world, int i) { return HitPlayerAs(world, Enemies[i].Kind, Enemies[i].Damage) }
+
+    // A blow from an enemy of a kind, with physical damage and the kind's
+    // accuracy and elements. False when she dodged it.
+    bool HitPlayerAs(QuaxelWorld& world, int kind, int physical)
+    {
+        if PlayerHealth <= 0 || PlayerInvulnerable() { return false }
+        stats : Stats()
+        int accuracy = kind >= 0 ? Spawner.Table.Kinds[kind].Accuracy | 0
+        // Scorched, her defense is cut; shocked or frozen, blows land harder.
+        int defense = stats.Defense * (100 - PlayerAfflictions.ArmorCut()) / 100
+        if HellfeatherCombat.Dodges(CombatRoll(), defense, accuracy) {
+            PuffMiss(world, PlayerPlace.Position)
+            return false
+        }
+        if kind < 0 {
+            DamagePlayer(world, Hindrance.Worsen(PlayerAfflictions.Worsened(physical)))
+            return true
+        }
+        int fire = Spawner.Table.Kinds[kind].Fire
+        int cold = Spawner.Table.Kinds[kind].Cold
+        int lightning = Spawner.Table.Kinds[kind].Lightning
+        DamagePlayer(world, Hindrance.Worsen(PlayerAfflictions.Worsened(HellfeatherCombat.BlowAgainst(stats, physical, fire, cold, lightning))))
+        AfflictPlayer(world, fire, cold, lightning)
+        return true
     }
 }
 

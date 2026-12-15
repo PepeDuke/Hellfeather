@@ -3,7 +3,7 @@
 // level's enemies are kept as she left them, and each act says where she
 // comes out and what waits there (Source/Acts/ActOne/ActOneCast.dk,
 // Source/Acts/ActTwo/ActTwoCast.dk).
-HellfeatherGame : QuaxelGameInstance
+HellfeatherSim
 {
     -vec3 Flat(vec3 point) { return vec3(point.X, 0.0, point.Z) }
 
@@ -62,73 +62,6 @@ HellfeatherGame : QuaxelGameInstance
         return Terrain.WorldPoint(Terrain.Layout.Sites[best].X, Terrain.Layout.Sites[best].Z)
     }
 
-    // Moves her to another level: the old one's enemies, shots and ravens go,
-    // the terrain is built again around where she arrives, and the new one is
-    // filled. Down is true when she came by a way down.
-    bool Travel(QuaxelWorld& world, HellfeatherRealm realm, bool down)
-    {
-        vec3 arrival = ArrivalActOne(realm, down, HellfeatherRealm.Landing(realm) + vec3(0.0, 0.0, 1.5))
-        return TravelTo(world, realm, arrival, down)
-    }
-
-    // Each level's enemies while she is away, kept as she left them: the slain
-    // stay slain. Each kept enemy and encounter is marked with its level, and
-    // a kept encounter's First indexes KeptEnemies.
-    -EnemyController [] KeptEnemies
-    -int [] KeptEnemyRealm
-    -EnemyEncounter [] KeptEncounters
-    -int [] KeptEncounterRealm
-    -bool [32] Kept
-
-    // Travel to a chosen point of a level.
-    bool TravelTo(QuaxelWorld& world, HellfeatherRealm realm, vec3 arrival, bool down)
-    {
-        Talk.Close()
-        Shop.Open = false
-        Stash.Open = false
-        ClearEnemyAfflictions(world)
-        // Awake enemies wait outside just as they were, on nodes of their own:
-        // the terrain gives them back before the old ground and what it owns go.
-        for enemy : Enemies {
-            if !enemy.Grounded { continue }
-            Terrain.Disown(world, enemy.Node)
-            enemy.Grounded = false
-        }
-        KeepLevel(Terrain.Realm)
-        ClearShots(world)
-        Ravens.Clear(world)
-        Featherfall.Stop(world)
-        ClearDebris(world)
-        Terrain.Realm = realm
-        bool inside = HellfeatherRealm.IsInterior(realm)
-        QuaxelTerrainConfig config = realm == HellfeatherRealm.Fenmarch ? FenmarchConfig() | (inside ? HellfeatherRealm.Interior(realm) | HellfeatherRealm.Undercroft(realm))
-        if realm == HellfeatherRealm.Thornmere { config = HellfeatherRealm.ThornmereConfig(TerrainSeed()) }
-        else if HellfeatherRealm.IsActTwo(realm) && !inside { config = HellfeatherRealm.Below(realm) }
-        // The levels below change with the world too; rooms indoors do not.
-        if !inside && realm != HellfeatherRealm.Fenmarch && realm != HellfeatherRealm.Thornmere { config.Seed = Reseed(config.Seed) }
-        ReadyActTwoTerrain()
-        Hindrance.Clear()
-        if !Terrain.Reconfigure(world, config, arrival) { return false }
-        arrival = OpenNear(arrival)
-        QuaxelTransform transform = world.GetTransform(PlayerNode)
-        transform.Position = StandingAt(arrival.X, arrival.Z, PlayerRadius())
-        world.SetTransform(PlayerNode, transform)
-        if realm == HellfeatherRealm.Fenmarch { SetUpFenmarchRavens(world) }
-        else if realm == HellfeatherRealm.Thornmere { SetUpThornmere(world) }
-        else if HellfeatherRealm.IsActTwo(realm) && !inside { SetUpBelowActTwo(world, realm) }
-        else if !inside { SetUpUndercroft(world, realm) }
-        bool fresh = !ReturnToLevel(realm)
-        // Nothing hostile comes indoors.
-        if fresh && !inside {
-            PopulateEnemies()
-            AddUniques()
-        }
-        ArriveActOne(world, realm, fresh, arrival)
-        if HellfeatherRealm.IsActTwo(realm) { ArriveActTwo(world, realm, fresh && !inside, arrival) }
-        if !HellfeatherRealm.IsOverland(realm) { Banner.Show(HellfeatherZoneNames.RealmName(realm), 2.5) }
-        return UpdateSpawns(world, world.GetPosition(PlayerNode))
-    }
-
     // Moves the level's enemies and their encounters into its keeping.
     -KeepLevel(HellfeatherRealm realm)
     {
@@ -145,8 +78,7 @@ HellfeatherGame : QuaxelGameInstance
             KeptEncounterRealm += r
         }
         Kept[r] = true
-        Spawner.Encounters.Clear()
-        Enemies.Clear()
+        ForgetLevelEnemies()
     }
 
     // Brings back what a level held when she left it. False the first time,
@@ -170,7 +102,7 @@ HellfeatherGame : QuaxelGameInstance
             encounter.First = (int)Enemies.Len
             for k : first; k < first + encounter.Count; k++ {
                 EnemyController enemy = KeptEnemies[k]
-                Enemies += enemy
+                AddEnemy(enemy)
             }
             Spawner.Encounters += encounter
         }
@@ -204,4 +136,145 @@ HellfeatherGame : QuaxelGameInstance
     {
         AddActOneUniques()
     }
+}
+
+HellfeatherSim
+{
+    // Moves her to another level: the old one's enemies, shots and ravens go,
+    // the terrain is built again around where she arrives, and the new one is
+    // filled. Down is true when she came by a way down.
+    bool Travel(QuaxelWorld& world, HellfeatherRealm realm, bool down)
+    {
+        vec3 arrival = ArrivalActOne(realm, down, HellfeatherRealm.Landing(realm) + vec3(0.0, 0.0, 1.5))
+        return TravelTo(world, realm, arrival, down)
+    }
+
+    // Travel to a chosen point of a level.
+    bool TravelTo(QuaxelWorld& world, HellfeatherRealm realm, vec3 arrival, bool down)
+    {
+        Talk.Close()
+        Shop.Open = false
+        Stash.Open = false
+        ClearEnemyAfflictions(world)
+        // Her client keeps none: the server's frames show the next level's.
+        if MirrorsEnemies() {
+            ForgetMirroredEnemies(world)
+            ForgetLevelEnemies()
+        }
+        // Awake enemies wait outside just as they were, on nodes of their own:
+        // the terrain gives them back before the old ground and what it owns go.
+        for enemy : Enemies {
+            if !enemy.Grounded { continue }
+            if enemy.Node != 0 { Terrain.Disown(world, enemy.Node) }
+            else { Terrain.Release(enemy.Key) }
+            enemy.Grounded = false
+        }
+        KeepLevel(Terrain.Realm)
+        ClearShots(world)
+        Ravens.Clear(world)
+        ResetChalkYard(world)
+        ResetQuayLights(world)
+        Featherfall.Stop(world)
+        ClearDebris(world)
+        Terrain.Realm = realm
+        bool inside = HellfeatherRealm.IsInterior(realm)
+        bool crossing = realm == HellfeatherRealm.OrrasCrossing
+        QuaxelTerrainConfig config = realm == HellfeatherRealm.Fenmarch ? FenmarchConfig() | (inside ? HellfeatherRealm.Interior(realm) | HellfeatherRealm.Undercroft(realm))
+        if crossing { config = HellfeatherRealm.OrrasCrossingConfig(TerrainSeed()) }
+        else if realm == HellfeatherRealm.Thornmere { config = HellfeatherRealm.ThornmereConfig(TerrainSeed()) }
+        else if HellfeatherRealm.IsActTwo(realm) && !inside { config = HellfeatherRealm.Below(realm) }
+        // The levels below change with the world too; rooms indoors do not.
+        if !inside && !crossing && realm != HellfeatherRealm.Fenmarch && realm != HellfeatherRealm.Thornmere { config.Seed = Reseed(config.Seed) }
+        ReadyActTwoTerrain()
+        Hindrance.Clear()
+        // The server's copy of her game builds the new level's ground over
+        // its next steps (StepTrip), so no one else's game waits on it.
+        if DeferTripGround {
+            if !Terrain.BeginReconfigure(world, config) { return false }
+            // The trip's timing lines break its build down by stage.
+            Terrain.ResetStats()
+            TripPending = true
+            TripRealm = realm
+            TripArrival = arrival
+            TripDown = down
+            return true
+        }
+        if !Terrain.Reconfigure(world, config, arrival) { return false }
+        return FinishTravel(world, realm, arrival, down)
+    }
+
+    // The rest of a trip, once the ground she arrives on is built.
+    -bool FinishTravel(QuaxelWorld& world, HellfeatherRealm realm, vec3 arrival, bool down)
+    {
+        bool inside = HellfeatherRealm.IsInterior(realm)
+        bool crossing = realm == HellfeatherRealm.OrrasCrossing
+        arrival = OpenNear(arrival)
+        QuaxelTransform transform = PlayerPlace
+        transform.Position = StandingAt(arrival.X, arrival.Z, PlayerRadius())
+        PlacePlayer(world, transform)
+        if realm == HellfeatherRealm.Fenmarch { SetUpFenmarchRavens(world) }
+        else if crossing { SetUpCrossingRavens(world) }
+        else if realm == HellfeatherRealm.Thornmere { SetUpThornmere(world) }
+        else if HellfeatherRealm.IsActTwo(realm) && !inside { SetUpBelowActTwo(world, realm) }
+        else if !inside { SetUpUndercroft(world, realm) }
+        bool fresh = !ReturnToLevel(realm)
+        // Nothing hostile comes indoors or into the sanctuary city of Orra's Crossing.
+        if fresh && !inside && !crossing {
+            PopulateEnemies()
+            AddUniques()
+        }
+        SignalEnter(realm)
+        ArriveActOne(world, realm, fresh, arrival)
+        if HellfeatherRealm.IsActTwo(realm) { ArriveActTwo(world, realm, fresh && !inside, arrival) }
+        if !HellfeatherRealm.IsOverland(realm) || crossing { Banner.Show(HellfeatherZoneNames.RealmName(realm), 2.5) }
+        return UpdateSpawns(world, PlayerPlace.Position)
+    }
+
+    // One step of a deferred trip: as much of the new ground as budget
+    // allows, then the rest of the trip once she has ground to stand on.
+    // False if it failed, and she is nowhere; true while building or done.
+    bool StepTrip(QuaxelWorld& world, int budget) { return StepTripWith(world, budget, 0.0) }
+
+    // As StepTrip, spending about seconds of clock time on the ground instead
+    // of a budget of columns (QuaxelTerrain.StreamFor): a loading screen or a
+    // server tick has that much time, and should use it rather than idle.
+    bool StepTripFor(QuaxelWorld& world, double seconds) { return StepTripWith(world, 0, seconds) }
+
+    -bool StepTripWith(QuaxelWorld& world, int budget, double seconds)
+    {
+        if !TripPending { return true }
+        // Nothing is built all at once, not even the chunk she lands on: it
+        // all goes by the budget.
+        int force = Terrain.ForceRadius
+        Terrain.ForceRadius = -1
+        bool streamed = seconds > 0.0 ? Terrain.StreamFor(world, TripArrival, seconds) | Terrain.Stream(world, TripArrival, budget)
+        Terrain.ForceRadius = force
+        if !streamed {
+            TripPending = false
+            return false
+        }
+        // She arrives once the ground she stands on and around it is shown;
+        // the rest of what she can see follows (StreamGround).
+        if !Terrain.IsReadyWithin(TripArrival, HellfeatherLevels.TripReadyRadius) { return true }
+        TripPending = false
+        if !FinishTravel(world, TripRealm, TripArrival, TripDown) { return false }
+        SettlePortalsAfterTrip(world)
+        return true
+    }
+}
+
+HellfeatherLevels
+#{
+    // A trip built over steps (StepTrip) is done once every chunk within this
+    // many chunks of where she arrives is shown.
+    #int TripReadyRadius = 1
+
+    // What building a trip's ground cost, stage by stage, in milliseconds,
+    // for the client's TRIP_TIMING line and the server's travel line.
+    string StageTimes(QuaxelTerrainStats stats)
+    {
+        return "field=" + Ms(stats.Field) + " core=" + Ms(stats.Core) + " rows=" + Ms(stats.Rows) + " ceiling=" + Ms(stats.Ceiling) + " commit=" + Ms(stats.Commit) + " footprints=" + Ms(stats.Footprints) + " volumeReset=" + Ms(stats.VolumeReset) + " voxels=" + Ms(stats.Voxels) + " placements=" + Ms(stats.Placements) + " generated=" + QuaxelUi.FormatInt(stats.Generated) + " loaded=" + QuaxelUi.FormatInt(stats.Loaded)
+    }
+
+    -string Ms(double seconds) { return QuaxelUi.FormatInt((int)(seconds * 1000.0)) }
 }

@@ -1,0 +1,128 @@
+// Who runs the enemies (Multiplayer.md section 26). Offline her own game does.
+// Online only the server does, in its copy of her area or in the co-op
+// instance, as plain records with no nodes. Her client mirrors what the
+// server sends (Sim/ActorMirror.dk): it never spawns, steps, hurts,
+// heals or slays an enemy, and shows the server's records with the same show
+// code the offline game uses.
+//
+// Every enemy joins the level here, with an id that stays with it for the
+// whole session: on trips it is kept with its level, and her client keys the
+// server's enemies by it.
+HellfeatherSim
+{
+    // The id the next enemy gets. Her client takes the server's ids instead.
+    uint32 NextEnemyNetId = 1
+    // An enemy's index plus one, by its id; 0 for none. Ids are handed out in
+    // order, so this stays as long as the ids given out this session.
+    -int [] EnemySlotByNetId
+    // Times rule code tried to add an enemy where enemies are only mirrored.
+    // Always 0 when every spawn path is gated (a test checks it).
+    int EnemySpawnsRefused
+
+    // Whether this game runs the enemy rules: offline and on the server.
+    bool EnemiesRunHere() { return GameNetRole != QuaxelNetRole.Client }
+
+    // Whether this game only shows enemies the server runs: every online client.
+    bool MirrorsEnemies() { return GameNetRole == QuaxelNetRole.Client }
+
+    // Starts an encounter at center (group -1 for none) for the enemies
+    // AddMember adds next. Returns its index, or -1 where enemies are only
+    // mirrored: the server adds them, and her client hears of them.
+    int OpenEncounter(vec3 center, int group)
+    {
+        if !EnemiesRunHere() {
+            EnemySpawnsRefused++
+            return -1
+        }
+        EnemyEncounter encounter
+        encounter.Center = center
+        encounter.First = (int)Enemies.Len
+        encounter.Count = 0
+        encounter.Group = group
+        return (int)(Spawner.Encounters += encounter)
+    }
+
+    // Adds an enemy to the encounter OpenEncounter just opened, after the
+    // members it has. Returns the enemy's index, or -1 for no open encounter.
+    int AddMember(int encounter, EnemyController enemy)
+    {
+        if encounter < 0 || encounter != (int)Spawner.Encounters.Len - 1 { return -1 }
+        if Spawner.Encounters[encounter].First + Spawner.Encounters[encounter].Count != (int)Enemies.Len { return -1 }
+        int index = AddEnemy(enemy)
+        Spawner.Encounters[encounter].Count++
+        return index
+    }
+
+    // The one way an enemy joins Enemies. It keeps an id it has (a kept level's,
+    // or the server's on her client), and gets the next one otherwise.
+    -int AddEnemy(EnemyController enemy)
+    {
+        if enemy.NetId == (uint32)0 {
+            enemy.NetId = NextEnemyNetId
+            NextEnemyNetId++
+        } else if enemy.NetId >= NextEnemyNetId {
+            NextEnemyNetId = enemy.NetId + (uint32)1
+        }
+        if enemy.BaseMaxHealth <= 0 { enemy.BaseMaxHealth = enemy.MaxHealth }
+        int index = (int)(Enemies += enemy)
+        IndexEnemyId(enemy.NetId, index)
+        return index
+    }
+
+    // The index of the enemy with this id, or -1.
+    int FindEnemy(uint32 netId)
+    {
+        int id = (int)netId
+        if id <= 0 || id >= (int)EnemySlotByNetId.Len { return -1 }
+        int index = EnemySlotByNetId[id] - 1
+        if index < 0 || index >= (int)Enemies.Len || Enemies[index].NetId != netId { return -1 }
+        return index
+    }
+
+    -IndexEnemyId(uint32 netId, int index)
+    {
+        int id = (int)netId
+        while (int)EnemySlotByNetId.Len <= id { EnemySlotByNetId += 0 }
+        EnemySlotByNetId[id] = index + 1
+    }
+
+    // The level's enemies and encounters leave all at once (a trip, a new world).
+    -ForgetLevelEnemies()
+    {
+        Spawner.Encounters.Clear()
+        Enemies.Clear()
+        EnemySlotByNetId.Clear()
+    }
+
+    // An enemy leaves the level without being slain (a duckling grows, a thrall
+    // runs off, a scripted shot clears the way): no kill, no loot, and it does
+    // not come back.
+    -RemoveEnemy(QuaxelWorld& world, int i)
+    {
+        if !EnemiesRunHere() || i < 0 || i >= Enemies.Len { return }
+        if Enemies[i].Awake {
+            Enemies[i].Afflictions.Clear(world)
+            DropEnemyNodes(world, i)
+        }
+        Enemies[i].Health = 0
+        Enemies[i].LootDropped = true
+        Enemies[i].Respawns = false
+        Enemies[i].RespawnTimer = 0.0
+        Enemies[i].Grounded = false
+        Enemies[i].Awake = false
+        Enemies[i].Node = 0
+        Enemies[i].VisualNode = 0
+    }
+
+    // Health back to an enemy, up to its maximum.
+    -HealEnemy(int i, int amount)
+    {
+        if !EnemiesRunHere() || amount <= 0 || Enemies[i].Health <= 0 { return }
+        Enemies[i].Health = Math.Min(Enemies[i].MaxHealth, Enemies[i].Health + amount)
+    }
+
+    // Wakes enemy i as data alone, with its clip clock and no ground: for a
+    // server's rules that keep enemies of their own (co-op).
+    WakeEnemyData(QuaxelWorld& world, int i) { WakeEnemyUnseen(world, i, false) }
+}
+

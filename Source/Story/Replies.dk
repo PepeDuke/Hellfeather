@@ -1,0 +1,183 @@
+// What a reply chosen in a conversation does, for the game and for the
+// server's copy of her (Multiplayer.md section 13, "Replies online").
+//
+// Offline and on the online client, `Answer` carries out a reply picked in the
+// dialogue. On the server, every reply her client reports is checked against
+// the conversation the server's copy would show her at that spot, and an
+// offered one is played through the same story code (`ReplayReply`), so what
+// she said and to whom ends up in her record as it does in an offline save.
+
+HellfeatherSim
+{
+    // True while the server plays a reply her client reported: the story's
+    // state and grants change, but the trips a reply starts are left to the
+    // client's own travel request (OnlineTravel.dk).
+    -bool ReplayingTalk
+
+    // Carries out a reply picked in the dialogue.
+    Answer(QuaxelWorld& world, HellfeatherReply reply)
+    {
+        int spot = Talk.Spot
+        // A topic is answered in the same conversation.
+        if reply == HellfeatherReply.Topic {
+            if spot >= 0 && spot < People.Spots.Len { Discuss(People.Spots[spot].Person, Talk.ChosenTopic) }
+            return
+        }
+        int chosen = Talk.ChosenTopic
+        SignalTalk(spot, reply)
+        Talk.Close()
+        People.SetTalking(world, -1)
+        if reply == HellfeatherReply.Waypoint {
+            TravelToWaypoint(world, chosen)
+            return
+        }
+        // Trade and her homes are the same in either act.
+        if reply == HellfeatherReply.Browse {
+            if spot >= 0 && spot < People.Spots.Len { OpenShop(HellfeatherMerchants.Of(People.Spots[spot].Person)) }
+            return
+        }
+        if reply == HellfeatherReply.BuyHome {
+            BuyHome(spot)
+            return
+        }
+        if reply == HellfeatherReply.TryHome {
+            TryHome(world, spot)
+            return
+        }
+        if reply == HellfeatherReply.TavernRest {
+            PlayerHealth = PlayerMaxHealth()
+            Banner.Show("Warmed by the hearth at The Dry Feather", 2.5)
+            return
+        }
+        AnswerStory(world, reply, spot)
+    }
+
+    // One of the story's replies, in either act. True when it was one.
+    bool AnswerStory(QuaxelWorld& world, HellfeatherReply reply, int spot)
+    {
+        if AnswerActTwo(world, reply, spot) { return true }
+        return AnswerActOne(world, reply, spot)
+    }
+
+    // Whether the server plays this reply in its copy of her. Leaving and
+    // topics change nothing her record keeps; opening a shop, a waypoint, a
+    // road and looking inside a home are trips or windows that go through
+    // their own messages (shop trades are item actions); the hearth's rest
+    // heals, which is not kept.
+    bool ReplaysOnServer(HellfeatherReply reply)
+    {
+        Switch (reply)
+        {
+            case HellfeatherReply.None, HellfeatherReply.Leave, HellfeatherReply.Topic, HellfeatherReply.Waypoint, HellfeatherReply.Browse, HellfeatherReply.Hoard, HellfeatherReply.TryHome, HellfeatherReply.TavernRest, HellfeatherReply.TakeTheRoad:
+                return false
+            default:
+                return true
+        }
+    }
+
+    // The spots whose click only opens a conversation: no trip, portal, shop
+    // or door. People are talked to; these are the things.
+    bool TalkOnlyAt(int spot)
+    {
+        HellfeatherSpotKind kind = People.Spots[spot].Kind
+        if kind == HellfeatherSpotKind.Entrance {
+            HellfeatherResidence forSale = HellfeatherResidence.RavenfordHouse
+            return HomeForSale(spot, forSale) || (People.Spots[spot].Leads == HellfeatherRealm.Garret && Quests.Rooms == 0)
+        }
+        if kind == HellfeatherSpotKind.Door { return Quests.Millrace < 1 }
+        if kind == HellfeatherSpotKind.Road {
+            HellfeatherRealm leads = People.Spots[spot].Leads
+            return (leads == HellfeatherRealm.Thornmere && !Quests.ActTwo) || (leads == HellfeatherRealm.SouthWing && Quests.Records < 3)
+        }
+        Switch (kind)
+        {
+            case HellfeatherSpotKind.Bearer, HellfeatherSpotKind.Garret, HellfeatherSpotKind.Boots, HellfeatherSpotKind.Pedestal, HellfeatherSpotKind.Remains, HellfeatherSpotKind.Ledgers, HellfeatherSpotKind.Archive, HellfeatherSpotKind.Cabinet, HellfeatherSpotKind.Loom, HellfeatherSpotKind.Socket, HellfeatherSpotKind.Frame:
+                return true
+            default:
+                return false
+        }
+    }
+
+    // Opens the conversation a click on the spot would, without the rest a
+    // click does. What opening it changes stays, as it does for her: Edda
+    // telling her of the hoard. False when the spot opens none.
+    bool OpenTalkAt(QuaxelWorld& world, int spot)
+    {
+        if spot < 0 || spot >= People.Spots.Len { return false }
+        Talk.Close()
+        if People.Spots[spot].Kind == HellfeatherSpotKind.Person {
+            TalkTo(world, spot)
+            return Talk.Open && Talk.Spot == spot
+        }
+        if !TalkOnlyAt(spot) { return false }
+        HellfeatherResidence forSale = HellfeatherResidence.RavenfordHouse
+        if People.Spots[spot].Kind == HellfeatherSpotKind.Entrance && HomeForSale(spot, forSale) { OfferHome(spot, forSale) }
+        else if !UseActTwo(world, spot) { UseActOne(world, spot) }
+        return Talk.Open && Talk.Spot == spot
+    }
+
+    // Whether the open conversation at the spot offers the reply. Matthew's
+    // pay is offered once and taken with the rune she picks.
+    bool OffersReply(int spot, HellfeatherReply reply)
+    {
+        if !Talk.Open || Talk.Spot != spot { return false }
+        bool rune = reply == HellfeatherReply.MatthewPaysCleave || reply == HellfeatherReply.MatthewPaysDash || reply == HellfeatherReply.MatthewPaysWarCry
+        for offered : Talk.Replies {
+            if offered == reply || (rune && offered == HellfeatherReply.MatthewPays) { return true }
+        }
+        return false
+    }
+
+    // Whether she was offered the reply at the spot: in the conversation the
+    // server still has open there (an interlude that follows a reply), or in
+    // the one the spot opens now. Opening it is talking to them, so it counts
+    // even for a farewell.
+    bool ReplyOffered(QuaxelWorld& world, int spot, HellfeatherReply reply)
+    {
+        if OffersReply(spot, reply) { return true }
+        if !OpenTalkAt(world, spot) { return false }
+        return OffersReply(spot, reply)
+    }
+
+    // Plays a reply her client reported, on the server's copy of her: what the
+    // story keeps and what it grants. False when the server leaves it to
+    // another message (see ReplaysOnServer) or it is no story reply.
+    bool ReplayReply(QuaxelWorld& world, int spot, HellfeatherReply reply)
+    {
+        if !ReplaysOnServer(reply) { return false }
+        Talk.Close()
+        // Buying a home is the one reply outside the story her record keeps.
+        if reply == HellfeatherReply.BuyHome { return BuyHome(spot) }
+        ReplayingTalk = true
+        bool played = AnswerStory(world, reply, spot)
+        ReplayingTalk = false
+        return played
+    }
+}
+T{
+    // Buying a home is a reply the server plays at the door, with her gold.
+    BuyingAHomeIsPlayedByTheServer()
+    {
+        HellfeatherSim game()
+        QuaxelWorld world()
+        game.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(game.PrepareSim(world))
+        int door = -1
+        HellfeatherResidence forSale = HellfeatherResidence.RavenfordHouse
+        for i : 0; i < game.People.Spots.Len; i++ {
+            if door < 0 && game.HomeForSale((int)i, forSale) { door = (int)i }
+        }
+        T.IsTrue(door >= 0)
+        T.IsTrue(game.ReplaysOnServer(HellfeatherReply.BuyHome))
+        T.IsTrue(game.ReplyOffered(world, door, HellfeatherReply.BuyHome))
+        // Too poor: offered, but not bought.
+        T.IsFalse(game.ReplayReply(world, door, HellfeatherReply.BuyHome))
+        T.AreEqual(game.Residence, HellfeatherResidence.RavenfordHouse)
+        game.Inventory.Items.Gold = HellfeatherHome.Price(HellfeatherResidence.PilgrimTent) + 5
+        T.IsTrue(game.ReplayReply(world, door, HellfeatherReply.BuyHome))
+        T.AreEqual(game.Residence, HellfeatherResidence.PilgrimTent)
+        T.AreEqual(game.Inventory.Items.Gold, 5)
+        // Hers now, so no longer for sale.
+        T.IsFalse(game.ReplyOffered(world, door, HellfeatherReply.BuyHome))
+    }
+}

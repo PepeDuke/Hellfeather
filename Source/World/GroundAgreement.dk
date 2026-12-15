@@ -1,0 +1,152 @@
+// Client and server must stand on the same ground. Both run the same
+// generator; the client also draws it (from any camera), the server keeps
+// only its data. The rules read only that data (QuaxelTerrain.Heights, Kinds,
+// Surfaces and placements), and HashChunk fingerprints exactly that, so these
+// checks catch any change to generation, drawing or breaking that would let
+// the two disagree, on every level there is.
+// Online, each time she arrives on a level (logging in, after a trip), her
+// client sends the fingerprint of the chunk she stands on, and the server
+// answers whether its own copy of that ground is the same. A generator that
+// differs between the two (a client built from other code than the server)
+// is found there, and she is sent back to the menu instead of playing on
+// ground the server doesn't have.
+HellfeatherGroundPrint
+{
+    int Realm
+    int ChunkX
+    int ChunkZ
+    uint64 Hash
+    int Verdict
+}
+
+HellfeatherGroundPrintCodec
+#{
+    // Verdicts. Asked: the client's question.
+    #int Asked = 0
+    #int Same = 1
+    #int Different = 2
+    // The server hasn't built that ground yet: ask again shortly.
+    #int NotYet = 3
+    #int Length = 22
+
+    int Encode(HellfeatherGroundPrint print, uint8 [256]& outBuf)
+    {
+        outBuf[0] = (uint8)(print.Verdict & 255)
+        outBuf[1] = (uint8)(print.Realm & 255)
+        WriteI32(outBuf, 2, print.ChunkX)
+        WriteI32(outBuf, 6, print.ChunkZ)
+        for b : 0; b < 8; b++ { outBuf[10 + b] = (uint8)((print.Hash >> (uint64)(8 * b)) & (uint64)255) }
+        WriteI32(outBuf, 18, 0)
+        return Length
+    }
+
+    bool Decode(uint8 [256]& buf, int length, HellfeatherGroundPrint& outPrint)
+    {
+        if length != Length { return false }
+        outPrint.Verdict = (int)buf[0]
+        outPrint.Realm = (int)buf[1]
+        outPrint.ChunkX = ReadI32(buf, 2)
+        outPrint.ChunkZ = ReadI32(buf, 6)
+        uint64 hash = (uint64)0
+        for b : 0; b < 8; b++ { hash = hash | ((uint64)buf[10 + b] << (uint64)(8 * b)) }
+        outPrint.Hash = hash
+        return outPrint.Verdict >= Asked && outPrint.Verdict <= NotYet
+    }
+
+    -WriteI32(uint8 [256]& buf, int at, int value)
+    {
+        uint32 v = (uint32)value
+        for b : 0; b < 4; b++ { buf[at + b] = (uint8)((v >> (uint32)(8 * b)) & (uint32)255) }
+    }
+
+    -int ReadI32(uint8 [256]& buf, int at)
+    {
+        uint32 v = (uint32)buf[at] | ((uint32)buf[at + 1] << (uint32)8) | ((uint32)buf[at + 2] << (uint32)16) | ((uint32)buf[at + 3] << (uint32)24)
+        return (int)v
+    }
+
+    // The server's answer to a print, from the fingerprint of its own copy
+    // of that chunk (0 when it has not built it).
+    int VerdictFor(HellfeatherGroundPrint asked, uint64 ours)
+    {
+        if ours == (uint64)0 { return NotYet }
+        return ours == asked.Hash ? Same | Different
+    }
+}
+
+// One client's check of the ground under her, a level at a time. Arrive
+// with each level; Due says when to send a print; Heard takes the server's
+// verdict and says what to do.
+HellfeatherGroundCheck
+{
+    int Realm = -1
+    bool Settled
+    double NextSec
+    int Misses
+    int Matched
+    bool Differs
+}
+#{
+    // What a verdict asks of the client.
+    #int Nothing = 0
+    // Ask the server for the chunk's breaks again, then check once more.
+    #int Resync = 1
+    // The generators differ: leave online play.
+    #int Leave = 2
+}
+
+HellfeatherGroundCheck
+{
+    // She is on this level now; a new level is checked afresh.
+    Arrive(int realm)
+    {
+        if realm == Realm { return }
+        Realm = realm
+        Settled = false
+        Misses = 0
+        NextSec = 0.0
+    }
+
+    bool Due(double nowSec) { return Realm >= 0 && !Settled && !Differs && nowSec >= NextSec }
+
+    // A print went, or the chunk under her wasn't built yet (sent false).
+    Asked(bool sent, double nowSec) { NextSec = nowSec + (sent ? 2.0 | 0.5) }
+
+    int Heard(HellfeatherGroundPrint heard, double nowSec)
+    {
+        if heard.Realm != Realm || Settled || Differs { return HellfeatherGroundCheck.Nothing }
+        if heard.Verdict == HellfeatherGroundPrintCodec.Same {
+            Settled = true
+            Matched++
+            return HellfeatherGroundCheck.Nothing
+        }
+        if heard.Verdict == HellfeatherGroundPrintCodec.NotYet {
+            NextSec = nowSec + 1.0
+            return HellfeatherGroundCheck.Nothing
+        }
+        if heard.Verdict != HellfeatherGroundPrintCodec.Different { return HellfeatherGroundCheck.Nothing }
+        // Once may be a break still on its way; twice, the ground itself.
+        Misses++
+        if Misses >= 2 {
+            Differs = true
+            return HellfeatherGroundCheck.Leave
+        }
+        NextSec = nowSec + 3.0
+        return HellfeatherGroundCheck.Resync
+    }
+}
+
+HellfeatherSim
+{
+    // Travels to a level and waits out a trip the server builds over steps.
+    bool ArriveForCheck(QuaxelWorld& world, HellfeatherRealm realm)
+    {
+        if !Travel(world, realm, false) { return false }
+        int steps = 0
+        while TripPending && steps < 200000 {
+            if !StepTrip(world, HellfeatherTravelCodec.StepBudget) { return false }
+            steps++
+        }
+        return !TripPending
+    }
+}

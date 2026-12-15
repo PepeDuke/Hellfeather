@@ -1,0 +1,616 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    // Unprojects a window-pixel mouse position onto the player's horizontal plane
+    // and writes the unit XZ aim direction from the player toward the cursor.
+    bool MouseAimAt(QuaxelWorld& world, int mouseX, int mouseY, int width, int height, vec3& outDir)
+    {
+        if width <= 0 || height <= 0 || CameraNode == 0 || !world.Has(CameraNode, QuaxelComponents.Camera) { return false }
+        QuaxelCamera camera = world.GetCamera(CameraNode)
+        camera.UpdateBounds(width, height)
+        mat4 screen = camera.ViewProjection(world.WorldPosition(CameraNode))
+        if screen.Determinant() (0.0)== 0.0 { return false }
+        mat4 inv = screen.Inverse()
+        float ndcX = (float)mouseX / (float)width * 2.0 - 1.0
+        float ndcY = (float)mouseY / (float)height * 2.0 - 1.0
+        vec4 nearW = inv * vec4(ndcX, ndcY, 0.0, 1.0)
+        vec4 farW = inv * vec4(ndcX, ndcY, 1.0, 1.0)
+        vec3 ray = vec3(farW.X - nearW.X, farW.Y - nearW.Y, farW.Z - nearW.Z)
+        if Math.Abs(ray.Y) < 0.0001 { return false }
+        vec3 origin = PlayerPlace.Position
+        float t = (origin.Y - nearW.Y) / ray.Y
+        vec3 hit = vec3(nearW.X + ray.X * t, origin.Y, nearW.Z + ray.Z * t)
+        vec3 flat = vec3(hit.X - origin.X, 0.0, hit.Z - origin.Z)
+        if flat.Length() <= 0.05 { return false }
+        outDir = Math.Normalize(flat)
+        return true
+    }
+
+    // Active summons (skeletons, crows, shield wall) as small tiles beside the
+    // mana globe, mirroring the status/buff column beside the health globe.
+    DrawSummonColumn(QuaxelUi& ui, int width, int height, int mouseX, int mouseY)
+    {
+        int skelCount = (int)Skeletons.Len
+        int skelCap = Math.Max(skelCount, HellfeatherRunes.SkeletonLimit(RuneCount(HellfeatherAction.SummonSkeleton)))
+        int skelHp = 0
+        int skelMax = 0
+        bool hasUnique = false
+        for skel : Skeletons {
+            skelHp += Math.Max(0, skel.Health)
+            skelMax += Math.Max(1, skel.MaxHealth)
+            if skel.IsUnique { hasUnique = true }
+        }
+        float skelShare = skelMax > 0 ? (float)skelHp / (float)skelMax | 0.0
+
+        int crowTotal = (int)Crows.Len
+        int crowActive = ActiveCrowCount()
+        int crowCap = Math.Max(crowTotal, HellfeatherRunes.CrowLimit(RuneCount(HellfeatherAction.SummonCrows)))
+        float crowShare = crowTotal > 0 ? (float)crowActive / (float)crowTotal | 0.0
+
+        int wallHp = ShieldWall.Active ? ShieldWall.Health | 0
+        int wallMax = ShieldWall.Active ? Math.Max(1, ShieldWall.MaxHealth) | 1
+        float wallShare = ShieldWall.Active ? (float)wallHp / (float)wallMax | 0.0
+
+        int scale = ui.ScaleFor(width, height)
+        HellfeatherSummonColumn.Draw(ui, Globes.ManaLeft / scale - 3, Globes.HealthBottom / scale, skelCount, skelCap, skelShare, hasUnique, crowActive, crowTotal, crowCap, crowShare, ShieldWall.Active, wallHp, wallMax, wallShare, ShieldWall.Seconds, mouseX / scale, mouseY / scale)
+    }
+}
+T{
+    EveryRuneDeclaresItsThemeAndCategory()
+    {
+        int runes = 0
+        for item : HellfeatherItems {
+            if !HellfeatherRunes.IsRune(item) { continue }
+            runes++
+            skill : HellfeatherRunes.SkillOf(item)
+            theme : HellfeatherRunes.ThemeOf(item)
+            T.AreNotEqual(theme, HellfeatherRuneTheme.None)
+            T.IsTrue(Length(HellfeatherRunes.ThemeName(theme)) > 0)
+            actionKind : HellfeatherAction.Get(skill)
+            T.AreNotEqual(actionKind.Category, HellfeatherActionCategory.None)
+            T.IsTrue(Length(HellfeatherRunes.CategoryName(actionKind.Category)) > 0)
+            T.IsTrue(Length(HellfeatherRunes.EffectLine(skill, 100)) > 0)
+            T.IsTrue(Length(HellfeatherRunes.EffectLine(skill, 300)) * 6 <= 156)
+        }
+        T.AreEqual(runes, 15)
+        T.AreEqual(HellfeatherRunes.SkeletonLimit(1), 1)
+        T.AreEqual(HellfeatherRunes.SkeletonLimit(3), 3)
+        T.AreEqual(HellfeatherRunes.CrowLimit(1), 1)
+        T.AreEqual(HellfeatherRunes.CrowLimit(2), 1)
+        T.AreEqual(HellfeatherRunes.CrowLimit(3), 2)
+        T.AreEqual(HellfeatherRunes.CrowLimit(5), 3)
+    }
+
+    ComboRhythmEmpowersFourthHitAndCrossSkillSpendsStacks()
+    {
+        HellfeatherCombo combo
+        // Three normal hits build rhythm and stacks; the 4th is empowered (150%).
+        T.AreEqual(combo.Trigger(HellfeatherAction.Cleave), 100)
+        T.AreEqual(combo.Rhythm, 1)
+        T.AreEqual(combo.Stacks, 1)
+        T.AreEqual(combo.Trigger(HellfeatherAction.Cleave), 100)
+        T.AreEqual(combo.Trigger(HellfeatherAction.Cleave), 100)
+        T.AreEqual(combo.Rhythm, 3)
+        T.AreEqual(combo.Stacks, 3)
+        // Auxiliary skills do not break the combo state.
+        T.AreEqual(combo.Trigger(HellfeatherAction.WarCry), 100)
+        T.AreEqual(combo.Rhythm, 3)
+        // 4th hit of the same Combo skill triggers the empowered finisher.
+        T.AreEqual(combo.Trigger(HellfeatherAction.Cleave), 150)
+        T.IsTrue(combo.LastEmpowered)
+        T.AreEqual(combo.Rhythm, 0)
+        // Switching to a different Combo skill in the same category (War) spends accumulated stacks.
+        T.AreEqual(combo.Trigger(HellfeatherAction.Thrust), 160)
+        T.AreEqual(combo.LastSpentStacks, 3)
+        T.AreEqual(combo.Stacks, 0)
+        T.AreEqual(combo.Rhythm, 1)
+        // Switching to a Combo skill in a different category (Sorcery) does NOT spend War stacks.
+        combo.Trigger(HellfeatherAction.Thrust)
+        T.AreEqual(combo.Stacks, 1)
+        T.AreEqual(combo.Trigger(HellfeatherAction.Fireball), 100)
+        T.AreEqual(combo.LastSpentStacks, 0)
+        T.AreEqual(combo.Rhythm, 1)
+        T.AreEqual(combo.Stacks, 1)
+        // Decays after DecaySeconds without a Combo skill.
+        combo.Tick(HellfeatherCombo.DecaySeconds + 0.1)
+        T.AreEqual(combo.Rhythm, 0)
+        T.AreEqual(combo.Stacks, 0)
+        T.AreEqual(combo.LastSkill, HellfeatherAction.None)
+    }
+
+    ThrustLungesForwardHitsInLineAndExplodesAtEnd()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Runes.Board.Place(HellfeatherItems.RuneThrust, 4, 4)
+        game.SyncRuneSkills()
+        T.IsTrue(game.Actions.Slots.Known[HellfeatherAction.Thrust])
+        vec3 start = game.PlayerPlace.Position
+        int midIdx = (int)game.Enemies.Len
+        game.AddScripted(world, "EvilDuck", start.X, start.Z + 1.5)
+        int endIdx = (int)game.Enemies.Len
+        game.AddScripted(world, "EvilDuck", start.X, start.Z + 3.4)
+        int midBefore = game.Enemies[midIdx].Health
+        int endBefore = game.Enemies[endIdx].Health
+        QuaxelInputState input
+        game.RequestedAction = HellfeatherAction.Thrust
+        game.Simulate(world, input, 18)
+        vec3 after = game.PlayerPlace.Position
+        T.IsTrue(after.Z > start.Z + 1.5)
+        T.IsTrue(game.Enemies[midIdx].Health < midBefore)
+        T.IsTrue(game.Enemies[endIdx].Health < endBefore)
+    }
+
+    ShieldWallRequiresShieldAndBlocksProjectilesAndAttacks()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Runes.Board.Place(HellfeatherItems.RuneShieldWall, 4, 4)
+        game.SyncRuneSkills()
+        QuaxelInputState input
+        // Without a shield equipped, Shield Wall cannot be cast.
+        T.IsFalse(game.HasShieldEquipped())
+        game.RequestedAction = HellfeatherAction.ShieldWall
+        game.Simulate(world, input, 2)
+        T.IsFalse(game.ShieldWall.Active)
+        // Equipping a shield unlocks Shield Wall and creates its voxel node.
+        game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.RoundShield
+        T.IsTrue(game.HasShieldEquipped())
+        game.RequestedAction = HellfeatherAction.ShieldWall
+        game.Simulate(world, input, 2)
+        T.IsTrue(game.ShieldWall.Active)
+        T.IsTrue(game.ShieldWall.Node > 0)
+        int wallBefore = game.ShieldWall.Health
+        int hpBefore = game.PlayerHealth
+        // Directional melee attack from the front is absorbed by the wall.
+        vec3 front = game.ShieldWall.Position + game.ShieldWall.Facing * 1.2
+        T.IsTrue(game.ShieldBlocksAttack(world, front, 15))
+        T.IsTrue(game.ShieldWall.Health < wallBefore)
+        T.AreEqual(game.PlayerHealth, hpBefore)
+        // Projectile intersecting the wall is absorbed too.
+        int wallMid = game.ShieldWall.Health
+        T.IsTrue(game.ShieldBlocksProjectile(world, game.ShieldWall.Position, 0.3, 12))
+        T.IsTrue(game.ShieldWall.Health < wallMid)
+        // Shatters when its health reaches zero.
+        T.IsTrue(game.ShieldBlocksProjectile(world, game.ShieldWall.Position, 0.3, 1000))
+        T.IsFalse(game.ShieldWall.Active)
+    }
+
+    SummonSkeletonRaisesCorpsesRespectsCapAndUsesUniqueMesh()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Runes.Board.Place(HellfeatherItems.RuneSummonSkeleton, 4, 4)
+        game.SyncRuneSkills()
+        vec3 player = game.PlayerPlace.Position
+        // Raise a slain normal bird corpse -> SkeletonBird, capped at 1 with 1 rune.
+        int duckIdx = (int)game.Enemies.Len
+        game.AddScripted(world, "EvilDuck", player.X + 2.0, player.Z)
+        game.Enemies[duckIdx].Health = 0
+        QuaxelInputState input
+        game.RequestedAction = HellfeatherAction.SummonSkeleton
+        game.Simulate(world, input, 2)
+        T.AreEqual(game.Skeletons.Len, 1)
+        T.IsTrue(game.Skeletons[0].IsBird)
+        T.IsFalse(game.Skeletons[0].IsUnique)
+        // Animated voxel model is actually attached and playing so the skeleton is visible.
+        string skelClip = world.CurrentClipName(game.Skeletons[0].VisualNode)
+        T.IsTrue(skelClip == "idle" || skelClip == "walk")
+        // Raise a Unique boss corpse -> special unique skeleton mesh + buff.
+        int bossIdx = (int)game.Enemies.Len
+        game.AddScripted(world, "Mardra", player.X - 2.0, player.Z)
+        game.Enemies[bossIdx].Health = 0
+        game.Actions.Slots.Cooldowns[HellfeatherAction.SummonSkeleton] = 0.0
+        game.PlayerMana = game.PlayerMaxMana()
+        game.RequestedAction = HellfeatherAction.SummonSkeleton
+        game.Simulate(world, input, 2)
+        // Still capped at 1 with one rune, replacing the oldest skeleton.
+        T.AreEqual(game.Skeletons.Len, 1)
+        T.IsTrue(game.Skeletons[0].IsUnique)
+        T.IsTrue(game.Skeletons[0].IsBird)
+        T.AreEqual(game.Skeletons[0].BuffTag, "Unique")
+        string uniqueClip = world.CurrentClipName(game.Skeletons[0].VisualNode)
+        T.IsTrue(uniqueClip == "idle" || uniqueClip == "walk")
+        // Raise a hound corpse -> four-legged bone skeleton.
+        int houndIdx = (int)game.Enemies.Len
+        game.AddScripted(world, "MoultingHound", player.X, player.Z + 2.0)
+        game.Enemies[houndIdx].Health = 0
+        game.Actions.Slots.Cooldowns[HellfeatherAction.SummonSkeleton] = 0.0
+        game.PlayerMana = game.PlayerMaxMana()
+        game.RequestedAction = HellfeatherAction.SummonSkeleton
+        game.Simulate(world, input, 2)
+        T.AreEqual(game.Skeletons.Len, 1)
+        T.IsTrue(game.Skeletons[0].IsBeast)
+        T.IsFalse(game.Skeletons[0].IsBird)
+        string beastClip = world.CurrentClipName(game.Skeletons[0].VisualNode)
+        T.IsTrue(beastClip == "idle" || beastClip == "walk")
+    }
+
+    SummonCrowsCrowStrikeAndCrowsFeedWorkTogether()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Runes.Board.Expand(3, 4, 1)
+        game.Runes.Board.Expand(3, 5, 1)
+        game.Runes.Board.Expand(4, 6, 1)
+        game.Runes.Board.Expand(5, 6, 1)
+        game.Runes.Board.Place(HellfeatherItems.RuneSummonCrows, 3, 4)
+        game.Runes.Board.Place(HellfeatherItems.RuneCrowStrike, 4, 4)
+        game.Runes.Board.Place(HellfeatherItems.RuneCrowsFeed, 4, 5)
+        game.SyncRuneSkills()
+        game.Inventory.Items.AddStack(HellfeatherItems.BlackFeather, 5)
+        QuaxelInputState input
+        // Summon Crows spends 1 black feather and spawns 1 visible flying crow.
+        game.RequestedAction = HellfeatherAction.SummonCrows
+        game.Simulate(world, input, 2)
+        T.AreEqual(game.Crows.Len, 1)
+        T.AreEqual(world.CurrentClipName(game.Crows[0].VisualNode), "fly")
+        T.AreEqual(game.Inventory.Items.AmountOf(HellfeatherItems.BlackFeather), 4)
+        // Summons column draws beside the mana globe on the right side of the HUD.
+        game.Globes.Anchor(world, 960, 540, 960)
+        T.IsTrue(game.Globes.ManaLeft > 480 && game.Globes.ManaLeft < 960)
+        QuaxelUi ui()
+        ui.FitPixels(HellfeatherHud.GridWidth, HellfeatherHud.GridHeight)
+        game.DrawSummonColumn(ui, 960, 540, game.Globes.ManaLeft - 12, game.Globes.HealthBottom - 12)
+        ui.Layout(960, 540, 0, 0, false)
+        T.IsTrue(ui.CommandCount > 0)
+        // Crows Feed spends 2 black feathers and applies slow + degen to enemies in range.
+        vec3 player = game.PlayerPlace.Position
+        int enemyIdx = (int)game.Enemies.Len
+        game.AddScripted(world, "Mardra", player.X, player.Z + 2.5)
+        game.Enemies[enemyIdx].Health = 500
+        game.Enemies[enemyIdx].MaxHealth = 500
+        game.RequestedAction = HellfeatherAction.CrowsFeed
+        game.Simulate(world, input, 2)
+        T.AreEqual(game.Inventory.Items.AmountOf(HellfeatherItems.BlackFeather), 2)
+        T.IsTrue(game.Enemies[enemyIdx].FeedSeconds > 0.0)
+        // Crow Strike scales with active crows and triggers immediate crow + AoE damage.
+        int hpBeforeStrike = game.Enemies[enemyIdx].Health
+        game.PlayerMana = game.PlayerMaxMana()
+        game.RequestedAction = HellfeatherAction.CrowStrike
+        game.Simulate(world, input, 2)
+        T.IsTrue(game.Enemies[enemyIdx].Health < hpBeforeStrike)
+        // Crow flees on first two defeats, returns after timer, and dies on the 3rd flee.
+        game.DamageCrow(world, 0, 999)
+        T.AreEqual(game.Crows.Len, 1)
+        T.IsTrue(game.Crows[0].Retreating)
+        T.AreEqual(game.Crows[0].Flees, 1)
+        game.Crows[0].ReturnTimer = 0.01
+        game.Simulate(world, input, 2)
+        T.IsFalse(game.Crows[0].Retreating)
+        game.DamageCrow(world, 0, 999)
+        T.AreEqual(game.Crows.Len, 1)
+        T.AreEqual(game.Crows[0].Flees, 2)
+        game.Crows[0].ReturnTimer = 0.01
+        game.Simulate(world, input, 2)
+        game.DamageCrow(world, 0, 999)
+        T.AreEqual(game.Crows.Len, 0)
+    }
+
+    FireballFlameWaveBurningGroundAndAfterburnWorkTogether()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Runes.Board.Expand(3, 4, 1)
+        game.Runes.Board.Expand(3, 5, 1)
+        game.Runes.Board.Expand(4, 6, 1)
+        game.Runes.Board.Expand(5, 6, 1)
+        game.Runes.Board.Place(HellfeatherItems.RuneFireball, 3, 4)
+        game.Runes.Board.Place(HellfeatherItems.RuneFlameWave, 4, 4)
+        game.Runes.Board.Place(HellfeatherItems.RuneAfterburn, 4, 5)
+        game.SyncRuneSkills()
+        vec3 player = game.PlayerPlace.Position
+        int enemyIdx = (int)game.Enemies.Len
+        game.AddScripted(world, "Mardra", player.X, player.Z + 2.5)
+        game.Enemies[enemyIdx].Health = 800
+        game.Enemies[enemyIdx].MaxHealth = 800
+        QuaxelInputState input
+        // Flame Wave expands, hits the enemy, and leaves Burning Ground that buffs fire spells.
+        game.RequestedAction = HellfeatherAction.FlameWave
+        game.Simulate(world, input, 25)
+        T.IsTrue(game.BurningGrounds.Len == 1)
+        T.IsTrue(game.OnBurningGround(game.PlayerPlace.Position))
+        T.AreEqual(game.FireSpellBuffPercent(game.PlayerPlace.Position), 125)
+        T.IsTrue(game.Enemies[enemyIdx].Health < 800)
+        // Afterburn degens the caster's health, stacks another +30% fire buff, and forces Burn.
+        int hpStart = game.PlayerHealth
+        game.PlayerMana = game.PlayerMaxMana()
+        game.RequestedAction = HellfeatherAction.Afterburn
+        game.Simulate(world, input, 30)
+        T.IsTrue(game.AfterburnSeconds > 0.0)
+        T.IsTrue(game.PlayerHealth < hpStart)
+        T.AreEqual(game.FireSpellBuffPercent(game.PlayerPlace.Position), 155)
+        // Fireball hits with fire and applies Burning debuff under Afterburn.
+        int enemyBeforeBall = game.Enemies[enemyIdx].Health
+        game.Enemies[enemyIdx].Afflictions.Clear(world)
+        game.PlayerMana = game.PlayerMaxMana()
+        game.RequestedAction = HellfeatherAction.Fireball
+        game.Simulate(world, input, 25)
+        T.IsTrue(game.Enemies[enemyIdx].Health < enemyBeforeBall)
+        T.IsTrue(game.Enemies[enemyIdx].Afflictions.Tier(HellfeatherStatus.Burn) >= 1)
+    }
+
+    EveryNewSkillClipPlaysOnTheWarriorModel()
+    {
+        QuaxelWorld world()
+        int lowerAnim = QuaxelAssets.LoadVoxelAnimation(world, "Assets/WarriorLower.qvox")
+        int upperAnim = QuaxelAssets.LoadVoxelAnimation(world, "Assets/WarriorUpper.qvox")
+        T.IsTrue(lowerAnim >= 0 && upperAnim >= 0)
+        int lower = world.CreateNode()
+        int upper = world.CreateNode()
+        world.AttachTransform(lower, QuaxelTransform.Make(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0)))
+        T.IsTrue(world.AttachAnimator(lower, lowerAnim))
+        T.IsTrue(world.AttachAnimator(upper, upperAnim))
+        T.IsTrue(world.AttachToSocket(upper, lower, "waist"))
+        string [] lowerClips = {"idle", "walk", "run", "strafe_l", "strafe_r", "walk_back", "turn_l", "turn_r", "turn_180", "pain"}
+        for clip : lowerClips {
+            T.IsTrue(world.PlayClip(lower, clip))
+            T.AreEqual(world.CurrentClipName(lower), clip)
+        }
+        string [] upperClips = {"idle", "walk", "run", "strafe_l", "strafe_r", "walk_back", "turn_l", "turn_r", "turn_180", "attack", "cleave", "shout", "thrust", "shield", "cast", "summon", "wave", "pain"}
+        for clip : upperClips {
+            T.IsTrue(world.PlayClip(upper, clip))
+            T.AreEqual(world.CurrentClipName(upper), clip)
+        }
+    }
+
+    CrowFliesInPlaysAttackAndBanksBackToOrbitWithoutTeleporting()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Runes.Board.Expand(3, 4, 1)
+        game.Runes.Board.Expand(3, 5, 1)
+        game.Runes.Board.Place(HellfeatherItems.RuneSummonCrows, 3, 4)
+        game.Runes.Board.Place(HellfeatherItems.RuneCrowStrike, 4, 4)
+        game.SyncRuneSkills()
+        game.Inventory.Items.AddStack(HellfeatherItems.BlackFeather, 3)
+        QuaxelInputState input
+        game.RequestedAction = HellfeatherAction.SummonCrows
+        game.Simulate(world, input, 2)
+        T.AreEqual(game.Crows.Len, 1)
+        T.AreEqual(game.Crows[0].State, 0)
+        // Place a tough enemy 4.5 units ahead so the crow must visibly fly in (not teleport).
+        vec3 player = game.PlayerPlace.Position
+        int enemyIdx = (int)game.Enemies.Len
+        game.AddScripted(world, "Mardra", player.X, player.Z + 4.5)
+        game.Enemies[enemyIdx].Health = 600
+        game.Enemies[enemyIdx].MaxHealth = 600
+        game.Enemies[enemyIdx].Damage = 1
+        // Command a forced crow dive via Crow Strike.
+        game.PlayerMana = game.PlayerMaxMana()
+        game.RequestedAction = HellfeatherAction.CrowStrike
+        game.Simulate(world, input, 1)
+        // Immediately after cast, the crow is diving (State 1) and has NOT teleported to the enemy.
+        T.AreEqual(game.Crows[0].State, 1)
+        vec3 enemyPos = game.Enemies[enemyIdx].Place.Position
+        float distAfter1 = (enemyPos - game.Crows[0].Position).Length()
+        T.IsTrue(distAfter1 > 1.2)
+        // Step frame-by-frame: confirm smooth bounded motion, attack clip playback, strike damage,
+        // climb-away (State 2), and return to orbiting (State 0, "fly").
+        int hpAfterCast = game.Enemies[enemyIdx].Health
+        bool sawAttackClip = false
+        bool sawClimb = false
+        bool returnedToOrbit = false
+        float maxStep = 0.0
+        for step : 0; step < 90; step++ {
+            vec3 prev = game.Crows[0].Position
+            game.Simulate(world, input, 1)
+            float moved = (game.Crows[0].Position - prev).Length()
+            if moved > maxStep { maxStep = moved }
+            if world.CurrentClipName(game.Crows[0].VisualNode) == "attack" { sawAttackClip = true }
+            if game.Crows[0].State == 2 { sawClimb = true }
+            if sawClimb && game.Crows[0].State == 0 {
+                returnedToOrbit = true
+                break
+            }
+        }
+        T.IsTrue(maxStep < 0.6)
+        T.IsTrue(sawAttackClip)
+        T.IsTrue(sawClimb)
+        T.IsTrue(returnedToOrbit)
+        T.IsTrue(game.Enemies[enemyIdx].Health < hpAfterCast)
+        T.AreEqual(world.CurrentClipName(game.Crows[0].VisualNode), "fly")
+    }
+
+    EnemiesAggroAndDamageSkeletonsAndRaisedCorpseIsHidden()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Runes.Board.Place(HellfeatherItems.RuneSummonSkeleton, 4, 4)
+        game.SyncRuneSkills()
+        vec3 player = game.PlayerPlace.Position
+        // Slain corpse is hidden via world.SetHidden (not sunk to Y = -50).
+        int corpseIdx = (int)game.Enemies.Len
+        game.AddScripted(world, "EvilDuck", player.X + 2.5, player.Z)
+        game.Enemies[corpseIdx].Health = 0
+        QuaxelInputState input
+        game.RequestedAction = HellfeatherAction.SummonSkeleton
+        game.Simulate(world, input, 2)
+        T.AreEqual(game.Skeletons.Len, 1)
+        T.IsTrue(world.IsHidden(game.Enemies[corpseIdx].Node))
+        T.IsTrue(world.IsHidden(game.Enemies[corpseIdx].VisualNode))
+        vec3 corpsePos = game.Enemies[corpseIdx].Place.Position
+        T.IsTrue(corpsePos.Y > -10.0)
+        // A nearby living enemy targets the skeleton and damages it in melee.
+        vec3 skelPos = game.Bodies.At(game.Skeletons[0].Body)
+        int attackerIdx = (int)game.Enemies.Len
+        game.AddScripted(world, "EvilDuck", skelPos.X + 0.9, skelPos.Z)
+        game.Enemies[attackerIdx].Health = 200
+        game.Enemies[attackerIdx].MaxHealth = 200
+        int skelHpBefore = game.Skeletons[0].Health
+        int playerHpBefore = game.PlayerHealth
+        game.Simulate(world, input, 60)
+        T.IsTrue(game.Skeletons.Len == 0 || game.Skeletons[0].Health < skelHpBefore)
+        T.AreEqual(game.PlayerHealth, playerHpBefore)
+        // Enemy projectiles also hit and damage a living skeleton.
+        if game.Skeletons.Len > 0 {
+            int hpBeforeShot = game.Skeletons[0].Health
+            vec3 pos = game.Bodies.At(game.Skeletons[0].Body)
+            T.IsTrue(game.SkeletonHitByProjectile(world, pos, 0.3, 12))
+            T.IsTrue(game.Skeletons[0].Health < hpBeforeShot)
+            game.DamageSkeleton(world, 0, 9999)
+            game.Simulate(world, input, 2)
+            T.AreEqual(game.Skeletons.Len, 0)
+        }
+    }
+
+    FireballCreatesAndCleansUpFlameTrail()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Runes.Board.Place(HellfeatherItems.RuneFireball, 4, 4)
+        game.SyncRuneSkills()
+        QuaxelInputState input
+        game.RequestedAction = HellfeatherAction.Fireball
+        game.Simulate(world, input, 1)
+        // Starts in the brief gathering-flames windup before releasing the orb.
+        T.IsTrue(game.FireballCastTimer > 0.0)
+        T.IsTrue(game.FireballCastCoreEffect > 0)
+        T.AreEqual(game.PlayerShots.Len, 0)
+        // After ~0.12s windup, releases the Fireball with its active flame trail.
+        game.Simulate(world, input, 9)
+        T.AreEqual(game.FireballCastCoreEffect, 0)
+        T.AreEqual(game.PlayerShots.Len, 1)
+        T.IsTrue(game.PlayerShots[0].TrailEffect > 0)
+        game.ClearPlayerShots(world)
+        T.AreEqual(game.PlayerShots.Len, 0)
+    }
+
+    FireballAimsAtMouseAndCapsUpperBodyTwistWhileMoving()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Runes.Board.Place(HellfeatherItems.RuneFireball, 4, 4)
+        game.SyncRuneSkills()
+        // 1. MouseAimAt unprojects a screen pixel back to the exact world XZ aim direction.
+        vec3 player = game.PlayerPlace.Position
+        vec3 worldTarget = vec3(player.X + 4.0, player.Y, player.Z - 2.0)
+        QuaxelCamera camera = world.GetCamera(game.CameraNode)
+        camera.UpdateBounds(960, 540)
+        mat4 screen = camera.ViewProjection(world.WorldPosition(game.CameraNode))
+        vec4 clipPt = screen * vec4(worldTarget, 1.0)
+        int mx = (int)((clipPt.X + 1.0) * 0.5 * 960.0)
+        int my = (int)((clipPt.Y + 1.0) * 0.5 * 540.0)
+        vec3 unprojected = vec3(0.0, 0.0, 0.0)
+        T.IsTrue(game.MouseAimAt(world, mx, my, 960, 540, unprojected))
+        vec3 expected = Math.Normalize(vec3(4.0, 0.0, -2.0))
+        T.IsTrue(unprojected.Dot(expected) > 0.99)
+        // 2. While running forward and aiming 90 deg left, UpperVisual plays "cast",
+        //    UpperTwist stays clamped to +-45 deg, hips turn to help, and Fireball flies left.
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.W, true)
+        game.Simulate(world, input, 20)
+        vec3 moveDir = HellfeatherMovement.Direction(world.GetCamera(game.CameraNode), input)
+        vec3 leftAim = game.TurnLeftXZ(moveDir, 1.5707963)
+        game.HasMouseAimOverride = true
+        game.MouseAimOverride = leftAim
+        game.RequestedAction = HellfeatherAction.Fireball
+        game.Simulate(world, input, 1)
+        T.AreEqual(world.CurrentClipName(game.Controllers[0].UpperVisualNode), "cast")
+        T.IsTrue(Math.Abs(game.Controllers[0].Anim.UpperTwist) <= HellfeatherLocomotionConfig.MaxUpperTwistRad + 0.001)
+        game.Simulate(world, input, 9)
+        T.IsTrue(Math.Abs(game.Controllers[0].Anim.UpperTwist) <= HellfeatherLocomotionConfig.MaxUpperTwistRad + 0.001)
+        T.AreEqual(game.PlayerShots.Len, 1)
+        vec3 shotDir = Math.Normalize(vec3(game.PlayerShots[0].Velocity.X, 0.0, game.PlayerShots[0].Velocity.Z))
+        T.IsTrue(shotDir.Dot(leftAim) > 0.99)
+        // 3. Aiming 90 deg right keeps upper twist within +-45 deg and shoots right.
+        game.ClearPlayerShots(world)
+        game.Actions.Slots.Cooldowns[HellfeatherAction.Fireball] = 0.0
+        game.PlayerMana = game.PlayerMaxMana()
+        vec3 rightAim = game.TurnLeftXZ(moveDir, -1.5707963)
+        game.MouseAimOverride = rightAim
+        game.RequestedAction = HellfeatherAction.Fireball
+        game.Simulate(world, input, 1)
+        T.AreEqual(world.CurrentClipName(game.Controllers[0].UpperVisualNode), "cast")
+        T.IsTrue(Math.Abs(game.Controllers[0].Anim.UpperTwist) <= HellfeatherLocomotionConfig.MaxUpperTwistRad + 0.001)
+        game.Simulate(world, input, 9)
+        T.AreEqual(game.PlayerShots.Len, 1)
+        vec3 shotDirR = Math.Normalize(vec3(game.PlayerShots[0].Velocity.X, 0.0, game.PlayerShots[0].Velocity.Z))
+        T.IsTrue(shotDirR.Dot(rightAim) > 0.99)
+        // 4. Aiming 180 deg behind rotates hips to stay within +-45 deg of mouse,
+        //    drives lower legs into walk_back/strafe, and launches Fireball straight behind.
+        game.ClearPlayerShots(world)
+        game.Actions.Slots.Cooldowns[HellfeatherAction.Fireball] = 0.0
+        game.PlayerMana = game.PlayerMaxMana()
+        vec3 backAim = moveDir * -1.0
+        game.MouseAimOverride = backAim
+        game.RequestedAction = HellfeatherAction.Fireball
+        game.Simulate(world, input, 12)
+        T.IsTrue(Math.Abs(game.Controllers[0].Anim.UpperTwist) <= HellfeatherLocomotionConfig.MaxUpperTwistRad + 0.001)
+        T.AreEqual(game.PlayerShots.Len, 1)
+        vec3 shotDirB = Math.Normalize(vec3(game.PlayerShots[0].Velocity.X, 0.0, game.PlayerShots[0].Velocity.Z))
+        T.IsTrue(shotDirB.Dot(backAim) > 0.99)
+    }
+
+    CrowsFeedHasLargerAoeFeatherExplosionAndHealsNecroSummons()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Runes.Board.Expand(3, 4, 1)
+        game.Runes.Board.Expand(3, 5, 1)
+        game.Runes.Board.Expand(4, 6, 1)
+        game.Runes.Board.Expand(5, 6, 1)
+        game.Runes.Board.Expand(6, 4, 1)
+        game.Runes.Board.Expand(6, 5, 1)
+        game.Runes.Board.Expand(7, 4, 1)
+        game.Runes.Board.Expand(7, 5, 1)
+        game.Runes.Board.Place(HellfeatherItems.RuneSummonCrows, 3, 4)
+        game.Runes.Board.Place(HellfeatherItems.RuneCrowsFeed, 4, 4)
+        game.Runes.Board.Place(HellfeatherItems.RuneSummonSkeleton, 6, 4)
+        game.SyncRuneSkills()
+        game.Inventory.Items.AddStack(HellfeatherItems.BlackFeather, 5)
+        vec3 player = game.PlayerPlace.Position
+        // Summon a crow and raise a skeleton, then damage both.
+        QuaxelInputState input
+        game.RequestedAction = HellfeatherAction.SummonCrows
+        game.Simulate(world, input, 2)
+        T.AreEqual(game.Crows.Len, 1)
+        int corpseIdx = (int)game.Enemies.Len
+        game.AddScripted(world, "EvilDuck", player.X + 1.5, player.Z)
+        game.Enemies[corpseIdx].Health = 0
+        game.PlayerMana = game.PlayerMaxMana()
+        game.RequestedAction = HellfeatherAction.SummonSkeleton
+        game.Simulate(world, input, 2)
+        T.AreEqual(game.Skeletons.Len, 1)
+        game.Skeletons[0].Health = 10
+        game.Crows[0].Health = 10
+        // Also activate a War Shield Wall and damage it: Crows Feed should NOT heal War summons.
+        game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.RoundShield
+        game.Runes.Board.Expand(4, 3, 1)
+        game.Runes.Board.Expand(5, 3, 1)
+        game.Runes.Board.Expand(4, 2, 1)
+        game.Runes.Board.Expand(5, 2, 1)
+        game.Runes.Board.Place(HellfeatherItems.RuneShieldWall, 4, 2)
+        game.SyncRuneSkills()
+        game.PlayerMana = game.PlayerMaxMana()
+        game.RequestedAction = HellfeatherAction.ShieldWall
+        game.Simulate(world, input, 2)
+        T.IsTrue(game.ShieldWall.Active)
+        game.ShieldWall.Health = 20
+        // Place an enemy 7.2 units away (outside old 5.5 radius, inside new 8.0 radius).
+        int farIdx = (int)game.Enemies.Len
+        game.AddScripted(world, "Mardra", player.X + 7.2, player.Z)
+        game.Enemies[farIdx].Health = 500
+        game.Enemies[farIdx].MaxHealth = 500
+        // Cast Crows Feed.
+        int feathersBefore = game.FallingFeathers.Live()
+        game.PlayerMana = game.PlayerMaxMana()
+        game.RequestedAction = HellfeatherAction.CrowsFeed
+        game.Simulate(world, input, 2)
+        // Reaches far enemy in expanded 8.0-unit AoE, bursts 3D feathers, and heals Necro summons only.
+        T.IsTrue(game.Enemies[farIdx].FeedSeconds > 0.0)
+        T.IsTrue(game.FallingFeathers.Live() > feathersBefore + 20)
+        T.IsTrue(game.Skeletons[0].Health > 10)
+        T.IsTrue(game.Crows[0].Health > 10)
+        T.AreEqual(game.ShieldWall.Health, 20)
+    }
+}

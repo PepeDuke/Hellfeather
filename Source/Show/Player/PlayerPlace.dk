@@ -1,0 +1,89 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    -QuaxelTransform PrevPlayerPlace
+    -bool PrevPlayerPlaced
+
+    -NotePlayerStepStart()
+    {
+        if PlayerPlaced {
+            PrevPlayerPlace = PlayerPlace
+            PrevPlayerPlaced = true
+        } else {
+            PrevPlayerPlaced = false
+        }
+    }
+
+    -ShowPlayerPlace(QuaxelWorld& world)
+    {
+        QuaxelTransform drawTr = PlayerPlace
+        drawTr.Position = drawTr.Position + OnlineRenderOffset()
+        if PlayerNode != 0 { world.SetTransform(PlayerNode, drawTr) }
+        else if CameraAnchor != 0 { world.SetTransform(CameraAnchor, drawTr) }
+    }
+
+    // Smoothly interpolates her drawn node between the previous and current
+    // fixed-step positions (Multiplayer.md §19 Phase 2) and adds any decaying
+    // reconciliation offset, leaving simulation state (PlayerPlace) untouched.
+    RenderAlpha(QuaxelWorld& world, float alpha)
+    {
+        if !PlayerPlaced { return }
+        float t = Math.Clamp(alpha, 0.0, 1.0)
+        QuaxelTransform drawTr = PlayerPlace
+        if PrevPlayerPlaced && !WorldPaused() {
+            vec3 stepDelta = PlayerPlace.Position - PrevPlayerPlace.Position
+            if stepDelta.Length() < 3.0 {
+                drawTr.Position = PrevPlayerPlace.Position.Lerp(PlayerPlace.Position, t)
+            }
+        }
+        drawTr.Position = drawTr.Position + OnlineRenderOffset()
+        if PlayerNode != 0 { world.SetTransform(PlayerNode, drawTr) }
+        else if CameraAnchor != 0 { world.SetTransform(CameraAnchor, drawTr) }
+    }
+
+    // With no node of hers (--no-present), the camera hangs from this one,
+    // which follows her place as her node would.
+    int CameraAnchor
+
+    // What the camera hangs from: her node, or else the anchor.
+    int CameraParent() { return PlayerNode != 0 ? PlayerNode | CameraAnchor }
+}
+T{
+    RenderAlphaInterpolatesDrawnNodeWithoutMutatingSimState()
+    {
+        QuaxelWorld world()
+        HellfeatherGame game()
+        game.PlayerNode = world.CreateNode()
+        QuaxelTransform start = QuaxelTransform.Make(vec3(1.0, 0.0, 2.0), vec3(1.0, 1.0, 1.0))
+        world.AttachTransform(game.PlayerNode, start)
+        game.PlayerPlaced = true
+        game.PlacePlayer(world, start)
+        game.NotePlayerStepStart()
+
+        QuaxelTransform next = QuaxelTransform.Make(vec3(2.0, 0.0, 4.0), vec3(1.0, 1.0, 1.0))
+        game.PlacePlayer(world, next)
+
+        game.RenderAlpha(world, 0.0)
+        vec3 p0 = world.GetPosition(game.PlayerNode)
+        T.IsTrue(Math.Abs(p0.X - 1.0) < 0.001 && Math.Abs(p0.Z - 2.0) < 0.001)
+
+        game.RenderAlpha(world, 0.5)
+        vec3 pHalf = world.GetPosition(game.PlayerNode)
+        T.IsTrue(Math.Abs(pHalf.X - 1.5) < 0.001 && Math.Abs(pHalf.Z - 3.0) < 0.001)
+
+        game.RenderAlpha(world, 1.0)
+        vec3 p1 = world.GetPosition(game.PlayerNode)
+        T.IsTrue(Math.Abs(p1.X - 2.0) < 0.001 && Math.Abs(p1.Z - 4.0) < 0.001)
+
+        // Sim state stayed exact throughout.
+        T.IsTrue(Math.Abs(game.PlayerPlace.Position.X - 2.0) < 0.0001)
+        T.IsTrue(Math.Abs(game.PlayerPlace.Position.Z - 4.0) < 0.0001)
+
+        // Teleports (> 3 m) snap cleanly rather than lerping across the map.
+        game.NotePlayerStepStart()
+        QuaxelTransform far = QuaxelTransform.Make(vec3(20.0, 0.0, 4.0), vec3(1.0, 1.0, 1.0))
+        game.PlacePlayer(world, far)
+        game.RenderAlpha(world, 0.25)
+        vec3 pSnap = world.GetPosition(game.PlayerNode)
+        T.IsTrue(Math.Abs(pSnap.X - 20.0) < 0.001)
+    }
+}

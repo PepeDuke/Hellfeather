@@ -1,0 +1,150 @@
+// Pre-built server prototype data shared by every player's area on one
+// HellfeatherServer process (Phase 3: data-driven world state).
+//
+// All models, procedural volumes and enemy animations live in the server's
+// single read-only QuaxelWorld. Each player's area copies only plain volume
+// IDs, precomputed terrain layout/placements/footprints and the enemy table
+// from this template, then calls Terrain.Start(sharedWorld, ...) which reuses
+// the shared chunk shapes from QuaxelTerrainShapes in milliseconds.
+
+EnemyTable
+{
+    CopyFrom(EnemyTable& source)
+    {
+        Rules = source.Rules
+        Kinds.Clear()
+        for k : source.Kinds { Kinds += k }
+        Groups.Clear()
+        for g : source.Groups { Groups += g }
+        Members.Clear()
+        for m : source.Members { Members += m }
+        Placements.Clear()
+        for p : source.Placements { Placements += p }
+        Loots.Clear()
+        for l : source.Loots { Loots += l }
+        LootItems.Clear()
+        for item : source.LootItems { LootItems += item }
+        TotalWeight = source.TotalWeight
+        Error = source.Error
+    }
+}
+
+HellfeatherTerrain : QuaxelTerrain
+{
+    // Copies all module volume bindings, fixed fires and the configured
+    // Fenmarch layout/placements/footprints from a server template.
+    CopyTemplateFrom(HellfeatherTerrain& source)
+    {
+        Valley = source.Valley
+        Mill = source.Mill
+        Hill = source.Hill
+        River = source.River
+        Marsh = source.Marsh
+        House = source.House
+        Town = source.Town
+        Hall = source.Hall
+        Landing = source.Landing
+        Throne = source.Throne
+        Room = source.Room
+        Camp = source.Camp
+        Road = source.Road
+        Shallows = source.Shallows
+        Thornwick = source.Thornwick
+        Heath = source.Heath
+        Below = source.Below
+        Crossing = source.Crossing
+        Realm = source.Realm
+        WaypointFire = source.WaypointFire
+        FixedFires.Clear()
+        for fire : source.FixedFires { FixedFires += fire }
+        Layouts = 1
+        CopyLayoutFrom(source)
+    }
+}
+
+HellfeatherServerTemplate
+{
+    bool Ready
+    uint WorldSeed
+    uint64 FootprintGroup = (uint64)1
+    HellfeatherLandmarks Landmarks
+    HellfeatherActTwoProps ActTwoPieces
+    HellfeatherTerrain Terrain
+    EnemyTable Enemies
+
+    // Captures reusable plain data from the server's authoritative prototype
+    // sim after PrepareSim(sharedWorld) has succeeded.
+    Capture(QuaxelWorld& sharedWorld, HellfeatherSim& proto)
+    {
+        WorldSeed = proto.WorldSeed
+        proto.Terrain.FootprintGroup = FootprintGroup
+        proto.Terrain.PrecomputeFootprints(sharedWorld)
+        Landmarks = proto.Landmarks
+        ActTwoPieces = proto.ActTwoPieces
+        Terrain.CopyTemplateFrom(proto.Terrain)
+        // Pre-load every enemy kind's animation once at server boot so waking
+        // enemies outside Ravenford never stalls a live 60 Hz tick on disk I/O.
+        for k : 0; k < proto.Spawner.Table.Kinds.Len; k++ {
+            proto.Spawner.EnsureModel(sharedWorld, (int)k)
+        }
+        Enemies.CopyFrom(proto.Spawner.Table)
+        Ready = true
+    }
+}
+
+HellfeatherSim
+{
+    // Fast server-area prepare using the server's single shared QuaxelWorld
+    // and pre-built template: zero disk reads, zero volume copies, zero layout
+    // generation, zero footprint scans.
+    bool PrepareFromTemplate(QuaxelWorld& sharedWorld, HellfeatherServerTemplate& tpl)
+    {
+        if !tpl.Ready { return PrepareSim(sharedWorld) }
+        PrepareTimingStart()
+        GameNetRole = QuaxelNetRole.Server
+        PinWorldSeed = true
+        WorldSeed = tpl.WorldSeed
+        Ground.MakesNodes = false
+        People.MakesNodes = false
+        Ravens.MakesNodes = false
+        Wardrobe.MakesNodes = false
+        Featherfall.MakesNodes = false
+        Inventory.Stock()
+        Actions.Stock()
+        Runes.Stock()
+        SyncRuneSkills()
+        Actions.Slots.LearnedSeconds = 0.0
+        Authority.WorldSeed = WorldSeed
+        Authority.SeedRolls(RunSeed(1))
+        PrepareMark("character")
+        StockMerchants(Authority.IssueStockSeed())
+        PrepareMark("merchants")
+        ResetSkillAssets()
+        Terrain.SpawnDebris = false
+        Terrain.ShowRadius = 1
+        Terrain.ForceRadius = 0
+        Terrain.DrawVoxels = false
+        Terrain.ShareGround = true
+        Terrain.FootprintGroup = tpl.FootprintGroup
+        Landmarks = tpl.Landmarks
+        ActTwoPieces = tpl.ActTwoPieces
+        Terrain.CopyTemplateFrom(tpl.Terrain)
+        SetUpBreakables(sharedWorld, Terrain.Valley.Props, ActTwoPieces)
+        SetUpWaypoints()
+        PrepareMark("terrain.copy")
+        if !Terrain.Start(sharedWorld, vec3(0.0, 0.0, 0.0)) { return false }
+        SetUpCast(sharedWorld)
+        SetUpInteriors()
+        PrepareMark("terrain.start")
+        if !SpawnPlayer(sharedWorld) { return false }
+        PrepareMark("player")
+        Spawner.Table.CopyFrom(tpl.Enemies)
+        Spawner.LootRandom.Begin(RunSeed(2))
+        PopulateEnemies()
+        AddUniques()
+        if !UpdateSpawns(sharedWorld, PlayerPlace.Position) { return false }
+        PrepareMark("enemies")
+        if !Ground.Build(sharedWorld) { return false }
+        return true
+    }
+}

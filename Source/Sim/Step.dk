@@ -1,0 +1,165 @@
+HellfeatherSim
+{
+    // One step of the rules, the same offline, on the online client, on the
+    // server and in tests (Multiplayer.md section 3). What the player wants
+    // comes only from the intent. False when she has fallen this step.
+    bool SimStep(QuaxelWorld& world, HellfeatherIntent intent, float deltaSeconds)
+    {
+        StepIntent = intent
+        if intent.OpenPortal { OpenPortal(world) }
+        SyncRuneSkills()
+        // Taking off gear can lower her maximums below what she has.
+        PlayerHealth = Math.Min(PlayerHealth, PlayerMaxHealth())
+        PlayerMana = Math.Min(PlayerMana, PlayerMaxMana())
+        for slot : HellfeatherActionSlot {
+            if intent.SlotPresses[slot] { RequestSlot(slot) }
+        }
+        Actions.Slots.Tick(deltaSeconds)
+        Inventory.Tick(deltaSeconds)
+        WarCrySeconds = Math.Max(0.0, WarCrySeconds - deltaSeconds)
+        HellfeatherCpuSections.Mark(HellfeatherCpuSections.TerrainStreaming)
+        if !StreamGround(world) { Print("Terrain streaming failed") }
+        StepGroundOwnership(world)
+        HellfeatherCpuSections.Mark(HellfeatherCpuSections.MusicSpawnsAndGameplayEffects)
+        StepSurroundings(world, deltaSeconds)
+        if !UpdateSpawns(world, PlayerPlace.Position) { Print("Enemy spawning failed") }
+        StepHud(world, deltaSeconds)
+        StepStory(world, deltaSeconds)
+        StepAfflictions(world, deltaSeconds)
+        HellfeatherCpuSections.Mark(HellfeatherCpuSections.Skills)
+        StepSkills(world, deltaSeconds)
+        StepMark(world, deltaSeconds)
+        StepLevelUp(world, deltaSeconds)
+        StepGoldPickup(world)
+        if Presents() { Ground.Animate(world, deltaSeconds) }
+        HellfeatherCpuSections.Mark(HellfeatherCpuSections.PhysicsSimulation)
+        StepFallingDebris(world, deltaSeconds)
+        StepTutorial(world, deltaSeconds)
+        if PlayerHealth <= 0 {
+            StepFallenPlayer(world, deltaSeconds)
+            RequestedAction = HellfeatherAction.None
+            UpdateEnemies(world, deltaSeconds)
+            return false
+        }
+        HellfeatherCpuSections.Mark(HellfeatherCpuSections.PlayerMovementAndActions)
+        CurrentTick++
+        // Only NetStep runs a replay, and for one step.
+        CurrentTickIsReplay = NextStepIsReplay
+        NextStepIsReplay = false
+        TickEventSeq = (uint16)0
+        RegenerateMana(deltaSeconds)
+        vec3 direction = intent.Direction
+        // Frozen or dazed, she neither moves nor acts.
+        if PlayerHeld() {
+            direction = vec3(0.0, 0.0, 0.0)
+            RequestedAction = HellfeatherAction.None
+            for controller : Controllers { controller.Anim.StopVelocity() }
+        }
+        vec3 cmdAim = ResolvePlayerAim(world, direction, false, 0.0)
+        float cmdAimDist = RequestedAction == HellfeatherAction.Fireball ? 12.0 | 0.0
+        CurrentCommand = CommandBuilder.Build(CurrentTick, direction, cmdAim, cmdAimDist, HellfeatherCommandBuilder.ButtonsForAction(RequestedAction))
+        // Her client names a press by the count in the command it sends, as
+        // the server's copy of her hears it (SteerByCommand), so both take
+        // the press's rolls from the same block (Sim/HitRolls.dk). The
+        // server's own builder counts nothing of hers.
+        if GameNetRole == QuaxelNetRole.Client && CurrentCommand.ActionSeq > ActionIndex {
+            ActionIndex = CurrentCommand.ActionSeq
+            PressedAction = CurrentCommand.ActionSeq
+        }
+        UseRequested(world, direction)
+        // The command says Dash only on the step her dash started: the
+        // server dashes her on it, so one her rules refused (a cooldown, no
+        // mana, frostbite) must not reach it.
+        if CurrentCommand.HasButton(QuaxelCommandButtons.Dash) && DashStartedTick != CurrentTick {
+            CurrentCommand.Buttons = (uint16)(CurrentCommand.Buttons & (uint16)(~(uint16)QuaxelCommandButtons.Dash))
+        }
+        NotePlayerStepStart()
+        for idx : 0; idx < (int)Controllers.Len; idx++ {
+            if PlayerPlaced {
+                HellfeatherMoveStepResult moveRes = StepHerMove(world, idx, deltaSeconds)
+                if idx == 0 && !CurrentTickIsReplay && Length(RecordCommandsPath) > 0 {
+                    if !CommandRecorderOpen {
+                        CommandRecorderOpen = CommandRecorder.Open(RecordCommandsPath, (uint32)Terrain.Realm.Value, (uint64)WorldSeed, true, (uint64)0)
+                    }
+                    if CommandRecorderOpen {
+                        CommandRecorder.WriteCommandWithHash(CurrentCommand, QuaxelMoveStateHash.Of(moveRes.Next.ToNetMoveState()))
+                    }
+                }
+                int visual = Controllers[idx].VisualNode
+                int upper = Controllers[idx].UpperVisualNode
+                bool swinging = Controllers[idx].Anim.IsSwingActive()
+                QuaxelAnimator upperAnimator = Controllers[idx].Anim.UpperPose
+                StepWeaponBreak(world, swinging, upperAnimator.Frame, SwingAction)
+                if swinging && !SwingLanded && upperAnimator.Frame >= AxeStrikeFrame() {
+                    SwingLanded = true
+                    BeginRolls(SwingRollAction)
+                    StrikeEnemies(world, moveRes.Next.Position, SwingAction)
+                    EndRolls()
+                }
+                bool startingSwing = !swinging && HellfeatherAction.IsSwing(RequestedAction) && Controllers[idx].Anim.CanTriggerAction(RequestedAction) && Perform(RequestedAction)
+                if startingSwing {
+                    float aimReach = RequestedAction == HellfeatherAction.Cleave ? CleaveReach() | (BowEquipped() ? HellfeatherRunes.ArrowSpeed * HellfeatherRunes.ArrowLife | AxeReach())
+                    vec3 swingAim = ResolvePlayerAim(world, direction, true, aimReach)
+                    CastAimDirection = swingAim
+                    Controllers[idx].Anim.TriggerAction(world, visual, upper, RequestedAction, swingAim)
+                    SwingLanded = false
+                    SwingAction = RequestedAction
+                    SwingRollAction = PressedAction
+                }
+                if !PlayerAfflictions.Frozen() {
+                    vec3 liveAim = vec3(0.0, 0.0, 0.0)
+                    bool hasLiveAim = false
+                    if Controllers[idx].Anim.ActionPlaying {
+                        HellfeatherActionAnimDef activeDef = HellfeatherActionAnimTable.Get(Controllers[idx].Anim.ActiveAction)
+                        if activeDef.TrackLiveAim {
+                            bool inWindup = true
+                            if HellfeatherAction.IsSwing(Controllers[idx].Anim.ActiveAction) { inWindup = !SwingLanded }
+                            else if Controllers[idx].Anim.ActiveAction == HellfeatherAction.Fireball { inWindup = FireballCastTimer > 0.0 }
+                            if inWindup { hasLiveAim = TryMouseAim(world, liveAim) }
+                        }
+                    }
+                    Controllers[idx].Anim.StepAnimation(world, visual, upper, direction, Controllers[idx].Speed, hasLiveAim, liveAim, deltaSeconds)
+                }
+            }
+        }
+        RequestedAction = HellfeatherAction.None
+        UpdateEnemies(world, deltaSeconds)
+        return true
+    }
+
+    // What the step leaves to the game, in the step's order. A sim alone
+    // keeps none of it: the music, the air, fires, lights and water around
+    // her; her health and mana globes; loose debris; and the tutorial's tips.
+    -StepSurroundings(QuaxelWorld& world, float deltaSeconds) { }
+    -StepHud(QuaxelWorld& world, float deltaSeconds) { }
+    -StepFallingDebris(QuaxelWorld& world, float deltaSeconds) { }
+    StepTutorial(QuaxelWorld& world, float deltaSeconds) { }
+
+    // Her move on this tick's command, with the server's scheduled effects on
+    // it: the step the server takes for her too.
+    HellfeatherMoveStepResult StepHerMove(QuaxelWorld& world, int idx, float deltaSeconds)
+    {
+        HellfeatherMoveState moveState = CaptureMoveState(world, idx)
+        if ScheduledEffects.Count() > 0 {
+            moveState = ApplyOwnScheduledEffects(moveState, CurrentTick)
+            // Kept as long as a correction may replay their ticks.
+            uint32 kept = (uint32)HellfeatherServerMoves.ReplayTicks
+            if CurrentTick > kept { ScheduledEffects.PruneBefore(CurrentTick - kept) }
+        }
+        HellfeatherMoveStepResult moveRes = Terrain.StepPlayerMove(moveState, CurrentCommand, deltaSeconds)
+        ApplyMoveStepResult(world, idx, moveRes, deltaSeconds)
+        return moveRes
+    }
+
+    HellfeatherMoveState ApplyOwnScheduledEffects(HellfeatherMoveState state, uint32 tick)
+    {
+        if ScheduledEffects.Count() <= 0 { return state }
+        HellfeatherMoveState applied = HellfeatherServerMoves.ApplyScheduledValues(state, ScheduledEffects.SpeedMultiplierAt(tick), ScheduledEffects.KnockbackImpulseAt(tick))
+        applied.Shove = ScheduledEffects.ShoveAt(tick)
+        return applied
+    }
+
+    bool OnlineRequestLootPickup(uint32 dropId) { return false }
+
+    bool OnlineRequestLootDrop(HellfeatherItems item) { return false }
+}

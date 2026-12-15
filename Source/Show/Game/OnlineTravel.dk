@@ -1,0 +1,162 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+}
+T{
+    TravelMessagesRoundTrip()
+    {
+        uint8 [256] buf
+        int n = HellfeatherTravelCodec.EncodeAsk(HellfeatherTravelKind.Spot, 300, buf)
+        HellfeatherTravelKind kind = HellfeatherTravelKind.Waypoint
+        int index = -1
+        T.IsTrue(HellfeatherTravelCodec.DecodeAsk(buf, n, kind, index))
+        T.AreEqual(kind, HellfeatherTravelKind.Spot)
+        T.AreEqual(index, 300)
+        buf[1] = (uint8)9
+        T.IsFalse(HellfeatherTravelCodec.DecodeAsk(buf, n, kind, index))
+
+        HellfeatherTravelAnswer answer
+        answer.Accepted = true
+        answer.TeleportCounter = (uint16)65535
+        answer.Realm = HellfeatherRealm.OrrasCrossing.Value
+        answer.Landing = vec3(14001.875, 4.625, -1.25)
+        n = HellfeatherTravelCodec.EncodeAnswer(answer, buf)
+        HellfeatherTravelAnswer heard
+        T.IsTrue(HellfeatherTravelCodec.DecodeAnswer(buf, n, heard))
+        T.IsTrue(heard.Accepted)
+        T.AreEqual(heard.TeleportCounter, (uint16)65535)
+        T.AreEqual(heard.Realm, HellfeatherRealm.OrrasCrossing.Value)
+        T.IsTrue(heard.Landing.X (0.002)== 14001.875)
+        T.IsTrue(heard.Landing.Z (0.002)== -1.25)
+    }
+
+    // The server's copy goes to a lit fire only from beside a lit one, and
+    // lands at the Crossing as the client's own trip would.
+    ThePuppetTravelsOnlyFromALitFire()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Simulate(world, input, 5)
+        int crossing = -1
+        int home = -1
+        for i : 0; i < game.Waypoints.Len; i++ {
+            if game.Waypoints[i].Name == OrrasCrossing.WaypointName { crossing = (int)i }
+            if game.Waypoints[i].Lit && game.Waypoints[i].Realm == game.Terrain.Realm && home < 0 { home = (int)i }
+        }
+        T.IsTrue(crossing >= 0 && home >= 0)
+        game.Waypoints[crossing].Lit = true
+        // Far from any fire: refused, and she stays.
+        vec3 far = game.Waypoints[home].Feet + vec3(40.0, 0.0, 40.0)
+        T.IsFalse(game.PuppetTravel(world, far, HellfeatherTravelKind.Waypoint, crossing))
+        T.AreNotEqual(game.Terrain.Realm, HellfeatherRealm.OrrasCrossing)
+        // A spot out of range is refused too.
+        T.IsFalse(game.PuppetTravel(world, far, HellfeatherTravelKind.Spot, 60000))
+        // Beside a lit fire: she goes.
+        T.IsTrue(game.PuppetTravel(world, game.Waypoints[home].Feet, HellfeatherTravelKind.Waypoint, crossing))
+        T.AreEqual(game.Terrain.Realm, HellfeatherRealm.OrrasCrossing)
+        T.IsTrue(game.TripPending)
+        // A second trip can't start while one is being built.
+        T.IsFalse(game.PuppetTravel(world, game.Waypoints[home].Feet, HellfeatherTravelKind.Waypoint, home))
+        int steps = 0
+        while game.TripPending && steps < 100000 {
+            T.IsTrue(game.StepTrip(world, HellfeatherTravelCodec.StepBudget))
+            steps++
+        }
+        T.IsFalse(game.TripPending)
+        T.IsTrue(steps > 1)
+        vec3 at = game.PlayerPlace.Position
+        T.IsTrue(Math.Hypot(at.X - game.Waypoints[crossing].Feet.X, at.Z - game.Waypoints[crossing].Feet.Z) < 6.0)
+    }
+
+    // A raven portal cast out in the Fenmarch leads to Ravenford on the same
+    // level: the server takes her there and back all the same, stands the town
+    // end where her client does, and she can travel on afterwards.
+    ThePuppetGoesThroughAPortalOnItsOwnLevel()
+    {
+        HellfeatherGame client()
+        QuaxelWorld clientWorld()
+        T.IsTrue(client.Prepare(clientWorld))
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(game.Prepare(world))
+        vec3 mill = game.MillDoor + vec3(0.0, 0.0, 2.5)
+        HellfeatherActOne.Stand(game, world, mill.X, mill.Z, 2)
+        HellfeatherActOne.Stand(client, clientWorld, mill.X, mill.Z, 2)
+        vec3 cast = game.PlayerPlace.Position
+        game.Inventory.Items.Portals = 1
+        client.Inventory.Items.Portals = 1
+        T.IsTrue(game.OpenPortal(world))
+        T.IsTrue(client.OpenPortal(clientWorld))
+
+        int field = game.FindPortal(HellfeatherPortals.FieldTitle)
+        T.AreEqual(client.FindPortal(HellfeatherPortals.FieldTitle), field)
+        T.IsTrue(game.PuppetTravel(world, cast, HellfeatherTravelKind.Spot, field))
+        T.IsTrue(HellfeatherTravelTests.Arrive(game, world))
+        T.IsTrue(client.UsePortal(clientWorld, field))
+        vec3 there = game.PlayerPlace.Position
+        T.IsTrue(game.InTown(there))
+        T.IsTrue(Math.Hypot(there.X - client.PlayerPlace.Position.X, there.Z - client.PlayerPlace.Position.Z) < 0.01)
+        int town = game.FindPortal(HellfeatherPortals.TownTitle)
+        T.AreEqual(client.FindPortal(HellfeatherPortals.TownTitle), town)
+        vec3 feet = game.People.Spots[town].Feet
+        vec3 shown = client.People.Spots[town].Feet
+        T.IsTrue(Math.Hypot(feet.X - shown.X, feet.Z - shown.Z) < 0.01)
+
+        T.IsTrue(game.PuppetTravel(world, there, HellfeatherTravelKind.Spot, town))
+        T.IsTrue(HellfeatherTravelTests.Arrive(game, world))
+        vec3 back = game.PlayerPlace.Position
+        T.IsTrue(Math.Hypot(back.X - cast.X, back.Z - cast.Z) < 4.0)
+        T.IsFalse(game.IsPortalOpen())
+        // It is shut: not again.
+        T.IsFalse(game.PuppetTravel(world, back, HellfeatherTravelKind.Spot, field))
+        T.IsFalse(game.TripPending)
+    }
+
+    // A trip the server gives up on leaves her where she was, with her area
+    // running and the next trip free to start.
+    APuppetTripGivenUpPutsHerBack()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Simulate(world, input, 5)
+        int crossing = -1
+        for i : 0; i < game.Waypoints.Len; i++ {
+            if game.Waypoints[i].Name == OrrasCrossing.WaypointName { crossing = (int)i }
+        }
+        T.IsTrue(crossing >= 0)
+        game.Waypoints[crossing].Lit = true
+        vec3 fire = game.Waypoints[0].Feet + vec3(1.4, 0.0, 1.4)
+        T.IsTrue(game.PuppetTravel(world, fire, HellfeatherTravelKind.Waypoint, crossing))
+        T.IsTrue(game.StepTrip(world, 1))
+        T.IsTrue(game.TripPending)
+        T.IsTrue(game.AbandonPuppetTrip(world))
+        T.IsFalse(game.TripPending)
+        T.AreEqual(game.Terrain.Realm, HellfeatherRealm.Fenmarch)
+        vec3 at = game.PlayerPlace.Position
+        T.IsTrue(Math.Hypot(at.X - fire.X, at.Z - fire.Z) < 1.5)
+        T.IsTrue(game.PuppetTravel(world, fire, HellfeatherTravelKind.Waypoint, crossing))
+        T.IsTrue(HellfeatherTravelTests.Arrive(game, world))
+        T.AreEqual(game.Terrain.Realm, HellfeatherRealm.OrrasCrossing)
+    }
+}
+
+HellfeatherTravelTests
+#{
+    // Builds a started trip's ground to its end, as the server's ticks do.
+    bool Arrive(HellfeatherGame& game, QuaxelWorld& world)
+    {
+        if !game.TripPending { return false }
+        int steps = 0
+        while game.TripPending && steps < 100000 {
+            if !game.StepTrip(world, HellfeatherTravelCodec.StepBudget) { return false }
+            steps++
+        }
+        return !game.TripPending
+    }
+}

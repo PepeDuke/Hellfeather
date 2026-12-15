@@ -1,0 +1,169 @@
+// Multi-world per-process template pool (Multiplayer.md §§ 18–19 Phase 10).
+// Caches one read-only QuaxelWorld + HellfeatherServerTemplate per (Seed, Realm)
+// keyed slot inside a single server process so multiple co-op instances and solo
+// areas across distinct seeds or realms run concurrently with zero static state bleed.
+
+HellfeatherWorldTemplateSlot
+{
+    bool Ready
+    uint Seed
+    int Realm
+    QuaxelWorld World
+    HellfeatherServerTemplate Template
+}
+
+HellfeatherWorldPool
+{
+    QuaxelModelLibrary* Library()
+    HellfeatherWorldTemplateSlot [] Slots
+    int TemplateBuilds
+    int TemplateHits
+}
+#{
+    int Count(HellfeatherWorldPool& pool) { return (int)pool.Slots.Len }
+
+    int Find(HellfeatherWorldPool& pool, uint seed, int realm)
+    {
+        for i : 0; i < (int)pool.Slots.Len; i++ {
+            if pool.Slots[i].Ready && pool.Slots[i].Seed == seed && pool.Slots[i].Realm == realm {
+                return i
+            }
+        }
+        return -1
+    }
+
+    // Registers an already-prepared world/sim into the pool (0 ms reuse for the primary world).
+    int RegisterPrepared(HellfeatherWorldPool& pool, uint seed, int realm, QuaxelWorld& world, HellfeatherSim& sim)
+    {
+        int existing = Find(pool, seed, realm)
+        if existing >= 0 { return existing }
+        HellfeatherWorldTemplateSlot slot
+        slot.Ready = true
+        slot.Seed = seed
+        slot.Realm = realm
+        slot.Template.Capture(world, sim)
+        int idx = (int)(pool.Slots += ::slot)
+        pool.TemplateBuilds++
+        return idx
+    }
+
+    // Acquires a cached (seed, realm) template or builds & caches a brand-new read-only
+    // QuaxelWorld + HellfeatherServerTemplate sharing `pool.Library`.
+    int Acquire(HellfeatherWorldPool& pool, uint seed, int realm)
+    {
+        int existing = Find(pool, seed, realm)
+        if existing >= 0 {
+            pool.TemplateHits++
+            return existing
+        }
+        HellfeatherWorldTemplateSlot fresh
+        int idx = (int)(pool.Slots += ::fresh)
+        slot :: pool.Slots[idx]
+        slot.World = QuaxelWorld()
+        slot.World.Library = pool.Library
+        HellfeatherSim sim()
+        sim.GameNetRole = QuaxelNetRole.Server
+        sim.PinWorldSeed = true
+        sim.WorldSeed = seed
+        bool ok = sim.PrepareSim(slot.World)
+        if ok {
+            sim.Terrain.SpawnDebris = false
+            slot.Template.Capture(slot.World, sim)
+            slot.Ready = true
+            slot.Seed = seed
+            slot.Realm = realm
+            pool.TemplateBuilds++
+        }
+        pool.Slots[idx] :: slot
+        return ok ? idx | -1
+    }
+
+    // Opens a co-op run against a specific (seed, realm) slot in the multi-world pool.
+    int OpenCoopRunInPool(HellfeatherWorldPool& pool, HellfeatherCoopRuns& runs, uint seed, int realm, uint64 instanceId, uint32 partyId, uint32 areaId, uint32 []& clientIds, uint64 []& charIds, uint32 []& netIds, string []& nicknames, QuaxelLedgerService& ledger, double nowSec)
+    {
+        int wIdx = Acquire(pool, seed, realm)
+        if wIdx < 0 { return -1 }
+        slot :: pool.Slots[wIdx]
+        int runSlot = HellfeatherCoopRuns.Open(runs, slot.World, slot.Template, instanceId, partyId, areaId, clientIds, charIds, netIds, nicknames, ledger, nowSec)
+        pool.Slots[wIdx] :: slot
+        return runSlot
+    }
+
+    StepCoopRunInPool(HellfeatherWorldPool& pool, int worldSlot, HellfeatherCoopRuns& runs, int runSlot, float dt, bool sendSnapshots, QuaxelNetServer& server, QuaxelLedgerService& ledger, double nowSec, QuaxelPacketOutbox& outbox)
+    {
+        if worldSlot < 0 || worldSlot >= (int)pool.Slots.Len || !pool.Slots[worldSlot].Ready { return }
+        slot :: pool.Slots[worldSlot]
+        HellfeatherCoopRuns.StepTick(runs, runSlot, slot.World, dt, sendSnapshots, server, ledger, nowSec, outbox)
+        pool.Slots[worldSlot] :: slot
+    }
+}
+T{
+    MultiWorldPoolHostsDistinctSeedsConcurrentlyWithoutBleed()
+    {
+        HellfeatherWorldPool pool
+        int w7 = HellfeatherWorldPool.Acquire(pool, (uint)7, HellfeatherRealm.Fenmarch.Value)
+        int w19 = HellfeatherWorldPool.Acquire(pool, (uint)19, HellfeatherRealm.Fenmarch.Value)
+        int w7Again = HellfeatherWorldPool.Acquire(pool, (uint)7, HellfeatherRealm.Fenmarch.Value)
+        T.AreEqual(w7, 0)
+        T.AreEqual(w19, 1)
+        T.AreEqual(w7Again, 0)
+        T.AreEqual(pool.TemplateBuilds, 2)
+        T.AreEqual(pool.TemplateHits, 1)
+
+        QuaxelLedgerService ledger
+        QuaxelNetServer server
+        QuaxelPacketOutbox outbox
+        HellfeatherCoopRuns coop
+
+        uint32 [] cA
+        uint64 [] chA
+        uint32 [] nA
+        string [] nkA
+        cA += (uint32)1
+        chA += (uint64)1001
+        nA += (uint32)1
+        nkA += "WorldA"
+
+        uint32 [] cB
+        uint64 [] chB
+        uint32 [] nB
+        string [] nkB
+        cB += (uint32)2
+        chB += (uint64)1002
+        nB += (uint32)2
+        nkB += "WorldB"
+
+        int runA = HellfeatherWorldPool.OpenCoopRunInPool(pool, coop, (uint)7, HellfeatherRealm.Fenmarch.Value, (uint64)501, (uint32)1, (uint32)1, cA, chA, nA, nkA, ledger, 1.0)
+        int runB = HellfeatherWorldPool.OpenCoopRunInPool(pool, coop, (uint)19, HellfeatherRealm.Fenmarch.Value, (uint64)502, (uint32)2, (uint32)1, cB, chB, nB, nkB, ledger, 1.0)
+        T.AreEqual(runA, 0)
+        T.AreEqual(runB, 1)
+        T.AreEqual(coop.Runs[runA].Game.WorldSeed, (uint)7)
+        T.AreEqual(coop.Runs[runB].Game.WorldSeed, (uint)19)
+
+        // Spawn independent gameplay crates in each world; pushing/mutating A never bleeds into B.
+        vec3 posA = HellfeatherCoopRuns.MemberLandingPosition(coop, runA, (uint32)1)
+        vec3 posB = HellfeatherCoopRuns.MemberLandingPosition(coop, runB, (uint32)2)
+        uint32 crateA = HellfeatherCoopRuns.SpawnGameplayBody(coop, runA, QuaxelGameplayBodyKind.Crate, posA + vec3(0.4, 0.0, 0.0), vec3(0.35, 0.35, 0.35), false, server)
+        uint32 crateB = HellfeatherCoopRuns.SpawnGameplayBody(coop, runB, QuaxelGameplayBodyKind.Crate, posB + vec3(0.4, 0.0, 0.0), vec3(0.35, 0.35, 0.35), false, server)
+        T.IsTrue(crateA > (uint32)0 && crateB > (uint32)0)
+
+        // Step both distinct-seed worlds concurrently for 20 ticks.
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        for t : 0; t < 20; t++ {
+            server.BeginTick()
+            HellfeatherWorldPool.StepCoopRunInPool(pool, w7, coop, runA, dt, (t % 3) == 0, server, ledger, 1.0 + (double)t * (double)dt, outbox)
+            HellfeatherWorldPool.StepCoopRunInPool(pool, w19, coop, runB, dt, (t % 3) == 0, server, ledger, 1.0 + (double)t * (double)dt, outbox)
+        }
+        T.AreEqual(coop.Runs[runA].PhysicsBodies.Bodies[0].OwnerClientId, (uint32)1)
+        T.AreEqual(coop.Runs[runB].PhysicsBodies.Bodies[0].OwnerClientId, (uint32)2)
+        T.AreEqual(coop.Runs[runA].ServerTick, (uint32)20)
+        T.AreEqual(coop.Runs[runB].ServerTick, (uint32)20)
+
+        HellfeatherCoopRuns.RemoveMemberWithServer(coop, (uint32)1, ledger, server)
+        HellfeatherCoopRuns.RemoveMemberWithServer(coop, (uint32)2, ledger, server)
+        T.AreEqual(HellfeatherCoopRuns.ActiveCount(coop), 0)
+        QuaxelLedgerAuditReport audit
+        ledger.Ledger.RunInvariantAudit(2.0, audit)
+        T.IsTrue(audit.IsClean())
+    }
+}

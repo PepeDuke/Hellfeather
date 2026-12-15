@@ -1,0 +1,1254 @@
+// Phase 2 of Multiplayer.md section 19: the game's own online client and a
+// server in one process, over the simulated link (QuaxelLoopbackLink). The
+// server moves her as HellfeatherServerMain does on shared ground
+// (HellfeatherServerMoves.TakeCommand, then her move step on its copy of the
+// level); the client predicts, reconciles and keeps its tick lead with its
+// real code. Done when her movement at 150 ms round trip and 2% loss needs
+// no corrections.
+//
+//   duck test Hellfeather.Loopback.dkp --profile debug
+
+// The server's side of the link, for one player: its connection, its copy
+// of the level, and where it has her.
+HellfeatherLoopbackServer
+{
+    QuaxelNetServer Server
+    HellfeatherMoveState State
+    // The link it listens on.
+    QuaxelLoopbackLink* Link
+    bool Placed
+    int Moves
+    int Guessed
+    int Dashes
+    // Scales the dashes it starts: 1 is the game's own; anything else is a
+    // server that disagrees with her, for the test that corrections are seen.
+    float DashScale = 1.0
+
+    // One server tick: what arrived, her command and move, and the snapshot.
+    Tick(HellfeatherGame& level, QuaxelNetEndpoint clientEndpoint, HellfeatherMoveState start)
+    {
+        link : Link
+        if !link { return }
+        QuaxelPacketOutbox outbox
+        uint32 from = (uint32)0
+        uint8 [1200] buf
+        int length = 0
+        double now = link.NowSeconds
+        while link.ReceiveAtServer(from, buf, length) { Server.OnDatagram(clientEndpoint, buf, length, now, outbox) }
+        Server.BeginTick()
+        for p : 0; p < Server.PeerSlotCount(); p++ {
+            if !Server.IsPeerConnectedAt(p) { continue }
+            // Where her record puts her, as the server places her on login.
+            if !Placed {
+                State = start
+                Server.SetPeerMoveStateAt(p, State.ToNetMoveState())
+                Placed = true
+            }
+            QuaxelPlayerCommand cmd
+            bool guessed = false
+            if !Server.GetLastCommandAt(p, cmd, guessed) { continue }
+            if guessed { Guessed++ }
+            if !guessed && cmd.HasButton(QuaxelCommandButtons.Dash) { Dashes++ }
+            State = HellfeatherServerMoves.TakeCommand(State, cmd, guessed, level.DashSecondsTotal() * DashScale)
+            HellfeatherMoveStepResult res = level.Terrain.StepPlayerMove(State, cmd, (float)Quaxel.FixedDeltaSeconds())
+            State = res.Next
+            Server.SetPeerMoveStateAt(p, State.ToNetMoveState())
+            Moves++
+        }
+        Server.EndTickUdp(now, outbox)
+        QuaxelNetEndpoint to
+        while outbox.Pop(to, buf, length) { link.SendToClient(HellfeatherLoopbackServer.ClientId, buf, length) }
+    }
+}
+#{
+    #uint32 ClientId = 4242
+    #int WalkFrames = 900
+
+    // Her client and the server over a link as sim says: she connects,
+    // waits until her clock has settled, then walks a loop of straights and
+    // diagonals for 15 s, asking to dash every 2.5 s. Gives her client's
+    // corrections, or -1 when it couldn't set up or keep the connection or
+    // the link wasn't as asked; the server side's counts are in side.
+    int WalkOver(QuaxelNetSimConfig sim, HellfeatherLoopbackServer& side, float& walked)
+    {
+        QuaxelLoopbackLink* link()
+        link.Configure(sim)
+
+        // The server's copy of the level, of the same seed.
+        HellfeatherGame level()
+        QuaxelWorld levelWorld()
+        level.GameNetRole = QuaxelNetRole.Server
+        level.PinWorldSeed = true
+        level.WorldSeed = (uint)7
+        if !level.Prepare(levelWorld) { return -1 }
+        side.Link = link
+        side.Server.SnapshotIntervalTicks = 1
+        if !side.Server.EnableSecurity() { return -1 }
+        uint8 [32] serverKey
+        for i : 0; i < 32; i++ { serverKey[i] = side.Server.ServerPublicKey[i] }
+
+        // Her game, online.
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.GameNetRole = QuaxelNetRole.Client
+        game.PinWorldSeed = true
+        game.WorldSeed = (uint)7
+        game.Screen = HellfeatherScreen.Playing
+        if !game.Prepare(world) { return -1 }
+        game.NetClientId = HellfeatherLoopbackServer.ClientId
+        // Logged in, as after the account form: accounts aren't what this
+        // tests, and the server side here moves whoever is connected.
+        game.Account.LoggedIn = true
+        game.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        net : game.OnlineNet
+        net.Loopback = link
+        net.DesyncDumpPath = side.DashScale (0.0)== 1.0 ? "" | ".duck/loopback-desync-test.json"
+        if !game.OnlineClientConnectLoopback(QuaxelNetEndpoint.LoopbackV4((uint16)7777), serverKey) { return -1 }
+        QuaxelNetEndpoint clientEndpoint = QuaxelNetEndpoint.LoopbackV4((uint16)40000)
+        HellfeatherMoveState start = game.CaptureMoveState(world, 0)
+
+        // She waits, as on the login screen, until the connection is up and
+        // her clock is a round trip ahead of the server's: the first ticks,
+        // before the server knew her, aren't what this measures.
+        QuaxelInputState idle
+        idle.Clear()
+        int waited = 0
+        while waited < 600 && (net.Client.State != QuaxelNetConnectionState.Connected || waited < 120) {
+            link.Advance(Quaxel.FixedDeltaSeconds())
+            side.Tick(level, clientEndpoint, start)
+            game.PumpNetwork(world, false)
+            game.Simulate(world, idle, 1)
+            waited++
+        }
+        if net.Client.State != QuaxelNetConnectionState.Connected { return -1 }
+        net.Client.Stats.Corrections = 0
+        net.Client.Stats.MaxCorrectionMeters = 0.0
+        side.Guessed = 0
+        side.Moves = 0
+        vec3 from = game.PlayerPlace.Position
+
+        int [8] keysA = {QuaxelKey.W, QuaxelKey.W, QuaxelKey.D, QuaxelKey.D, QuaxelKey.S, QuaxelKey.S, QuaxelKey.A, QuaxelKey.A}
+        int [8] keysB = {0, QuaxelKey.D, 0, QuaxelKey.S, 0, QuaxelKey.A, 0, QuaxelKey.W}
+        for frame : 0; frame < HellfeatherLoopbackServer.WalkFrames; frame++ {
+            // A frame as the engine runs one: the network, then the step.
+            link.Advance(Quaxel.FixedDeltaSeconds())
+            side.Tick(level, clientEndpoint, start)
+            QuaxelInputState input
+            input.Clear()
+            int leg = (frame / 60) % 8
+            input.Down[keysA[leg]] = true
+            if keysB[leg] != 0 { input.Down[keysB[leg]] = true }
+            if frame % 150 == 75 { game.RequestAction(HellfeatherAction.Dash) }
+            game.PumpNetwork(world, false)
+            game.Simulate(world, input, 1)
+        }
+
+        if net.Client.State != QuaxelNetConnectionState.Connected { return -1 }
+        vec3 now = game.PlayerPlace.Position
+        walked = Math.Hypot(now.X - from.X, now.Z - from.Z)
+        Print("loopback: corrections, worst m, round trip ms, lead ticks, late commands, dashes")
+        Print(net.Client.Stats.Corrections)
+        Print(net.Client.Stats.MaxCorrectionMeters)
+        Print(net.Client.Stats.RoundTripMs)
+        Print(net.Client.Stats.ClientLeadTicks)
+        Print(side.Guessed)
+        Print(side.Dashes)
+        // The link was as asked.
+        float rtt = net.Client.Stats.RoundTripMs
+        if rtt < sim.OneWayLatencyMs * 2.0 - 20.0 || rtt > sim.OneWayLatencyMs * 2.0 + 60.0 { return -1 }
+        return net.Client.Stats.Corrections
+    }
+
+    // Multiplayer.md section 17's link: 150 ms round trip, 2% loss.
+    QuaxelNetSimConfig Lossy()
+    {
+        QuaxelNetSimConfig sim
+        sim.OneWayLatencyMs = 75.0
+        sim.JitterMs = 10.0
+        sim.LossRate = 0.02
+        sim.Seed = (uint32)2026
+        return sim
+    }
+}
+T{
+    HerMovementOverALossyLoopbackNeedsNoCorrections()
+    {
+        HellfeatherLoopbackServer side
+        float walked = 0.0
+        int corrections = HellfeatherLoopbackServer.WalkOver(HellfeatherLoopbackServer.Lossy(), side, walked)
+        // She really went places, the server moved her every step, and
+        // dashed her as she did.
+        T.IsTrue(corrections >= 0)
+        T.IsTrue(walked > 2.0)
+        T.IsTrue(side.Moves >= HellfeatherLoopbackServer.WalkFrames - 2)
+        T.IsTrue(side.Dashes >= 3)
+        T.AreEqual(corrections, 0)
+    }
+
+    // The test above can fail: a server that dashes her shorter than her
+    // client does corrects her, records the divergence in the desync inspector,
+    // and writes a structured JSON diff dump.
+    AServerThatDisagreesCorrectsHer()
+    {
+        string dumpPath = ".duck/loopback-desync-test.json"
+        QuaxelFiles.Remove(dumpPath)
+        HellfeatherLoopbackServer side
+        side.DashScale = 0.5
+        float walked = 0.0
+        int corrections = HellfeatherLoopbackServer.WalkOver(HellfeatherLoopbackServer.Lossy(), side, walked)
+        T.IsTrue(side.Dashes >= 3)
+        T.IsTrue(corrections > 0)
+        uint8 [] dumpBytes
+        T.IsTrue(QuaxelFiles.ReadBytes(dumpPath, dumpBytes))
+        QuaxelJson dumpJson
+        T.IsTrue(dumpJson.Parse(dumpBytes))
+        T.IsTrue(dumpJson.Int(0, "tick", 0) > 0)
+        T.IsTrue(QuaxelFiles.Remove(dumpPath))
+    }
+}
+
+// Two-player loopback server for Phases 3 and 4 of Multiplayer.md section 19:
+// hosts two clients over independent simulated links on one shared level,
+// running authoritative movement, remote snapshot fan-out, BreakEvent
+// replication with chunk hashes, and ChunkSync delta transfers.
+HellfeatherLoopbackDuoServer
+{
+    QuaxelNetServer Server
+    HellfeatherMoveState [] States
+    bool [2] Placed
+    int [2] Moves
+    int [2] Dashes
+    int [2] Guessed
+    uint32 [2] LastActionSeq
+    QuaxelLoopbackLink* LinkA
+    QuaxelLoopbackLink* LinkB
+    QuaxelNetEndpoint EndpointA
+    QuaxelNetEndpoint EndpointB
+    uint32 NextBreakId = 1
+    int BreaksBroadcast
+    int ChunkSyncsStarted
+    int LastBreakChunkX
+    int LastBreakChunkZ
+
+    -int ReadI32(uint8 [256]& buf, int offset)
+    {
+        uint32 v = (uint32)buf[offset]
+        v = v | (((uint32)buf[offset + 1]) << (uint32)8)
+        v = v | (((uint32)buf[offset + 2]) << (uint32)16)
+        v = v | (((uint32)buf[offset + 3]) << (uint32)24)
+        return (int)v
+    }
+
+    -bool ApplyAndBroadcastBreak(QuaxelWorld& levelWorld, HellfeatherGame& level, uint32 tick, uint32 sourceNetId, uint8 actionSeq, QuaxelBreakRequest req)
+    {
+        QuaxelBreakResult br = level.Terrain.ApplyBreak(levelWorld, req)
+        if !br.HitAnything || (br.VoxelsRemoved == 0 && br.TerrainColumnsCarved == 0) { return false }
+        int cx = level.Terrain.ChunkCoordOf(req.Origin.X)
+        int cz = level.Terrain.ChunkCoordOf(req.Origin.Z)
+        LastBreakChunkX = cx
+        LastBreakChunkZ = cz
+        uint64 hashAfter = level.Terrain.HashChunk(levelWorld, cx, cz)
+
+        QuaxelBreakEvent ev
+        ev.BreakId = NextBreakId
+        NextBreakId++
+        ev.Tick = tick
+        ev.SourceNetId = sourceNetId
+        ev.ActionSeq = actionSeq
+        ev.Request = req
+        ev.ChunkHashAfter = hashAfter
+
+        uint8 [256] payload
+        int payloadLen = 0
+        if !QuaxelBreakEventCodec.Encode(ev, payload, payloadLen) { return false }
+        Server.BroadcastReliable(QuaxelPacketKind.BreakEvent, payload, payloadLen)
+        BreaksBroadcast++
+        return true
+    }
+
+    Tick(QuaxelWorld& levelWorld, HellfeatherGame& level, HellfeatherMoveState startA, HellfeatherMoveState startB)
+    {
+        linkA : LinkA
+        linkB : LinkB
+        if !linkA || !linkB { return }
+        while States.Len < 2 {
+            HellfeatherMoveState emptyState
+            States += emptyState
+        }
+        QuaxelPacketOutbox outbox
+        uint32 from = (uint32)0
+        uint8 [1200] buf
+        int length = 0
+        double now = linkA.NowSeconds
+        while linkA.ReceiveAtServer(from, buf, length) { Server.OnDatagram(EndpointA, buf, length, now, outbox) }
+        while linkB.ReceiveAtServer(from, buf, length) { Server.OnDatagram(EndpointB, buf, length, now, outbox) }
+
+        Server.BeginTick()
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        float dashTotal = level.DashSecondsTotal()
+        for p : 0; p < Server.PeerSlotCount(); p++ {
+            if !Server.IsPeerConnectedAt(p) { continue }
+            uint32 clientId = Server.PeerClientIdAt(p)
+            uint32 netId = Server.PeerNetIdAt(p)
+            int idx = clientId == HellfeatherLoopbackDuoServer.ClientAId ? 0 | 1
+
+            QuaxelReliableMessage relMsg
+            while Server.PopReliable(clientId, relMsg) {
+                if relMsg.Kind == QuaxelPacketKind.ChunkSync && relMsg.Length == 8 {
+                    int rcx = ReadI32(relMsg.Data, 0)
+                    int rcz = ReadI32(relMsg.Data, 4)
+                    uint8 [] gzDelta
+                    if level.Terrain.ExportChunkDelta(levelWorld, rcx, rcz, gzDelta) {
+                        uint32 tid = ((uint32)(uint16)(int16)rcx) | (((uint32)(uint16)(int16)rcz) << (uint32)16)
+                        if Server.StartChunkTransfer(clientId, tid, gzDelta) { ChunkSyncsStarted++ }
+                    }
+                }
+            }
+
+            if !Placed[idx] {
+                States[idx] = idx == 0 ? startA | startB
+                Server.SetPeerMoveStateAt(p, States[idx].ToNetMoveState())
+                Placed[idx] = true
+            }
+            QuaxelPlayerCommand cmd
+            bool guessed = false
+            if !Server.GetLastCommandAt(p, cmd, guessed) { continue }
+            if guessed { Guessed[idx]++ }
+            if !guessed && cmd.HasButton(QuaxelCommandButtons.Dash) { Dashes[idx]++ }
+            States[idx] = HellfeatherServerMoves.TakeCommand(States[idx], cmd, guessed, dashTotal)
+            HellfeatherMoveStepResult res = level.Terrain.StepPlayerMove(States[idx], cmd, dt)
+            States[idx] = res.Next
+            Server.SetPeerMoveStateAt(p, States[idx].ToNetMoveState())
+            Moves[idx]++
+
+            if res.DidDashStep {
+                QuaxelBreakRequest dashReq = HellfeatherBreakTable.MakeDash(res.BeforePosition, res.Next.Position, States[idx].DashDirection)
+                ApplyAndBroadcastBreak(levelWorld, level, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), dashReq)
+            }
+            if !guessed && cmd.ActionSeq != LastActionSeq[idx] {
+                LastActionSeq[idx] = cmd.ActionSeq
+                vec3 aimDir = HellfeatherCommandBuilder.AimDirectionFromYaw(cmd.AimYaw)
+                if cmd.HasButton(QuaxelCommandButtons.Ability4) {
+                    float castDist = cmd.AimDistance > (uint16)0 ? Math.Clamp((float)cmd.AimDistance * 0.01, 1.5, 14.0) | 2.5
+                    vec3 targetPos = States[idx].Position + aimDir * castDist
+                    targetPos.Y = level.Terrain.TerrainHeightAt(targetPos.X, targetPos.Z)
+                    QuaxelBreakRequest fbReq = HellfeatherBreakTable.MakeFireballImpact(targetPos, 100, false)
+                    ApplyAndBroadcastBreak(levelWorld, level, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), fbReq)
+                }
+            }
+        }
+        Server.EndTickUdp(now, outbox)
+
+        QuaxelNetEndpoint to
+        while outbox.Pop(to, buf, length) {
+            if to.Equals(EndpointA) { linkA.SendToClient(HellfeatherLoopbackDuoServer.ClientAId, buf, length) }
+            else if to.Equals(EndpointB) { linkB.SendToClient(HellfeatherLoopbackDuoServer.ClientBId, buf, length) }
+        }
+    }
+}
+#{
+    #uint32 ClientAId = 4242
+    #uint32 ClientBId = 4243
+
+    // Multiplayer.md section 17 simulator: 150 ms RTT, 20 ms jitter, 2% loss.
+    QuaxelNetSimConfig Section17Sim(uint32 seed)
+    {
+        QuaxelNetSimConfig sim
+        sim.OneWayLatencyMs = 75.0
+        sim.JitterMs = 20.0
+        sim.LossRate = 0.02
+        sim.Seed = seed
+        return sim
+    }
+}
+T{
+    // Phase 3 of Multiplayer.md section 19: two players over 150 ms RTT / 20 ms
+    // jitter / 2% loss meet the section 17 correction target (0 corrections) and
+    // smoothly interpolate each other's remote avatars without extrapolation snaps.
+    TwoPlayersOverLossyLoopbackMeetCorrectionTargetAndInterpolateSmoothly()
+    {
+        QuaxelLoopbackLink* linkA()
+        QuaxelLoopbackLink* linkB()
+        linkA.Configure(HellfeatherLoopbackDuoServer.Section17Sim((uint32)3001))
+        linkB.Configure(HellfeatherLoopbackDuoServer.Section17Sim((uint32)3002))
+
+        HellfeatherGame level()
+        QuaxelWorld levelWorld()
+        level.GameNetRole = QuaxelNetRole.Server
+        level.PinWorldSeed = true
+        level.WorldSeed = (uint)7
+        T.IsTrue(level.Prepare(levelWorld))
+
+        HellfeatherLoopbackDuoServer side
+        side.LinkA = linkA
+        side.LinkB = linkB
+        side.EndpointA = QuaxelNetEndpoint.LoopbackV4((uint16)40001)
+        side.EndpointB = QuaxelNetEndpoint.LoopbackV4((uint16)40002)
+        side.Server.SnapshotIntervalTicks = 1
+        T.IsTrue(side.Server.EnableSecurity())
+        uint8 [32] serverKey
+        for i : 0; i < 32; i++ { serverKey[i] = side.Server.ServerPublicKey[i] }
+
+        HellfeatherGame gameA()
+        QuaxelWorld worldA()
+        gameA.GameNetRole = QuaxelNetRole.Client
+        gameA.PinWorldSeed = true
+        gameA.WorldSeed = (uint)7
+        gameA.Screen = HellfeatherScreen.Playing
+        T.IsTrue(gameA.Prepare(worldA))
+        gameA.NetClientId = HellfeatherLoopbackDuoServer.ClientAId
+        gameA.Account.LoggedIn = true
+        gameA.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        netA : gameA.OnlineNet
+        netA.Loopback = linkA
+        netA.DesyncDumpPath = ""
+        T.IsTrue(gameA.OnlineClientConnectLoopback(QuaxelNetEndpoint.LoopbackV4((uint16)7777), serverKey))
+
+        HellfeatherGame gameB()
+        QuaxelWorld worldB()
+        gameB.GameNetRole = QuaxelNetRole.Client
+        gameB.PinWorldSeed = true
+        gameB.WorldSeed = (uint)7
+        gameB.Screen = HellfeatherScreen.Playing
+        T.IsTrue(gameB.Prepare(worldB))
+        gameB.NetClientId = HellfeatherLoopbackDuoServer.ClientBId
+        gameB.Account.LoggedIn = true
+        gameB.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        netB : gameB.OnlineNet
+        netB.Loopback = linkB
+        netB.DesyncDumpPath = ""
+        T.IsTrue(gameB.OnlineClientConnectLoopback(QuaxelNetEndpoint.LoopbackV4((uint16)7777), serverKey))
+
+        HellfeatherMoveState startA = gameA.CaptureMoveState(worldA, 0)
+        HellfeatherMoveState startB = gameB.CaptureMoveState(worldB, 0)
+
+        QuaxelInputState idle
+        idle.Clear()
+        int waited = 0
+        while waited < 600 && (netA.Client.State != QuaxelNetConnectionState.Connected || netB.Client.State != QuaxelNetConnectionState.Connected || waited < 150) {
+            linkA.Advance(Quaxel.FixedDeltaSeconds())
+            linkB.Advance(Quaxel.FixedDeltaSeconds())
+            side.Tick(levelWorld, level, startA, startB)
+            gameA.PumpNetwork(worldA, false)
+            gameB.PumpNetwork(worldB, false)
+            gameA.Simulate(worldA, idle, 1)
+            gameB.Simulate(worldB, idle, 1)
+            waited++
+        }
+        T.AreEqual(netA.Client.State, QuaxelNetConnectionState.Connected)
+        T.AreEqual(netB.Client.State, QuaxelNetConnectionState.Connected)
+        netA.Client.Stats.Corrections = 0
+        netB.Client.Stats.Corrections = 0
+        netA.Desync.Reset()
+        netB.Desync.Reset()
+        side.Guessed[0] = 0
+        side.Guessed[1] = 0
+
+        float totalDistA = 0.0
+        float totalDistB = 0.0
+        vec3 prevA = gameA.PlayerPlace.Position
+        vec3 prevB = gameB.PlayerPlace.Position
+        int [8] keysA1 = {QuaxelKey.W, QuaxelKey.W, QuaxelKey.D, QuaxelKey.D, QuaxelKey.S, QuaxelKey.S, QuaxelKey.A, QuaxelKey.A}
+        int [8] keysA2 = {0, QuaxelKey.D, 0, QuaxelKey.S, 0, QuaxelKey.A, 0, QuaxelKey.W}
+        int [8] keysB1 = {QuaxelKey.S, QuaxelKey.S, QuaxelKey.A, QuaxelKey.A, QuaxelKey.W, QuaxelKey.W, QuaxelKey.D, QuaxelKey.D}
+        int [8] keysB2 = {0, QuaxelKey.A, 0, QuaxelKey.W, 0, QuaxelKey.D, 0, QuaxelKey.S}
+        int remoteExtrapolationsA = 0
+        int remoteExtrapolationsB = 0
+        int remoteSamplesA = 0
+        int remoteSamplesB = 0
+
+        for frame : 0; frame < 900; frame++ {
+            linkA.Advance(Quaxel.FixedDeltaSeconds())
+            linkB.Advance(Quaxel.FixedDeltaSeconds())
+            side.Tick(levelWorld, level, startA, startB)
+
+            int leg = (frame / 60) % 8
+            QuaxelInputState inA
+            inA.Clear()
+            inA.Down[keysA1[leg]] = true
+            if keysA2[leg] != 0 { inA.Down[keysA2[leg]] = true }
+            if frame % 150 == 60 { gameA.RequestAction(HellfeatherAction.Dash) }
+
+            QuaxelInputState inB
+            inB.Clear()
+            inB.Down[keysB1[leg]] = true
+            if keysB2[leg] != 0 { inB.Down[keysB2[leg]] = true }
+            if frame % 150 == 90 { gameB.RequestAction(HellfeatherAction.Dash) }
+
+            gameA.PumpNetwork(worldA, false)
+            gameB.PumpNetwork(worldB, false)
+            gameA.Simulate(worldA, inA, 1)
+            gameB.Simulate(worldB, inB, 1)
+            totalDistA += Math.Hypot(gameA.PlayerPlace.Position.X - prevA.X, gameA.PlayerPlace.Position.Z - prevA.Z)
+            totalDistB += Math.Hypot(gameB.PlayerPlace.Position.X - prevB.X, gameB.PlayerPlace.Position.Z - prevB.Z)
+            prevA = gameA.PlayerPlace.Position
+            prevB = gameB.PlayerPlace.Position
+
+            // Sample remote interpolation after initial buffer warmup (frame >= 30).
+            if frame >= 30 {
+                if netA.Client.RemoteEntities.RemoteCount() > 0 {
+                    uint32 remId = netA.Client.RemoteEntities.RemoteNetIdAt(0)
+                    QuaxelRemotePose pose = netA.Client.RemoteEntities.EvaluateRemote(remId, linkA.NowSeconds)
+                    if pose.Valid {
+                        remoteSamplesA++
+                        if pose.Extrapolated { remoteExtrapolationsA++ }
+                    }
+                }
+                if netB.Client.RemoteEntities.RemoteCount() > 0 {
+                    uint32 remId = netB.Client.RemoteEntities.RemoteNetIdAt(0)
+                    QuaxelRemotePose pose = netB.Client.RemoteEntities.EvaluateRemote(remId, linkB.NowSeconds)
+                    if pose.Valid {
+                        remoteSamplesB++
+                        if pose.Extrapolated { remoteExtrapolationsB++ }
+                    }
+                }
+            }
+        }
+
+        Print("duo move: corrA, maxErrA, rttA, leadA, guessedA, corrB, guessedB, remSampA, remExtA, remSampB, remExtB")
+        Print(netA.Client.Stats.Corrections)
+        Print(netA.Client.Stats.MaxCorrectionMeters)
+        Print(netA.Client.Stats.RoundTripMs)
+        Print(netA.Client.Stats.ClientLeadTicks)
+        Print(side.Guessed[0])
+        Print(netB.Client.Stats.Corrections)
+        Print(side.Guessed[1])
+        Print(remoteSamplesA)
+        Print(remoteExtrapolationsA)
+        Print(remoteSamplesB)
+        Print(remoteExtrapolationsB)
+        QuaxelDesyncEntry firstDesync
+        if netA.Desync.TryGetRecent(0, firstDesync) {
+            Print("latest desync A: " + netA.Desync.FormatEntry(firstDesync))
+        }
+
+        T.IsTrue(totalDistA > 10.0)
+        T.IsTrue(totalDistB > 10.0)
+        T.IsTrue(side.Dashes[0] >= 3)
+        T.IsTrue(side.Dashes[1] >= 3)
+        // Section 17 target: 0 corrections for both local players.
+        T.AreEqual(netA.Client.Stats.Corrections, 0)
+        T.AreEqual(netB.Client.Stats.Corrections, 0)
+        // Both clients saw and interpolated each other with zero extrapolation snaps.
+        T.IsTrue(remoteSamplesA > 200)
+        T.IsTrue(remoteSamplesB > 200)
+        T.AreEqual(remoteExtrapolationsA, 0)
+        T.AreEqual(remoteExtrapolationsB, 0)
+    }
+
+    // Phase 4 of Multiplayer.md section 19: two loopback clients over a lossy
+    // 150 ms / 20 ms jitter / 2% loss link trigger overlapping breaks in the same
+    // chunk (dashing and casting Fireball into the same spot) and converge to
+    // identical terrain chunk hashes with the server.
+    TwoClientsSimultaneousBreaksConvergeToIdenticalTerrain()
+    {
+        QuaxelLoopbackLink* linkA()
+        QuaxelLoopbackLink* linkB()
+        linkA.Configure(HellfeatherLoopbackDuoServer.Section17Sim((uint32)4001))
+        linkB.Configure(HellfeatherLoopbackDuoServer.Section17Sim((uint32)4002))
+
+        HellfeatherGame level()
+        QuaxelWorld levelWorld()
+        level.GameNetRole = QuaxelNetRole.Server
+        level.PinWorldSeed = true
+        level.WorldSeed = (uint)7
+        T.IsTrue(level.Prepare(levelWorld))
+
+        HellfeatherLoopbackDuoServer side
+        side.LinkA = linkA
+        side.LinkB = linkB
+        side.EndpointA = QuaxelNetEndpoint.LoopbackV4((uint16)40011)
+        side.EndpointB = QuaxelNetEndpoint.LoopbackV4((uint16)40012)
+        side.Server.SnapshotIntervalTicks = 1
+        T.IsTrue(side.Server.EnableSecurity())
+        uint8 [32] serverKey
+        for i : 0; i < 32; i++ { serverKey[i] = side.Server.ServerPublicKey[i] }
+
+        HellfeatherGame gameA()
+        QuaxelWorld worldA()
+        gameA.GameNetRole = QuaxelNetRole.Client
+        gameA.PinWorldSeed = true
+        gameA.WorldSeed = (uint)7
+        gameA.Screen = HellfeatherScreen.Playing
+        T.IsTrue(gameA.Prepare(worldA))
+        gameA.NetClientId = HellfeatherLoopbackDuoServer.ClientAId
+        gameA.Account.LoggedIn = true
+        gameA.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        gameA.Actions.Slots.Known[HellfeatherAction.Fireball] = true
+        netA : gameA.OnlineNet
+        netA.Loopback = linkA
+        netA.DesyncDumpPath = ""
+        T.IsTrue(gameA.OnlineClientConnectLoopback(QuaxelNetEndpoint.LoopbackV4((uint16)7777), serverKey))
+
+        HellfeatherGame gameB()
+        QuaxelWorld worldB()
+        gameB.GameNetRole = QuaxelNetRole.Client
+        gameB.PinWorldSeed = true
+        gameB.WorldSeed = (uint)7
+        gameB.Screen = HellfeatherScreen.Playing
+        T.IsTrue(gameB.Prepare(worldB))
+        gameB.NetClientId = HellfeatherLoopbackDuoServer.ClientBId
+        gameB.Account.LoggedIn = true
+        gameB.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        gameB.Actions.Slots.Known[HellfeatherAction.Fireball] = true
+        netB : gameB.OnlineNet
+        netB.Loopback = linkB
+        netB.DesyncDumpPath = ""
+        T.IsTrue(gameB.OnlineClientConnectLoopback(QuaxelNetEndpoint.LoopbackV4((uint16)7777), serverKey))
+
+        HellfeatherMoveState startA = gameA.CaptureMoveState(worldA, 0)
+        HellfeatherMoveState startB = gameB.CaptureMoveState(worldB, 0)
+
+        // Settle connections first.
+        QuaxelInputState idle
+        idle.Clear()
+        int waited = 0
+        while waited < 600 && (netA.Client.State != QuaxelNetConnectionState.Connected || netB.Client.State != QuaxelNetConnectionState.Connected || waited < 120) {
+            linkA.Advance(Quaxel.FixedDeltaSeconds())
+            linkB.Advance(Quaxel.FixedDeltaSeconds())
+            side.Tick(levelWorld, level, startA, startB)
+            gameA.PumpNetwork(worldA, false)
+            gameB.PumpNetwork(worldB, false)
+            gameA.Simulate(worldA, idle, 1)
+            gameB.Simulate(worldB, idle, 1)
+            waited++
+        }
+        T.AreEqual(netA.Client.State, QuaxelNetConnectionState.Connected)
+        T.AreEqual(netB.Client.State, QuaxelNetConnectionState.Connected)
+
+        // Both clients dash forward and fire overlapping Fireball breaks into
+        // the same target chunk (at 12 m ahead, matching Step.dk's Fireball
+        // AimDistance) while the server validates, broadcasts BreakEvents, and
+        // serves ChunkSync deltas on any hash mismatch.
+        vec3 basePos = gameA.PlayerPlace.Position
+        vec3 aimDir = vec3(0.0, 0.0, 1.0)
+        vec3 impactPos = basePos + aimDir * 12.0
+        impactPos.Y = level.Terrain.TerrainHeightAt(impactPos.X, impactPos.Z)
+        int cx = level.Terrain.ChunkCoordOf(impactPos.X)
+        int cz = level.Terrain.ChunkCoordOf(impactPos.Z)
+        uint64 hashBefore = level.Terrain.HashChunk(levelWorld, cx, cz)
+        T.AreEqual(gameA.Terrain.HashChunk(worldA, cx, cz), hashBefore)
+        T.AreEqual(gameB.Terrain.HashChunk(worldB, cx, cz), hashBefore)
+
+        for frame : 0; frame < 300; frame++ {
+            linkA.Advance(Quaxel.FixedDeltaSeconds())
+            linkB.Advance(Quaxel.FixedDeltaSeconds())
+            side.Tick(levelWorld, level, startA, startB)
+
+            QuaxelInputState inA
+            inA.Clear()
+            QuaxelInputState inB
+            inB.Clear()
+            if frame == 10 {
+                inA.Down[QuaxelKey.S] = true
+                inB.Down[QuaxelKey.S] = true
+                gameA.RequestAction(HellfeatherAction.Dash)
+                gameB.RequestAction(HellfeatherAction.Dash)
+            }
+            if frame == 20 {
+                inA.Down[QuaxelKey.S] = true
+                // Zero mana prevents spawning a delayed offline Fireball projectile
+                // while CommandBuilder still transmits Ability4 to the server.
+                gameA.PlayerMana = 0
+                QuaxelBreakRequest reqA = HellfeatherBreakTable.MakeFireballImpact(impactPos + vec3(0.3, 0.0, 0.0), 100, false)
+                gameA.ApplyWorldBreak(worldA, reqA)
+                gameA.RequestAction(HellfeatherAction.Fireball)
+            }
+            if frame == 22 {
+                inB.Down[QuaxelKey.S] = true
+                gameB.PlayerMana = 0
+                QuaxelBreakRequest reqB = HellfeatherBreakTable.MakeFireballImpact(impactPos + vec3(-0.3, 0.0, 0.0), 100, false)
+                gameB.ApplyWorldBreak(worldB, reqB)
+                gameB.RequestAction(HellfeatherAction.Fireball)
+            }
+
+            gameA.PumpNetwork(worldA, false)
+            gameB.PumpNetwork(worldB, false)
+            gameA.Simulate(worldA, inA, 1)
+            gameB.Simulate(worldB, inB, 1)
+        }
+
+        int finalCx = side.LastBreakChunkX
+        int finalCz = side.LastBreakChunkZ
+        uint64 hashServer = level.Terrain.HashChunk(levelWorld, finalCx, finalCz)
+        uint64 hashA = gameA.Terrain.HashChunk(worldA, finalCx, finalCz)
+        uint64 hashB = gameB.Terrain.HashChunk(worldB, finalCx, finalCz)
+
+        Print("duo breaks: broadcast, syncs, repA, syncA, matchA, repB, syncB, matchB, cx, cz, finalCx, finalCz")
+        Print(side.BreaksBroadcast)
+        Print(side.ChunkSyncsStarted)
+        Print(netA.ReplicatedBreaksApplied)
+        Print(netA.ChunkResyncsApplied)
+        Print(netA.BreakHashMatches)
+        Print(netB.ReplicatedBreaksApplied)
+        Print(netB.ChunkResyncsApplied)
+        Print(netB.BreakHashMatches)
+        Print(cx)
+        Print(cz)
+        Print(finalCx)
+        Print(finalCz)
+
+        T.IsTrue(side.BreaksBroadcast > 0)
+        // Both clients received/applied replicated breaks or resynced chunks,
+        // and all three worlds converged to the exact same chunk hash.
+        T.IsTrue(netA.ReplicatedBreaksApplied + netA.ChunkResyncsApplied > 0)
+        T.IsTrue(netB.ReplicatedBreaksApplied + netB.ChunkResyncsApplied > 0)
+        T.AreEqual(hashA, hashServer)
+        T.AreEqual(hashB, hashServer)
+    }
+
+    // Phase 8: server-scheduled knockback & slow applied at StartTick = serverTick + lead + 2
+    // over 150 ms RTT + 20 ms jitter + 2% loss executes identically on client & server
+    // with ZERO reconciliation corrections.
+    ScheduledKnockbackAndSlowAt150MsRttNeedsZeroCorrections()
+    {
+        QuaxelWorld serverWorld()
+        HellfeatherGame serverLevel()
+        serverLevel.PinWorldSeed = true
+        serverLevel.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(serverLevel.Prepare(serverWorld))
+
+        QuaxelLoopbackLink* link()
+        link.Configure(HellfeatherLoopbackServer.Lossy())
+        QuaxelNetServer netServer
+        netServer.SnapshotIntervalTicks = 1
+        T.IsTrue(netServer.EnableSecurity())
+        uint8 [32] srvPub = netServer.ServerPublicKey
+        QuaxelNetEndpoint srvEp = QuaxelNetEndpoint.LoopbackV4((uint16)7777)
+        QuaxelNetEndpoint cliEp = QuaxelNetEndpoint.LoopbackV4((uint16)42001)
+
+        QuaxelWorld clientWorld()
+        HellfeatherGame clientGame()
+        clientGame.PinWorldSeed = true
+        clientGame.WorldSeed = (uint)7
+        clientGame.GameNetRole = QuaxelNetRole.Client
+        clientGame.Screen = HellfeatherScreen.Playing
+        clientGame.NetClientId = (uint32)1
+        clientGame.NetClientIdGiven = true
+        T.IsTrue(clientGame.Prepare(clientWorld))
+        clientGame.Account.LoggedIn = true
+        net : clientGame.OnlineNet
+        net.Loopback = link
+        T.IsTrue(clientGame.OnlineClientConnectLoopback(srvEp, srvPub))
+
+        HellfeatherMoveState srvState = clientGame.CaptureMoveState(clientWorld, 0)
+        QuaxelScheduledEffectQueue srvEffects
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        QuaxelInputState idle
+        idle.Clear()
+
+        // Warm up connection + clock lead over 150 ms RTT + 2% loss (same as WalkOver).
+        for w : 0; w < 120; w++ {
+            link.Advance(Quaxel.FixedDeltaSeconds())
+            QuaxelPacketOutbox out
+            uint32 f = (uint32)0
+            uint8 [1200] b
+            int l = 0
+            while link.ReceiveAtServer(f, b, l) { netServer.OnDatagram(cliEp, b, l, link.NowSeconds, out) }
+            netServer.BeginTick()
+            if netServer.PeerSlotCount() > 0 && netServer.IsPeerConnectedAt(0) {
+                QuaxelPlayerCommand cmd
+                bool guessed = false
+                if netServer.GetLastCommandAt(0, cmd, guessed) {
+                    srvState = HellfeatherServerMoves.TakeCommand(srvState, cmd, guessed, serverLevel.DashSecondsTotal())
+                    HellfeatherMoveStepResult res = serverLevel.Terrain.StepPlayerMove(srvState, cmd, dt)
+                    srvState = res.Next
+                    netServer.SetPeerMoveStateAt(0, srvState.ToNetMoveState())
+                }
+            }
+            netServer.EndTickUdp(link.NowSeconds, out)
+            QuaxelNetEndpoint to
+            while out.Pop(to, b, l) { link.SendToClient((uint32)1, b, l) }
+            clientGame.PumpNetwork(clientWorld, false)
+            clientGame.Simulate(clientWorld, idle, 1)
+        }
+        T.AreEqual(net.Client.State, QuaxelNetConnectionState.Connected)
+        net.Client.Stats.Corrections = 0
+        net.Client.Stats.MaxCorrectionMeters = 0.0
+
+        bool scheduled = false
+        QuaxelInputState inState
+
+        for frame : 0; frame < 180; frame++ {
+            link.Advance(Quaxel.FixedDeltaSeconds())
+            QuaxelPacketOutbox out
+            uint32 f = (uint32)0
+            uint8 [1200] b
+            int l = 0
+            while link.ReceiveAtServer(f, b, l) { netServer.OnDatagram(cliEp, b, l, link.NowSeconds, out) }
+            netServer.BeginTick()
+
+            if frame == 30 && !scheduled {
+                scheduled = true
+                // Schedule knockback + slow 25 ticks ahead of client's current tick (> 150 ms RTT + loss)
+                // so the reliable packet arrives before the client predicts StartTick.
+                uint32 startTick = clientGame.CurrentTick + (uint32)25
+                QuaxelScheduledEffect kb
+                kb.Kind = QuaxelScheduledEffectKind.Knockback
+                kb.TargetNetId = net.Client.LocalNetId
+                kb.StartTick = startTick
+                kb.EndTick = startTick + (uint32)1
+                kb.Amount = 5.0
+                kb.Vector = vec3(1.0, 0.0, 0.0)
+                srvEffects.Add(kb)
+                uint8 [256] sbuf
+                int slen = 0
+                T.IsTrue(QuaxelCoopCodec.EncodeScheduledEffect(kb, sbuf, slen))
+                netServer.SendReliable((uint32)1, QuaxelPacketKind.ScheduledEffect, sbuf, slen)
+
+                QuaxelScheduledEffect sl
+                sl.Kind = QuaxelScheduledEffectKind.Slow
+                sl.TargetNetId = net.Client.LocalNetId
+                sl.StartTick = startTick
+                sl.EndTick = startTick + (uint32)30
+                sl.Amount = 50.0
+                srvEffects.Add(sl)
+                T.IsTrue(QuaxelCoopCodec.EncodeScheduledEffect(sl, sbuf, slen))
+                netServer.SendReliable((uint32)1, QuaxelPacketKind.ScheduledEffect, sbuf, slen)
+
+                // A pull, landing as she runs slowed.
+                QuaxelScheduledEffect pull
+                pull.Kind = QuaxelScheduledEffectKind.Shove
+                pull.TargetNetId = net.Client.LocalNetId
+                pull.StartTick = startTick + (uint32)10
+                pull.EndTick = pull.StartTick + (uint32)1
+                pull.Vector = vec3(-1.5, 0.0, 0.75)
+                srvEffects.Add(pull)
+                T.IsTrue(QuaxelCoopCodec.EncodeScheduledEffect(pull, sbuf, slen))
+                netServer.SendReliable((uint32)1, QuaxelPacketKind.ScheduledEffect, sbuf, slen)
+            }
+
+            if netServer.PeerSlotCount() > 0 && netServer.IsPeerConnectedAt(0) {
+                QuaxelPlayerCommand cmd
+                bool guessed = false
+                if netServer.GetLastCommandAt(0, cmd, guessed) {
+                    srvState = HellfeatherServerMoves.TakeCommand(srvState, cmd, guessed, serverLevel.DashSecondsTotal())
+                    float baseMax = srvState.MaxSpeed
+                    bool baseHeld = srvState.Held
+                    if srvEffects.Count() > 0 {
+                        srvState = HellfeatherServerMoves.ApplyScheduledEffects(srvState, srvEffects, cmd.Tick)
+                        srvEffects.PruneBefore(cmd.Tick)
+                    }
+                    HellfeatherMoveStepResult res = serverLevel.Terrain.StepPlayerMove(srvState, cmd, dt)
+                    srvState = res.Next
+                    srvState.MaxSpeed = baseMax
+                    srvState.Held = baseHeld
+                    netServer.SetPeerMoveStateAt(0, srvState.ToNetMoveState())
+                }
+            }
+
+            netServer.EndTickUdp(link.NowSeconds, out)
+            QuaxelNetEndpoint to
+            while out.Pop(to, b, l) { link.SendToClient((uint32)1, b, l) }
+
+            inState.Clear()
+            inState.Down[QuaxelKey.S] = true
+            clientGame.PumpNetwork(clientWorld, false)
+            clientGame.Simulate(clientWorld, inState, 1)
+        }
+
+        T.AreEqual(net.CoopScheduledEffectsReceived, 3)
+        // Both sides applied the scheduled knockback, slow & pull on the exact same tick -> ZERO corrections!
+        T.AreEqual(net.Client.Stats.Corrections, 0)
+    }
+
+    // Phase 10 (Multiplayer.md §10.4 & §19): two real loopback clients at 150 ms RTT + 2% loss
+    // push the same gameplay crate; ownership moves smoothly with 0 visual snaps; a standable
+    // bridge stays server-owned; impossible states from a client are rejected, corrected, flagged,
+    // and escalated to Server fallback.
+    TwoLoopbackClientsPushSameCrateWithSmoothHandoverAndTamperRejection()
+    {
+        QuaxelWorld serverWorld()
+        HellfeatherGame serverLevel()
+        serverLevel.PinWorldSeed = true
+        serverLevel.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(serverLevel.Prepare(serverWorld))
+
+        QuaxelLoopbackLink* linkA()
+        QuaxelLoopbackLink* linkB()
+        QuaxelNetSimConfig simA = HellfeatherLoopbackServer.Lossy()
+        QuaxelNetSimConfig simB = HellfeatherLoopbackServer.Lossy()
+        simB.Seed = (uint32)3037
+        linkA.Configure(simA)
+        linkB.Configure(simB)
+
+        QuaxelNetServer netServer
+        netServer.SnapshotIntervalTicks = 1
+        T.IsTrue(netServer.EnableSecurity())
+        uint8 [32] srvPub = netServer.ServerPublicKey
+        QuaxelNetEndpoint srvEp = QuaxelNetEndpoint.LoopbackV4((uint16)7777)
+        QuaxelNetEndpoint epA = QuaxelNetEndpoint.LoopbackV4((uint16)43001)
+        QuaxelNetEndpoint epB = QuaxelNetEndpoint.LoopbackV4((uint16)43002)
+
+        QuaxelWorld worldA()
+        HellfeatherGame gameA()
+        gameA.PinWorldSeed = true
+        gameA.WorldSeed = (uint)7
+        gameA.GameNetRole = QuaxelNetRole.Client
+        gameA.Screen = HellfeatherScreen.Playing
+        gameA.NetClientId = (uint32)1
+        gameA.NetClientIdGiven = true
+        T.IsTrue(gameA.Prepare(worldA))
+        gameA.Account.LoggedIn = true
+        netA : gameA.OnlineNet
+        netA.Loopback = linkA
+        T.IsTrue(gameA.OnlineClientConnectLoopback(srvEp, srvPub))
+
+        QuaxelWorld worldB()
+        HellfeatherGame gameB()
+        gameB.PinWorldSeed = true
+        gameB.WorldSeed = (uint)7
+        gameB.GameNetRole = QuaxelNetRole.Client
+        gameB.Screen = HellfeatherScreen.Playing
+        gameB.NetClientId = (uint32)2
+        gameB.NetClientIdGiven = true
+        T.IsTrue(gameB.Prepare(worldB))
+        gameB.Account.LoggedIn = true
+        netB : gameB.OnlineNet
+        netB.Loopback = linkB
+        T.IsTrue(gameB.OnlineClientConnectLoopback(srvEp, srvPub))
+
+        HellfeatherMoveState stateA = gameA.CaptureMoveState(worldA, 0)
+        HellfeatherMoveState stateB = gameB.CaptureMoveState(worldB, 0)
+        QuaxelServerGameplayBodies srvBodies
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        QuaxelInputState idle
+        idle.Clear()
+
+        // Warm up both connections over 150 ms RTT + 2% loss.
+        for w : 0; w < 120; w++ {
+            linkA.Advance(Quaxel.FixedDeltaSeconds())
+            linkB.Advance(Quaxel.FixedDeltaSeconds())
+            QuaxelPacketOutbox out
+            uint32 f = (uint32)0
+            uint8 [1200] b
+            int l = 0
+            while linkA.ReceiveAtServer(f, b, l) { netServer.OnDatagram(epA, b, l, linkA.NowSeconds, out) }
+            while linkB.ReceiveAtServer(f, b, l) { netServer.OnDatagram(epB, b, l, linkB.NowSeconds, out) }
+            netServer.BeginTick()
+            int slotA = netServer.FindPeerSlot((uint32)1)
+            int slotB = netServer.FindPeerSlot((uint32)2)
+            if slotA >= 0 && netServer.IsPeerConnectedAt(slotA) {
+                QuaxelPlayerCommand cmdA
+                bool gA = false
+                if netServer.GetLastCommandAt(slotA, cmdA, gA) {
+                    stateA = HellfeatherServerMoves.TakeCommand(stateA, cmdA, gA, serverLevel.DashSecondsTotal())
+                    HellfeatherMoveStepResult resA = serverLevel.Terrain.StepPlayerMove(stateA, cmdA, dt)
+                    stateA = resA.Next
+                    netServer.SetPeerMoveStateAt(slotA, stateA.ToNetMoveState())
+                }
+            }
+            if slotB >= 0 && netServer.IsPeerConnectedAt(slotB) {
+                QuaxelPlayerCommand cmdB
+                bool gB = false
+                if netServer.GetLastCommandAt(slotB, cmdB, gB) {
+                    stateB = HellfeatherServerMoves.TakeCommand(stateB, cmdB, gB, serverLevel.DashSecondsTotal())
+                    HellfeatherMoveStepResult resB = serverLevel.Terrain.StepPlayerMove(stateB, cmdB, dt)
+                    stateB = resB.Next
+                    netServer.SetPeerMoveStateAt(slotB, stateB.ToNetMoveState())
+                }
+            }
+            netServer.EndTickUdp(linkA.NowSeconds, out)
+            QuaxelNetEndpoint to
+            while out.Pop(to, b, l) {
+                if to.Equals(epA) { linkA.SendToClient((uint32)1, b, l) }
+                else if to.Equals(epB) { linkB.SendToClient((uint32)2, b, l) }
+            }
+            gameA.PumpNetwork(worldA, false)
+            gameB.PumpNetwork(worldB, false)
+            gameA.Simulate(worldA, idle, 1)
+            gameB.Simulate(worldB, idle, 1)
+        }
+        T.AreEqual(netA.Client.State, QuaxelNetConnectionState.Connected)
+        T.AreEqual(netB.Client.State, QuaxelNetConnectionState.Connected)
+
+        // Register a pushable crate right in front of the players and a standable bridge nearby.
+        vec3 cratePos = stateA.Position + vec3(0.95, 0.0, 0.0)
+        cratePos.Y = serverLevel.Terrain.GroundY(cratePos.X, cratePos.Z) + 0.35
+        QuaxelBodyNetState crateInit
+        crateInit.NetId = (uint32)70001
+        crateInit.Tick = netServer.ServerTick
+        crateInit.Position = cratePos
+        crateInit.Sleeping = true
+        T.IsTrue(srvBodies.RegisterBodyWithKind((uint32)70001, QuaxelGameplayBodyKind.Crate, vec3(0.35, 0.35, 0.35), crateInit, false))
+
+        vec3 bridgePos = stateA.Position + vec3(0.0, 0.0, 4.0)
+        bridgePos.Y = serverLevel.Terrain.GroundY(bridgePos.X, bridgePos.Z) + 0.25
+        QuaxelBodyNetState bridgeInit
+        bridgeInit.NetId = (uint32)70002
+        bridgeInit.Tick = netServer.ServerTick
+        bridgeInit.Position = bridgePos
+        bridgeInit.Sleeping = true
+        T.IsTrue(srvBodies.RegisterBodyWithKind((uint32)70002, QuaxelGameplayBodyKind.Bridge, vec3(1.2, 0.25, 1.2), bridgeInit, true))
+
+        for bi : 0; bi < (int)srvBodies.Bodies.Len; bi++ {
+            QuaxelBodyOwnerChange initOc
+            T.IsTrue(srvBodies.BuildOwnerChangeSnapshot(bi, netServer.ServerTick, initOc))
+            uint8 [256] ocBuf
+            int ocLen = QuaxelBodyNetCodec.EncodeOwnerChange(initOc, ocBuf)
+            T.IsTrue(ocLen > 0)
+            netServer.SendReliable((uint32)1, QuaxelPacketKind.BodyOwnerChange, ocBuf, ocLen)
+            netServer.SendReliable((uint32)2, QuaxelPacketKind.BodyOwnerChange, ocBuf, ocLen)
+        }
+
+        bool sawOwnerA = false
+        bool sawOwnerB = false
+        QuaxelInputState inA
+        QuaxelInputState inB
+
+        // Run 240 ticks (4 s): Phase 1 Client A pushes crate east; Phase 2 Client A backs off and Client B pushes crate.
+        for frame : 0; frame < 240; frame++ {
+            linkA.Advance(Quaxel.FixedDeltaSeconds())
+            linkB.Advance(Quaxel.FixedDeltaSeconds())
+            QuaxelPacketOutbox out
+            uint32 f = (uint32)0
+            uint8 [1200] b
+            int l = 0
+            while linkA.ReceiveAtServer(f, b, l) { netServer.OnDatagram(epA, b, l, linkA.NowSeconds, out) }
+            while linkB.ReceiveAtServer(f, b, l) { netServer.OnDatagram(epB, b, l, linkB.NowSeconds, out) }
+            netServer.BeginTick()
+
+            int slotA = netServer.FindPeerSlot((uint32)1)
+            int slotB = netServer.FindPeerSlot((uint32)2)
+            // Drain reliable BodyWitness reports and unreliable BodyState batches from both clients.
+            for pIdx : 0; pIdx < 2; pIdx++ {
+                int s = pIdx == 0 ? slotA | slotB
+                uint32 cid = pIdx == 0 ? (uint32)1 | (uint32)2
+                vec3 pPos = pIdx == 0 ? stateA.Position | stateB.Position
+                if s < 0 { continue }
+                QuaxelReliableMessage rel
+                while netServer.PopReliable(cid, rel) {
+                    if rel.Kind == QuaxelPacketKind.BodyWitness {
+                        QuaxelBodyWitnessReport wr
+                        if QuaxelBodyNetCodec.DecodeWitnessReport(rel.Data, rel.Length, cid, wr) {
+                            bool dummyFlag = false
+                            srvBodies.SubmitWitness(wr, dummyFlag)
+                        }
+                    }
+                }
+                QuaxelBodyStateBatchPacket inBatch
+                if netServer.ConsumePeerBodyBatch(s, inBatch) {
+                    QuaxelBodyStateBatchPacket corrBatch
+                    corrBatch.ServerTick = netServer.ServerTick
+                    corrBatch.Origin = pPos
+                    corrBatch.Count = 0
+                    for bi : 0; bi < inBatch.Count; bi++ {
+                        QuaxelBodyNetState st = inBatch.Bodies[bi].ToNetState()
+                        int bIdx = srvBodies.FindBodyIndex(st.NetId)
+                        if bIdx < 0 { continue }
+                        float gy = serverLevel.Terrain.GroundY(st.Position.X, st.Position.Z)
+                        bool blocked = serverLevel.Terrain.CircleBlocked(st.Position.X, st.Position.Z, 0.25)
+                        bool nearOwner = Math.Hypot(pPos.X - st.Position.X, pPos.Z - st.Position.Z) <= 2.2
+                        bool wakeOk = srvBodies.IsWakeAuthorized(bIdx, st.Tick, nearOwner)
+                        bool corr = false
+                        bool fb = false
+                        QuaxelBodyNetState lastValid
+                        if !srvBodies.SubmitOwnerUpdate(cid, st, blocked, gy, wakeOk, corr, lastValid, fb) && corr && corrBatch.Count < 24 {
+                            corrBatch.Bodies[corrBatch.Count] = QuaxelBodyWireState.FromNetState(lastValid, true)
+                            corrBatch.Count++
+                        }
+                    }
+                    if corrBatch.Count > 0 { netServer.SendBodyStateBatchUdp(cid, corrBatch, linkA.NowSeconds, out) }
+                }
+            }
+
+            if slotA >= 0 {
+                QuaxelPlayerCommand cmdA
+                bool gA = false
+                if netServer.GetLastCommandAt(slotA, cmdA, gA) {
+                    stateA = HellfeatherServerMoves.TakeCommand(stateA, cmdA, gA, serverLevel.DashSecondsTotal())
+                    HellfeatherMoveStepResult resA = serverLevel.Terrain.StepPlayerMove(stateA, cmdA, dt)
+                    stateA = resA.Next
+                    netServer.SetPeerMoveStateAt(slotA, stateA.ToNetMoveState())
+                }
+            }
+            if slotB >= 0 {
+                QuaxelPlayerCommand cmdB
+                bool gB = false
+                if netServer.GetLastCommandAt(slotB, cmdB, gB) {
+                    stateB = HellfeatherServerMoves.TakeCommand(stateB, cmdB, gB, serverLevel.DashSecondsTotal())
+                    HellfeatherMoveStepResult resB = serverLevel.Terrain.StepPlayerMove(stateB, cmdB, dt)
+                    stateB = resB.Next
+                    netServer.SetPeerMoveStateAt(slotB, stateB.ToNetMoveState())
+                }
+            }
+
+            // Ownership hysteresis & 20 Hz BodyState relay across both clients.
+            for bi : 0; bi < (int)srvBodies.Bodies.Len; bi++ {
+                vec3 bp = srvBodies.Bodies[bi].ValidatedState.Position
+                float dA = Math.Hypot(stateA.Position.X - bp.X, stateA.Position.Z - bp.Z)
+                float dB = Math.Hypot(stateB.Position.X - bp.X, stateB.Position.Z - bp.Z)
+                float reach = 1.4
+                uint32 curOwner = srvBodies.Bodies[bi].OwnerKind == QuaxelBodyOwnerKind.Client ? srvBodies.Bodies[bi].OwnerClientId | (uint32)0
+                bool ownerContact = (curOwner == (uint32)1 && dA <= reach) || (curOwner == (uint32)2 && dB <= reach)
+                uint32 candidate = (uint32)0
+                if curOwner == (uint32)1 && dB <= reach { candidate = (uint32)2 }
+                else if curOwner == (uint32)2 && dA <= reach { candidate = (uint32)1 }
+                else if curOwner == (uint32)0 {
+                    if dA <= reach && dA <= dB { candidate = (uint32)1 }
+                    else if dB <= reach { candidate = (uint32)2 }
+                }
+                QuaxelBodyOwnerChange ch
+                if srvBodies.UpdateOwnership(srvBodies.Bodies[bi].NetId, netServer.ServerTick, candidate, ownerContact, ch) {
+                    uint8 [256] ocBuf
+                    int ocLen = QuaxelBodyNetCodec.EncodeOwnerChange(ch, ocBuf)
+                    if ocLen > 0 {
+                        netServer.SendReliable((uint32)1, QuaxelPacketKind.BodyOwnerChange, ocBuf, ocLen)
+                        netServer.SendReliable((uint32)2, QuaxelPacketKind.BodyOwnerChange, ocBuf, ocLen)
+                    }
+                }
+            }
+            if srvBodies.Bodies[0].OwnerClientId == (uint32)1 { sawOwnerA = true }
+            if srvBodies.Bodies[0].OwnerClientId == (uint32)2 { sawOwnerB = true }
+
+            if (frame % 3) == 0 {
+                for pIdx : 0; pIdx < 2; pIdx++ {
+                    uint32 cid = pIdx == 0 ? (uint32)1 | (uint32)2
+                    QuaxelBodyStateBatchPacket relay
+                    relay.ServerTick = netServer.ServerTick
+                    relay.Origin = pIdx == 0 ? stateA.Position | stateB.Position
+                    relay.Count = 0
+                    for bi : 0; bi < (int)srvBodies.Bodies.Len; bi++ {
+                        if srvBodies.Bodies[bi].OwnerKind == QuaxelBodyOwnerKind.Client && srvBodies.Bodies[bi].OwnerClientId == cid { continue }
+                        if !srvBodies.Bodies[bi].DirtyForBroadcast && srvBodies.Bodies[bi].ValidatedState.Sleeping { continue }
+                        relay.Bodies[relay.Count] = QuaxelBodyWireState.FromNetState(srvBodies.Bodies[bi].ValidatedState, false)
+                        relay.Count++
+                    }
+                    if relay.Count > 0 { netServer.SendBodyStateBatchUdp(cid, relay, linkA.NowSeconds, out) }
+                }
+                for bi : 0; bi < (int)srvBodies.Bodies.Len; bi++ { srvBodies.Bodies[bi].DirtyForBroadcast = false }
+            }
+
+            netServer.EndTickUdp(linkA.NowSeconds, out)
+            QuaxelNetEndpoint to
+            while out.Pop(to, b, l) {
+                if to.Equals(epA) { linkA.SendToClient((uint32)1, b, l) }
+                else if to.Equals(epB) { linkB.SendToClient((uint32)2, b, l) }
+            }
+
+            inA.Clear()
+            inB.Clear()
+            if frame < 95 {
+                // Client A pushes the crate east; Client B stays near spawn watching smoothly.
+                inA.Down[QuaxelKey.D] = true
+            } else if frame < 135 {
+                // Client A backs off west while Client B walks east into the crate.
+                inA.Down[QuaxelKey.A] = true
+                inB.Down[QuaxelKey.D] = true
+            } else {
+                // Client B keeps pushing the crate east after taking ownership.
+                vec3 target = netB.GameplayBodies.Bodies.Len > 0 ? netB.GameplayBodies.Bodies[0].LocalState.Position | cratePos
+                vec3 d = target - gameB.PlayerPlace.Position
+                if d.X > 0.1 { inB.Down[QuaxelKey.D] = true }
+                else if d.X < -0.1 { inB.Down[QuaxelKey.A] = true }
+                if d.Z > 0.1 { inB.Down[QuaxelKey.S] = true }
+                else if d.Z < -0.1 { inB.Down[QuaxelKey.W] = true }
+                if Math.Hypot(d.X, d.Z) < 0.7 { inB.Down[QuaxelKey.D] = true }
+            }
+
+            gameA.PumpNetwork(worldA, false)
+            gameB.PumpNetwork(worldB, false)
+            gameA.Simulate(worldA, inA, 1)
+            gameB.Simulate(worldB, inB, 1)
+        }
+
+        // 1. Both clients took ownership cleanly, crate moved, ZERO visual snaps, bridge stayed Server-owned.
+        T.IsTrue(sawOwnerA)
+        T.IsTrue(sawOwnerB)
+        T.IsTrue(srvBodies.TotalOwnershipChanges >= 2)
+        T.AreEqual(netA.GameplayBodies.SnapCount, 0)
+        T.AreEqual(netB.GameplayBodies.SnapCount, 0)
+        T.AreEqual(srvBodies.Bodies[1].OwnerKind, QuaxelBodyOwnerKind.Server)
+        float crateDist = Math.Hypot(srvBodies.Bodies[0].ValidatedState.Position.X - cratePos.X, srvBodies.Bodies[0].ValidatedState.Position.Z - cratePos.Z)
+        T.IsTrue(crateDist > 0.25)
+        T.IsTrue(netA.BodyWitnessesSent + netB.BodyWitnessesSent >= 1)
+
+        // 2. Test client sending impossible states (speed hack, teleport, wall clip) is rejected,
+        // corrected, flagged, and the crate falls back to Server ownership at lastValid position.
+        uint32 currentOwner = srvBodies.Bodies[0].OwnerClientId
+        T.IsTrue(currentOwner == (uint32)1 || currentOwner == (uint32)2)
+        vec3 safePosBeforeHack = srvBodies.Bodies[0].ValidatedState.Position
+        for strike : 0; strike < 3; strike++ {
+            QuaxelBodyNetState hack = srvBodies.Bodies[0].ValidatedState
+            hack.Tick = netServer.ServerTick + (uint32)(strike + 1)
+            hack.Sleeping = false
+            if strike == 0 { hack.LinearVelocity = vec3(65.0, 0.0, 0.0) }
+            else if strike == 1 { hack.Position = safePosBeforeHack + vec3(12.0, 0.0, 0.0) }
+            bool wall = strike == 2
+            bool corr = false
+            bool fb = false
+            QuaxelBodyNetState lastValid
+            T.IsFalse(srvBodies.SubmitOwnerUpdate(currentOwner, hack, wall, 0.0, true, corr, lastValid, fb))
+            T.IsTrue(corr)
+            if strike == 2 { T.IsTrue(fb) }
+        }
+        T.IsTrue(srvBodies.IsClientFlagged(currentOwner))
+        T.AreEqual(srvBodies.Bodies[0].OwnerKind, QuaxelBodyOwnerKind.Server)
+        T.IsTrue((srvBodies.Bodies[0].ValidatedState.Position - safePosBeforeHack).Length() < 0.001)
+    }
+}
+
+HellfeatherLoopbackShots
+#{
+    #uint32 Caster = 2
+}
+T{
+    // A teammate's shot is drawn on her client, bursts on the enemy she sees
+    // in its way or goes at its range, and leaves no node behind. Her own echo
+    // isn't drawn twice.
+    ALoopbackTeammatesShotIsShownUntilItHitsOrEnds()
+    {
+        QuaxelWorld world()
+        HellfeatherGame game()
+        game.GameNetRole = QuaxelNetRole.Client
+        game.PinWorldSeed = true
+        game.WorldSeed = (uint)7
+        game.Screen = HellfeatherScreen.Playing
+        T.IsTrue(game.Prepare(world))
+        net : game.OnlineNet
+        net.Client.LocalNetId = (uint32)1
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+
+        QuaxelProjectileSpawnEvent ev
+        ev.ProjectileNetId = (uint32)50000
+        ev.OwnerNetId = (uint32)1
+        ev.SpawnTick = (uint32)5000
+        ev.Origin = game.PlayerPlace.Position
+        ev.Speed = 16.0
+        ev.Radius = 0.45
+        ev.MaxRange = 20.0
+        game.HearRemoteShot(world, ev)
+        T.AreEqual(net.RemoteShots.Len, (long)0)
+
+        ev.OwnerNetId = HellfeatherLoopbackShots.Caster
+        game.HearRemoteShot(world, ev)
+        T.AreEqual(net.RemoteShots.Len, (long)1)
+        int node = net.RemoteShots[0].Node
+        T.IsTrue(node > 0)
+        for i : 0; i < 30; i++ { game.StepRemoteShots(world, dt) }
+        T.AreEqual(net.RemoteShots.Len, (long)1)
+        QuaxelTransform flown = world.GetTransform(node)
+        T.IsTrue(Math.Abs(flown.Position.Z - ev.Origin.Z - 8.0) < 0.05)
+        for i : 0; i < 60; i++ { game.StepRemoteShots(world, dt) }
+        T.AreEqual(net.RemoteShots.Len, (long)0)
+        T.IsFalse(world.Exists(node))
+        T.AreEqual(net.RemoteShotsBurst, 0)
+
+        // The enemy comes as the server's frames bring it.
+        QuaxelWorld serverWorld()
+        HellfeatherSim server()
+        server.GameNetRole = QuaxelNetRole.Server
+        server.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(server.Spawner.Load(serverWorld))
+        T.IsTrue(server.SpawnTestEnemy(serverWorld, ev.Origin + vec3(0.0, 0.0, 5.0)) >= 0)
+        for e : 0; e < server.Spawner.Encounters.Len; e++ { T.IsTrue(server.ShowEnemyForTest(serverWorld, e)) }
+        QuaxelGameDatagram [] frame
+        server.WriteActorFrame((uint32)1, (uint32)30, ev.Origin, 50.0, (uint16)0, frame)
+        T.IsTrue(game.ApplyFrameForTest(world, frame, 99) >= 1)
+        T.IsTrue(game.MirroredEnemyCount() >= 1)
+        game.HearRemoteShot(world, ev)
+        for i : 0; i < 30; i++ { game.StepRemoteShots(world, dt) }
+        T.AreEqual(net.RemoteShots.Len, (long)0)
+        T.AreEqual(net.RemoteShotsBurst, 1)
+    }
+}
