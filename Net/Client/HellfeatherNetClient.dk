@@ -169,6 +169,25 @@ HellfeatherOnlineClient
         HoldsRecord = true
     }
 
+    // Lets go of what belongs to the character and the place she played in, so
+    // none of it reaches the next one. The connection itself stays.
+    ForgetPlay()
+    {
+        HoldsRecord = false
+        HeldRecordSeq = (uint16)0
+        HeldRecord.Clear()
+        HeldQuestNotices.Clear()
+        PendingGround.Clear()
+        GroundWaiting = false
+        GameplayBodies.Reset()
+        Client.RemoteEntities.Reset()
+        Client.Prediction.Reset()
+        QuaxelPartyStatePacket noParty
+        PartyState = noParty
+        CoopInstanceId = (uint64)0
+        CoopPartySize = 0
+    }
+
     SetName(uint32 netId, string nick)
     {
         for i : 0; i < NameIds.Len; i++ {
@@ -383,6 +402,8 @@ HellfeatherOnlineClient
 #{
     // Name plates hang this far over a player's feet, in world units.
     #float PlateHeight = 2.15
+    // How long her character list may take after she leaves play.
+    #double LeaveWaitSeconds = 10.0
 
     string EmoteLabel(uint16 emoteId)
     {
@@ -408,6 +429,7 @@ HellfeatherOnlineHandover
     int Answers
     bool HeardBadUserName
     uint32 Tick
+    uint64 LastPlayedId
 }
 
 HellfeatherGame : QuaxelGameInstance, HellfeatherSim
@@ -431,6 +453,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         handover.Answers = Account.Answers
         handover.HeardBadUserName = Account.HeardBadUserName
         handover.Tick = CurrentTick
+        handover.LastPlayedId = LastPlayedId
     }
 
     // At the start of the next run, before Prepare: takes the connection over.
@@ -450,6 +473,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         Account.Answers = handover.Answers
         Account.HeardBadUserName = handover.HeardBadUserName
         CurrentTick = handover.Tick
+        LastPlayedId = handover.LastPlayedId
         HandedOver = true
         HandoverAt = OnlineNet.NowSeconds()
     }
@@ -460,6 +484,42 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         this.OnlineNet :: HellfeatherOnlineClient()
         LastHeardSec = 0.0
         ConnectionLost = false
+    }
+
+    // Out of play to her character list, keeping the connection and the login.
+    // This world is the menu's from here on (OnlineMenuOnly): nothing of the
+    // server's goes into it any more, and playing again is a new run. False
+    // when there is no connection to keep.
+    bool OnlineClientLeavePlay(QuaxelWorld& world)
+    {
+        if !OnlineNet.Active || ConnectionLost || !Account.LoggedIn || OnlineNet.Client.State != QuaxelNetConnectionState.Connected { return false }
+        OnlineMenuOnly = true
+        LeavingPlay = true
+        LeaveAskedAt = OnlineNet.NowSeconds()
+        EnteringOnline = false
+        OnlineNet.DestroyAllAvatars(world)
+        OnlineNet.ForgetPlay()
+        ForgetMirroredEnemies(world)
+        ScheduledEffects.Reset()
+        InCoopInstance = false
+        TravelAsked = false
+        TravelHeard = false
+        TravelOwed = false
+        // The commands that keep the connection going ask for nothing, and
+        // count her presses from the start, as the next run and the server do.
+        CommandBuilder.Reset()
+        QuaxelPlayerCommand still
+        still.Tick = CurrentCommand.Tick
+        CurrentCommand = still
+        return true
+    }
+
+    // The server's answer: she is out, and all that came before it was about
+    // the character she left. What she plays next brings its own.
+    OnlineClientLeftPlay()
+    {
+        LeavingPlay = false
+        OnlineNet.ForgetPlay()
     }
 
     // Whether her record came while she was on the menu's own world.
@@ -505,6 +565,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     -double LastHeardSec
     // Set once the connection is given up, so it is only given up once.
     -bool ConnectionLost
+    // When she asked to leave play, on the connection's clock.
+    -double LeaveAskedAt
     // When the connection was handed over, for ONLINE_ENTER_TIMING.
     -double HandoverAt
 
@@ -743,6 +805,14 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             }
         }
 
+        // A server that doesn't answer her leaving (an older one): she logs out.
+        if LeavingPlay && !Restart && nowSec - LeaveAskedAt > HellfeatherOnlineClient.LeaveWaitSeconds {
+            LeavingPlay = false
+            NextNotice = "The server did not send your characters: log in again"
+            RestartToMenu()
+            return
+        }
+
         // Retry handshake every 0.5 s until the server replies with ConnectAccept.
         if OnlineNet.Client.State == QuaxelNetConnectionState.Connecting && nowSec - OnlineNet.LastConnectAttemptSec >= 0.5 {
             OnlineNet.LastConnectAttemptSec = nowSec
@@ -765,7 +835,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         // Reconcile local player prediction if an authoritative snapshot arrived.
         uint32 snapTick = (uint32)0
         QuaxelNetMoveState authState
-        if OnlineNet.Client.ConsumeSnapshot(snapTick, authState) && Controllers.Len > 0 && PlayerPlaced {
+        // On the menu's world she isn't where the server has her, nor need be.
+        if OnlineNet.Client.ConsumeSnapshot(snapTick, authState) && !OnlineMenuOnly && Controllers.Len > 0 && PlayerPlaced {
             // While a trip is asked for, where the server has her is about to change.
             if !TravelAsked && OnlineNet.CheckDesync(snapTick, authState, PlayerPlace.Position) {
 
@@ -834,7 +905,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 }
             } else if rel.Kind == QuaxelPacketKind.Travel {
                 HellfeatherTravelAnswer heardTrip
-                if HellfeatherTravelCodec.DecodeAnswer(rel.Data, rel.Length, heardTrip) {
+                if HellfeatherTravelCodec.DecodeAnswer(rel.Data, rel.Length, heardTrip) && !OnlineMenuOnly {
                     if TravelAsked {
                         TravelHeardAnswer = heardTrip
                         TravelHeard = true
@@ -964,7 +1035,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 }
             } else if rel.Kind == QuaxelPacketKind.InstanceHandoff {
                 QuaxelInstanceHandoffPacket hp
-                if QuaxelCoopCodec.DecodeHandoff(rel.Data, rel.Length, hp) && hp.Handoff.Valid {
+                if QuaxelCoopCodec.DecodeHandoff(rel.Data, rel.Length, hp) && hp.Handoff.Valid && !OnlineMenuOnly {
                     InCoopInstance = true
                     OnlineNet.CoopInstanceId = hp.Handoff.InstanceId
                     OnlineNet.CoopPartySize = (int)hp.PartyMemberCount
@@ -1068,7 +1139,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         // Her enemies as the server runs them (Sim/ActorMirror.dk).
         QuaxelGameDatagram gameDatagram
         while OnlineNet.Client.TakeGameDatagram(gameDatagram) {
-            if gameDatagram.Kind == QuaxelPacketKind.GameState { ApplyActorDatagram(world, gameDatagram) }
+            if gameDatagram.Kind == QuaxelPacketKind.GameState && !OnlineMenuOnly { ApplyActorDatagram(world, gameDatagram) }
         }
         // Her enemies stand still when their frames stop being applied, with
         // her own movement and the round trip as good as ever: the desync
@@ -1124,14 +1195,6 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             AccountRequestLength = 0
         }
 
-        // A request about her characters, once she's logged in.
-        if RosterRequestLength > 0 && OnlineNet.Client.State == QuaxelNetConnectionState.Connected && Account.LoggedIn {
-            uint8 [256] rosterOut = RosterRequest
-            OnlineNet.Client.SendReliable(QuaxelPacketKind.Characters, rosterOut, RosterRequestLength)
-            RosterRequestLength = 0
-            OnlineNet.RosterRequestsSent++
-        }
-
         // What she did to her items goes to the server, which does it again.
         while ItemActionsToSend.Len > 0 {
             uint8 [256] itemBuf
@@ -1139,6 +1202,15 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             ItemActionsToSend -= [0]
             OnlineNet.Client.SendReliable(QuaxelPacketKind.ItemAction, itemBuf, itemLen)
             OnlineNet.ItemActionsSent++
+        }
+
+        // A request about her characters, once she's logged in: after
+        // her item actions, so leaving play doesn't overtake the last of them.
+        if RosterRequestLength > 0 && OnlineNet.Client.State == QuaxelNetConnectionState.Connected && Account.LoggedIn {
+            uint8 [256] rosterOut = RosterRequest
+            OnlineNet.Client.SendReliable(QuaxelPacketKind.Characters, rosterOut, RosterRequestLength)
+            RosterRequestLength = 0
+            OnlineNet.RosterRequestsSent++
         }
 
         // Apply any completed fragmented gzipped chunk resync transfer from the server.

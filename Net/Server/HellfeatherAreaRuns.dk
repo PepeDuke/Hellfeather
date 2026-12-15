@@ -61,6 +61,8 @@ HellfeatherAreaRuns
     HellfeatherAreaRun [] Runs
     int Opened
     int Refused
+    // Why OpenAs last returned -1, for her client to be told.
+    HellfeatherRosterCode Refusal = HellfeatherRosterCode.Ok
     int SignalsFed
     int StepsMoved
     int RecordsLoaded
@@ -154,12 +156,16 @@ HellfeatherAreaRuns
     }
 
     // Opens her area on demand as the character the roster names, with its
-    // nickname (the roster's word over her record's). -1 at Limit or on error.
+    // nickname (the roster's word over her record's). -1 at Limit or on error,
+    // with the reason in Refusal.
     int OpenAs(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, HellfeatherServerTemplate& tpl, uint32 clientId, uint64 characterId, string nickname, QuaxelLedgerService& ledger)
     {
         int found = Find(areas, clientId)
         if found >= 0 { return found }
-        if IsCharacterActive(areas, characterId) { return -1 }
+        if IsCharacterActive(areas, characterId) {
+            areas.Refusal = HellfeatherRosterCode.AlreadyPlaying
+            return -1
+        }
         int active = 0
         int slot = -1
         for s : 0; s < areas.Runs.Len; s++ {
@@ -168,8 +174,11 @@ HellfeatherAreaRuns
         }
         if active >= areas.Limit {
             areas.Refused++
+            areas.Refusal = HellfeatherRosterCode.ServerFull
             return -1
         }
+        // Anything that goes wrong from here is the server's fault, not its size.
+        areas.Refusal = HellfeatherRosterCode.ServerError
         int result = 0
         if slot < 0 {
             HellfeatherAreaRun made
@@ -206,6 +215,7 @@ HellfeatherAreaRuns
         if result == 1 { areas.RecordsLoaded++ }
         if result == 2 { areas.RecordsMade++ }
         areas.Opened++
+        areas.Refusal = HellfeatherRosterCode.Ok
         // Her enemies come in a stream of this area's own: a new one makes her
         // client let the old stream's enemies go.
         areas.Runs[slot].Stream = (uint32)areas.Opened
@@ -572,6 +582,16 @@ HellfeatherAreaRuns
         return result
     }
 
+    // Ends a trip that failed or took too long: she is back where she started
+    // it, and her area runs on rather than standing mid-trip for good.
+    AbandonTravel(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, int slot)
+    {
+        if !IsActive(areas, slot) { return }
+        run :: areas.Runs[slot]
+        if !run.Game.AbandonPuppetTrip(sharedWorld) { Print("AbandonTravel: could not put her back") }
+        areas.Runs[slot] :: run
+    }
+
     -int Ms(double seconds) { return (int)(seconds * 1000.0 + 0.5) }
 
     // "1 1.20/3.40 ms" per active area (its slot, then its mean and worst
@@ -840,6 +860,12 @@ T{
         T.AreEqual(seq, (uint16)4)
         // The same character can't play in two areas at once.
         T.AreEqual(HellfeatherAreaRuns.Open(areas, sharedWorld, tpl, (uint32)2, (uint64)90, ledger), -1)
+        T.IsTrue(areas.Refusal == HellfeatherRosterCode.AlreadyPlaying)
+        // Only the player limit is called full, and another player fits under it.
+        areas.Limit = 1
+        T.AreEqual(HellfeatherAreaRuns.Open(areas, sharedWorld, tpl, (uint32)2, (uint64)91, ledger), -1)
+        T.IsTrue(areas.Refusal == HellfeatherRosterCode.ServerFull)
+        areas.Limit = HellfeatherAreaRuns.DefaultLimit
 
         // What she earns in her area goes back to the ledger when she leaves.
         areas.Runs[0].Game.Inventory.Items.Gold = 4321

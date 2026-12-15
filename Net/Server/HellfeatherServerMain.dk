@@ -102,6 +102,18 @@ HellfeatherServerHelpers
         server.SendReliable(clientId, QuaxelPacketKind.Characters, buf, done)
     }
 
+    // Where and how a player stands as she enters the world.
+    HellfeatherMoveState FreshMove(vec3 at, float speed, float dashSpeed, float thrustSpeed, float radius)
+    {
+        HellfeatherMoveState fresh
+        fresh.Position = at
+        fresh.MaxSpeed = speed
+        fresh.DashSpeed = dashSpeed
+        fresh.ThrustSpeed = thrustSpeed
+        fresh.PlayerRadius = radius
+        return fresh
+    }
+
     // An id as digits; character ids pass 2^32, past what FormatInt takes.
     string IdText(uint64 id) { return QuaxelLedgerRecordFormat.Digits(id) }
 
@@ -276,7 +288,13 @@ Main(string [] args)
             int wanted = 0
             if HellfeatherServerHelpers.ParseInt(args[i + 1], wanted) { areaTestEnemies = Math.Max(0, wanted) }
             i++
-        } else if (args[i] == "--max-players" || args[i] == "--areas") && i + 1 < args.Len {
+        } else if args[i] == "--areas" && i + 1 < args.Len {
+            // Once how many areas to prepare ahead; they open on demand now.
+            // It isn't the player limit: units still start the server with
+            // --areas 1, which would let a single player in.
+            HellfeatherServerHelpers.Log("--areas is ignored: areas open on demand, up to --max-players")
+            i++
+        } else if args[i] == "--max-players" && i + 1 < args.Len {
             int wanted = HellfeatherAreaRuns.DefaultLimit
             if HellfeatherServerHelpers.ParseInt(args[i + 1], wanted) { areaLimit = wanted < 0 ? 0 | wanted }
             i++
@@ -654,6 +672,9 @@ Main(string [] args)
     string [] peerNicknames
     // Whether a trip of hers is being built in her area (StepTravel).
     bool [] peerTripping
+    // Whether she left play for her character list and waits for it: it goes
+    // once the last transfer to her (her old record, maybe) is through.
+    bool [] peerLeaving
     // Co-op instance slot index, or -1 while in hub / solo area.
     int [] peerCoopSlot
     // Her trip's timing, for the travel log line: when it was asked for, the
@@ -746,6 +767,7 @@ Main(string [] args)
                 peerCharacters += (uint64)0
                 peerNicknames += ""
                 peerTripping += false
+                peerLeaving += false
                 peerCoopSlot += -1
                 peerTripAskedSec += 0.0
                 peerTripTicks += 0
@@ -778,6 +800,7 @@ Main(string [] args)
                     peerCharacters[p] = (uint64)0
                     peerNicknames[p] = ""
                     peerTripping[p] = false
+                    peerLeaving[p] = false
                     peerCoopSlot[p] = -1
                     peerNetIds[p] = (uint32)0
                     peerClientIds[p] = (uint32)0
@@ -800,18 +823,13 @@ Main(string [] args)
                     peerCharacters[p] = (uint64)0
                     peerNicknames[p] = ""
                     peerTripping[p] = false
+                    peerLeaving[p] = false
                     peerCoopSlot[p] = -1
                     peerLabels[p] = "client " + QuaxelUi.FormatInt((int)peerClientId) + " from " + HellfeatherServerHelpers.EndpointText(server.PeerEndpointAt(p))
                     HellfeatherServerHelpers.Log("joined: " + peerLabels[p] + (server.PeerEncryptedAt(p) ? ", encrypted" | ", NOT encrypted") + "; players online " + QuaxelUi.FormatInt(server.ConnectedCount()))
-                    HellfeatherMoveState fresh
-                    fresh.Position = spawnPos
-                    fresh.MaxSpeed = baseSpeed
-                    fresh.DashSpeed = dashSpeed
-                    fresh.ThrustSpeed = thrustSpeed
-                    fresh.PlayerRadius = radius
-                    peerStates[p] = fresh
+                    peerStates[p] = HellfeatherServerHelpers.FreshMove(spawnPos, baseSpeed, dashSpeed, thrustSpeed, radius)
                     // Others see her at the spawn from her first snapshot.
-                    server.SetPeerMoveStateAt(p, fresh.ToNetMoveState())
+                    server.SetPeerMoveStateAt(p, peerStates[p].ToNetMoveState())
                     if hubOnly {
                         peerAccounts[p] = (uint64)peerClientId
                         peerCharacters[p] = (uint64)peerClientId
@@ -859,10 +877,33 @@ Main(string [] args)
                             }
                             if gone == HellfeatherRosterCode.Ok { HellfeatherServerHelpers.Log("character deleted: " + HellfeatherServerHelpers.IdText(goneId) + " by " + peerUserNames[p]) }
                             HellfeatherServerHelpers.SendRoster(server, peerClientId, roster, ledger, owner, op, gone)
+                        } else if op == HellfeatherRosterOp.Leave {
+                            // Back to her character list, still logged in: she
+                            // leaves the world as a player who disconnects does,
+                            // and may then play again on this connection.
+                            uint64 leftId = peerCharacters[p]
+                            if leftId != (uint64)0 {
+                                if peerCoopSlot[p] >= 0 { HellfeatherCoopRuns.RemoveMemberWithServer(coopRuns, peerClientId, ledger, server) }
+                                peerCoopSlot[p] = -1
+                                uint32 leftParty = hub.Parties.PartyOf(leftId)
+                                hub.LeavePlayerAndNotify(peerClientId, server)
+                                hub.Parties.LeaveParty(leftId)
+                                if leftParty != (uint32)0 { hub.SendPartyState(leftParty, server) }
+                                HellfeatherAreaRuns.Close(areas, peerClientId, ledger)
+                                HellfeatherServerHelpers.Log("to her characters: " + HellfeatherNames.Full(peerNicknames[p]) + " (character " + HellfeatherServerHelpers.IdText(leftId) + ") on " + peerLabels[p])
+                                peerCharacters[p] = (uint64)0
+                                peerNicknames[p] = ""
+                                peerTripping[p] = false
+                                peerLastActionSeq[p] = (uint32)0
+                                // She starts from the spawn next time, as on joining.
+                                peerStates[p] = HellfeatherServerHelpers.FreshMove(spawnPos, baseSpeed, dashSpeed, thrustSpeed, radius)
+                                server.SetPeerMoveStateAt(p, peerStates[p].ToNetMoveState())
+                            }
+                            peerLeaving[p] = true
                         } else if op == HellfeatherRosterOp.Play {
                             uint64 playId = (uint64)0
                             HellfeatherRosterCode playing = HellfeatherRosterCode.NotFound
-                            if peerCharacters[p] != (uint64)0 { playing = HellfeatherRosterCode.AlreadyPlaying }
+                            if peerCharacters[p] != (uint64)0 || peerLeaving[p] { playing = HellfeatherRosterCode.AlreadyPlaying }
                             else if HellfeatherRosterCodec.DecodeId(relMsg.Data, relMsg.Length, playId) && roster.Owns(owner, playId) {
                                 if HellfeatherAreaRuns.IsCharacterActive(areas, playId) { playing = HellfeatherRosterCode.AlreadyPlaying }
                                 else {
@@ -870,7 +911,7 @@ Main(string [] args)
                                     // client from the area; at the soft cap she can't play.
                                     string playNick = roster.NicknameOf(playId)
                                     int opened = HellfeatherAreaRuns.OpenAs(areas, world, areaTemplate, peerClientId, playId, playNick, ledger)
-                                    if opened < 0 { playing = HellfeatherRosterCode.ServerFull }
+                                    if opened < 0 { playing = areas.Refusal }
                                     else {
                                         playing = HellfeatherRosterCode.Ok
                                         if areaTestEnemies > 0 { HellfeatherAreaRuns.SpawnTestEnemies(areas, world, opened, areaTestEnemies, 4.0, areaTestKind) }
@@ -1123,6 +1164,12 @@ Main(string [] args)
                     }
                 }
 
+                // Her list, once nothing of the character she left is on its way.
+                if peerLeaving[p] && !server.ChunkTransferBusy(peerClientId) {
+                    peerLeaving[p] = false
+                    HellfeatherServerHelpers.SendRoster(server, peerClientId, roster, ledger, peerAccounts[p], HellfeatherRosterOp.Leave, HellfeatherRosterCode.Ok)
+                }
+
                 // Consume unreliable owner-simulated gameplay body states if this peer is in a co-op instance.
                 QuaxelBodyStateBatchPacket inBodyBatch
                 if peerCoopSlot[p] >= 0 && server.ConsumePeerBodyBatch(p, inBodyBatch) {
@@ -1174,6 +1221,7 @@ Main(string [] args)
                         HellfeatherServerHelpers.Log("travel: " + HellfeatherNames.Full(peerNicknames[p]) + " to " + HellfeatherServerHelpers.PlaceName((HellfeatherRealm)landedRealm) + tripTiming + " on " + peerLabels[p])
                     } else {
                         tripsRefused++
+                        HellfeatherAreaRuns.AbandonTravel(areas, world, tripSlot)
                         HellfeatherServerHelpers.Log("travel failed: " + HellfeatherNames.Full(peerNicknames[p]) + tripTiming + " on " + peerLabels[p])
                     }
                     uint8 [256] tripOut

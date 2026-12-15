@@ -23,6 +23,11 @@ Keep Duck, Quaxel-Engine and Hellfeather as sibling directories by default.
 ./.duck/build/release/Hellfeather.exe
 ```
 
+`Hellfeather.flags.toml` holds the build flags, such as `CHEATS`, and what each
+profile sets them to. Debug builds have the console's cheat commands and release
+builds do not; `./build.ps1 -Profile playtest` is optimized like release but
+keeps them. `--define CHEATS=true` after a `duck build` sets one for that build.
+
 Use `-DuckRoot <path>` to locate another Duck toolchain. Build that toolchain
 first with CMake as described in the Quaxel Engine README. Changing the engine
 location requires updating `references` in the game manifests.

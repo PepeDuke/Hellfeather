@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('debug', 'release')]
+    # debug, release or a profile from Hellfeather.flags.toml.
     [string]$Profile = 'debug',
     [ValidateSet('headless', 'windows', 'web')]
     [string]$Platform = 'headless',

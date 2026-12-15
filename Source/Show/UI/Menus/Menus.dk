@@ -158,8 +158,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         else if choice == HellfeatherMenuChoice.Options { OpenOptions() }
         else if choice == HellfeatherMenuChoice.MainMenu {
             SaveCharacter()
-            // Online, the main menu is offline: she logs out and the world is rebuilt.
-            if GameNetRole == QuaxelNetRole.Client { RestartToMenu() }
+            // Online she goes to her characters on the server, still logged in.
+            if GameNetRole == QuaxelNetRole.Client { LeaveToOnlineCharacters(world) }
             else if !EnterMainMenu(world) { Print("The main menu failed to build") }
         }
         else if choice == HellfeatherMenuChoice.ExitGame {
@@ -312,6 +312,34 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         LoadingFrames = 0
     }
 
+    // From play to her characters on the server: the connection and her login
+    // stay, and this world stands behind the menu until she plays again, in a
+    // new run (RestartIntoPlay). Without a connection to keep, she logs out.
+    -LeaveToOnlineCharacters(QuaxelWorld& world)
+    {
+        if !OnlineClientLeavePlay(world) {
+            RestartToMenu()
+            return
+        }
+        // Refreshed first, so the click that got here can't press a button there.
+        Characters.Refresh(0)
+        RosterIncoming.Clear()
+        HellfeatherSaveSummary [] none
+        Characters.ShowOnline(none, (uint64)0)
+        if !EnterMainMenu(world) {
+            Print("The main menu failed to build")
+            RestartToMenu()
+            return
+        }
+        Characters.Notice = "Loading characters..."
+        uint8 [256] buf
+        AskRoster(buf, HellfeatherRosterCodec.EncodeLeave(buf))
+    }
+
+    // Whether she is on the menu's own world without having played in it. Once
+    // she has, only a new run makes an offline game of it.
+    -bool OnlineMenuFresh() { return OnlineMenuOnly && !HasRecord }
+
     // Rebuilds the game offline, on the start screen: logging out.
     RestartToMenu()
     {
@@ -354,12 +382,15 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if action == HellfeatherCharacterAction.Select { DressPreview(world) }
         else if action == HellfeatherCharacterAction.Continue {
             uint64 id = Characters.SelectedCharacterId()
-            if id == (uint64)0 || EnteringOnline { return }
+            if id == (uint64)0 || EnteringOnline || LeavingPlay { return }
+            LastPlayedId = id
             uint8 [256] buf
             AskRoster(buf, HellfeatherRosterCodec.EncodePlay(id, buf))
             Characters.Notice = "Entering the world..."
         }
         else if action == HellfeatherCharacterAction.NewCharacter {
+            // How many she has isn't known until her list is here.
+            if LeavingPlay { return }
             if Characters.Full() { Characters.Notice = HellfeatherRosterCodec.Message(HellfeatherRosterCode.Full) }
             else { Naming.Show() }
         }
@@ -370,7 +401,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             AskRoster(buf, HellfeatherRosterCodec.EncodeDelete(id, buf))
         }
         else if action == HellfeatherCharacterAction.Back {
-            if OnlineMenuOnly { LeaveOnlineHere() }
+            if OnlineMenuFresh() { LeaveOnlineHere() }
             else { RestartToMenu() }
         }
         else if action == HellfeatherCharacterAction.Options { OpenOptions() }
@@ -421,7 +452,9 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             else { Characters.Notice = said }
             return
         }
-        uint64 prefer = (uint64)0
+        // The one she just left is chosen again.
+        uint64 prefer = answering == HellfeatherRosterOp.Leave ? LastPlayedId | (uint64)0
+        if answering == HellfeatherRosterOp.Leave { OnlineClientLeftPlay() }
         if answering == HellfeatherRosterOp.Create && code == HellfeatherRosterCode.Ok {
             for row : RosterIncoming {
                 if HellfeatherNames.SameNickname(row.Nickname, RosterAsked) { prefer = row.CharacterId }
@@ -484,7 +517,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                     EnteringOnline = false
                     RestartIntoPlay()
                 }
-                else if EnteringOnline && HasRecord {
+                else if EnteringOnline && !OnlineMenuOnly && HasRecord {
                     EnteringOnline = false
                     Play(world)
                 }
@@ -565,7 +598,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     {
         if action == HellfeatherAccountAction.Back {
             Account.WipePasswords()
-            if OnlineMenuOnly { LeaveOnlineHere() }
+            if OnlineMenuFresh() { LeaveOnlineHere() }
             else { RestartToMenu() }
             return
         }
