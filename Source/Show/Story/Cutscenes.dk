@@ -7,6 +7,9 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     // and whether to look at it frame by frame.
     HellfeatherCutscene CutsceneOnStart
     bool InspectOnStart
+    // Online, a scene waits for her to come to a stop: the server brakes her
+    // by its move step, and the scene is staged around where she stands.
+    bool SceneAhead
 
     // Lays down the volume of every scene she has not seen. Called once her
     // save is loaded, so a scene she saw stays gone.
@@ -21,6 +24,11 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     bool CutsceneReady(HellfeatherCutscene scene)
     {
         if PlayerHealth <= 0 || Talk.Open || Screen != HellfeatherScreen.Playing { return false }
+        // Online her record comes after the volumes were laid, so what she has
+        // seen is asked here, not only as they are.
+        if CutsceneSeen(scene) { return false }
+        // The others of a co-op instance play on; it waits for her own world.
+        if InCoopInstance { return false }
         Switch (scene)
         {
             case HellfeatherCutscene.Opening:
@@ -34,6 +42,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     // removing its volume so it never fires again.
     -CheckCutsceneVolumes(QuaxelWorld& world)
     {
+        SceneAhead = false
         // The command line's scene goes first.
         if Cutscene.Playing || PlayerHealth <= 0 || CutsceneOnStart != HellfeatherCutscene.None { return }
         // The server's copy of her area never stops for a cutscene.
@@ -43,10 +52,24 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             if !CutsceneVolumes[i].Contains(Terrain.Realm, at) { continue }
             HellfeatherCutscene scene = CutsceneVolumes[i].Scene
             if !CutsceneReady(scene) { continue }
+            if GameNetRole == QuaxelNetRole.Client && !StandsStill() {
+                SceneAhead = true
+                return
+            }
             CutsceneVolumes -= [i]
             BeginCutscene(world, scene)
             return
         }
+    }
+
+    // Whether nothing she began still moves her or swings.
+    -bool StandsStill()
+    {
+        if DashSeconds > 0.0 || ThrustSeconds > 0.0 { return false }
+        for controller : Controllers {
+            if controller.Anim.Velocity.Length() > 0.0001 || controller.Anim.IsSwingActive() { return false }
+        }
+        return true
     }
 
     // Stops her where she stands, shuts the panels and takes the camera off
@@ -94,6 +117,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         else if scene == HellfeatherCutscene.AxeZoom { started = BeginAxeZoom(world) }
         // A scene that cannot set itself up is over before it began.
         if !started { EndCutscene(world) }
+        // The server holds her area from her next command on.
+        else if !CutsceneSeen(scene) { LogItemAction(HellfeatherItemActionKind.StartCutscene, scene.Value, (int)(CurrentTick + (uint32)1)) }
     }
 
     // The one way out, at the end or on a skip: the scene clears its actors,
@@ -146,6 +171,12 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     -PlayCutsceneOnStart(QuaxelWorld& world)
     {
         if CutsceneOnStart == HellfeatherCutscene.None || Cutscene.Playing || Screen != HellfeatherScreen.Playing { return }
+        // Online only the server says where she stands.
+        if GameNetRole == QuaxelNetRole.Client {
+            Print("A cutscene from the command line plays only offline")
+            CutsceneOnStart = HellfeatherCutscene.None
+            return
+        }
         if Terrain.Realm != HellfeatherRealm.Fenmarch {
             Print("That cutscene plays outside Ravenford; start there to see it")
             CutsceneOnStart = HellfeatherCutscene.None

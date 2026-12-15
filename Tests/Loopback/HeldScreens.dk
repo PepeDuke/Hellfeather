@@ -1,0 +1,211 @@
+// Whatever holds the game still on an online client (a cutscene, the pause
+// menu, the command line, lying dead), the server keeps hearing from her and
+// has her where she is: her own client and a server in one process, over the
+// lossy link (Multiplayer.md section 27).
+
+// What one hold came to.
+HellfeatherHeldRun
+{
+    bool Ready
+    bool Connected
+    int HeldSteps
+    // Whether the server dropped her for saying nothing, and the steps of the
+    // hold it had no command of hers for.
+    bool Dropped
+    int StepsUnheard
+    // How far her drawn place moved within a step of the hold, once settled.
+    float Wiggle
+    int Corrections
+    int ItemActions
+    // Her tick when the hold began and ended.
+    uint32 TickBefore
+    uint32 TickAfter
+}
+
+HellfeatherHeldLoopback
+#{
+    #int Cutscene = 0
+    #int PauseMenu = 1
+    #int Console = 2
+    #int Fallen = 3
+    // The server's own (Net/Server/HellfeatherServerMain.dk).
+    #double PeerTimeoutSeconds = 15.0
+
+    // Her client runs onto the opening's ring and is held there by What, for
+    // Steps steps or until the scene is over; then she walks on a while.
+    HellfeatherHeldRun Hold(int what, int steps)
+    {
+        HellfeatherHeldRun out
+        QuaxelLoopbackLink* link()
+        link.Configure(HellfeatherLoopbackServer.Lossy())
+        HellfeatherGame level()
+        QuaxelWorld levelWorld()
+        level.GameNetRole = QuaxelNetRole.Server
+        level.PinWorldSeed = true
+        level.WorldSeed = (uint)7
+        if !level.Prepare(levelWorld) { return out }
+        HellfeatherLoopbackServer side
+        side.Link = link
+        side.Server.SnapshotIntervalTicks = 1
+        if !side.Server.EnableSecurity() { return out }
+        uint8 [32] serverKey
+        for i : 0; i < 32; i++ { serverKey[i] = side.Server.ServerPublicKey[i] }
+
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.GameNetRole = QuaxelNetRole.Client
+        game.PinWorldSeed = true
+        game.WorldSeed = (uint)7
+        game.Screen = HellfeatherScreen.Playing
+        if !game.Prepare(world) { return out }
+        game.NetClientId = HellfeatherLoopbackServer.ClientId
+        game.Account.LoggedIn = true
+        // Only the cutscene's run meets its volume.
+        if what != HellfeatherHeldLoopback.Cutscene { game.CutsceneVolumes.Clear() }
+        // On the road out, a little before the ring.
+        QuaxelTransform pose = game.PlayerPlace
+        pose.Position = vec3(0.0, game.Terrain.GroundY(0.0, 34.5) + game.PlayerRadius(), 34.5)
+        game.PlacePlayer(world, pose)
+        // The server streams the ground around each player; here once.
+        level.LoadCutsceneGround(levelWorld, pose.Position)
+        game.LoadCutsceneGround(world, pose.Position)
+        net : game.OnlineNet
+        net.Loopback = link
+        net.DesyncDumpPath = ""
+        if !game.OnlineClientConnectLoopback(QuaxelNetEndpoint.LoopbackV4((uint16)7777), serverKey) { return out }
+        QuaxelNetEndpoint endpoint = QuaxelNetEndpoint.LoopbackV4((uint16)40000)
+        HellfeatherMoveState start = game.CaptureMoveState(world, 0)
+
+        QuaxelInputState idle
+        idle.Clear()
+        for waited : 0; waited < 180; waited++ { Frame(side, level, endpoint, start, game, world, idle) }
+        if net.Client.State != QuaxelNetConnectionState.Connected { return out }
+        net.Client.Stats.Corrections = 0
+
+        // Running, as she is when a scene or a key stops her.
+        QuaxelInputState run
+        run.Clear()
+        run.Down[QuaxelKey.S] = true
+        int ran = 0
+        while ran < 240 && !(what == HellfeatherHeldLoopback.Cutscene ? game.Cutscene.Playing | ran >= 40) {
+            Frame(side, level, endpoint, start, game, world, run)
+            ran++
+        }
+        QuaxelInputState press
+        press.Clear()
+        if what == HellfeatherHeldLoopback.PauseMenu { press.Down[HellfeatherKeys.Escape] = true }
+        if what == HellfeatherHeldLoopback.Console { press.Down[HellfeatherKeys.Tilde] = true }
+        if what == HellfeatherHeldLoopback.Fallen { game.PlayerHealth = 0 }
+        out.TickBefore = game.CurrentTick
+        if what == HellfeatherHeldLoopback.PauseMenu || what == HellfeatherHeldLoopback.Console { Frame(side, level, endpoint, start, game, world, press) }
+
+        out.Ready = true
+        int guessedBefore = side.Guessed
+        while out.HeldSteps < steps && Held(game, what) {
+            // She lies where she fell, as the server has her too.
+            Frame(side, level, endpoint, start, game, world, idle)
+            out.HeldSteps++
+            // As the server's main loop does.
+            if side.Server.SweepTimedOutPeers(link.NowSeconds, HellfeatherHeldLoopback.PeerTimeoutSeconds) > 0 { out.Dropped = true }
+            if out.HeldSteps > 60 && Held(game, what) {
+                game.RenderAlpha(world, 0.0)
+                vec3 from = world.GetPosition(game.PlayerNode)
+                game.RenderAlpha(world, 1.0)
+                vec3 to = world.GetPosition(game.PlayerNode)
+                out.Wiggle = Math.Max(out.Wiggle, (to - from).Length())
+            }
+        }
+        out.TickAfter = game.CurrentTick
+        out.StepsUnheard = side.Guessed - guessedBefore
+        if what != HellfeatherHeldLoopback.Fallen {
+            // Let go, and on her way again.
+            if what == HellfeatherHeldLoopback.PauseMenu || what == HellfeatherHeldLoopback.Console { Frame(side, level, endpoint, start, game, world, press) }
+            for step : 0; step < 120; step++ { Frame(side, level, endpoint, start, game, world, run) }
+        }
+        out.ItemActions = net.ItemActionsSent
+        out.Corrections = net.Client.Stats.Corrections
+        out.Connected = net.Client.State == QuaxelNetConnectionState.Connected
+        Print("held: what, steps, dropped, steps unheard, wiggle m, corrections")
+        Print(what)
+        Print(out.HeldSteps)
+        Print(out.Dropped)
+        Print(out.StepsUnheard)
+        Print(out.Wiggle)
+        Print(out.Corrections)
+        return out
+    }
+
+    -bool Held(HellfeatherGame& game, int what)
+    {
+        if what == HellfeatherHeldLoopback.Cutscene { return game.Cutscene.Playing }
+        if what == HellfeatherHeldLoopback.PauseMenu { return game.Screen == HellfeatherScreen.Paused }
+        if what == HellfeatherHeldLoopback.Console { return game.Console.Open }
+        return game.PlayerHealth <= 0
+    }
+
+    // A frame as the engine runs one: the network, then the step.
+    -Frame(HellfeatherLoopbackServer& side, HellfeatherGame& level, QuaxelNetEndpoint endpoint, HellfeatherMoveState start, HellfeatherGame& game, QuaxelWorld& world, QuaxelInputState& input)
+    {
+        link : side.Link
+        if !link { return }
+        link.Advance(Quaxel.FixedDeltaSeconds())
+        side.Tick(level, endpoint, start)
+        game.PumpNetwork(world, false)
+        game.Simulate(world, input, 1)
+    }
+}
+T{
+    // The server drops a player it hears nothing from for 15 s, and the
+    // opening runs longer than that.
+    TheServerHearsHerThroughAWholeCutscene()
+    {
+        HellfeatherHeldRun run = HellfeatherHeldLoopback.Hold(HellfeatherHeldLoopback.Cutscene, 1500)
+        T.IsTrue(run.Ready)
+        T.IsTrue(run.HeldSteps > 60 * 18)
+        T.IsTrue(run.HeldSteps < 1500)
+        T.IsFalse(run.Dropped)
+        T.IsTrue(run.StepsUnheard < 30)
+        // That the scene began, and that it was over.
+        T.IsTrue(run.ItemActions >= 2)
+        T.IsTrue(run.TickAfter >= run.TickBefore + (uint32)run.HeldSteps)
+        T.IsTrue(run.Wiggle < 0.001)
+        T.AreEqual(run.Corrections, 0)
+        T.IsTrue(run.Connected)
+    }
+
+    TheServerHearsHerThroughThePauseMenu()
+    {
+        HellfeatherHeldRun run = HellfeatherHeldLoopback.Hold(HellfeatherHeldLoopback.PauseMenu, 1000)
+        T.IsTrue(run.Ready)
+        T.AreEqual(run.HeldSteps, 1000)
+        T.IsFalse(run.Dropped)
+        T.IsTrue(run.StepsUnheard < 30)
+        T.IsTrue(run.Wiggle < 0.001)
+        T.AreEqual(run.Corrections, 0)
+        T.IsTrue(run.Connected)
+    }
+
+    TheServerHearsHerThroughTheCommandLine()
+    {
+        HellfeatherHeldRun run = HellfeatherHeldLoopback.Hold(HellfeatherHeldLoopback.Console, 1000)
+        T.IsTrue(run.Ready)
+        T.AreEqual(run.HeldSteps, 1000)
+        T.IsFalse(run.Dropped)
+        T.IsTrue(run.StepsUnheard < 30)
+        T.IsTrue(run.Wiggle < 0.001)
+        T.AreEqual(run.Corrections, 0)
+        T.IsTrue(run.Connected)
+    }
+
+    TheServerHearsHerWhileSheLiesDead()
+    {
+        HellfeatherHeldRun run = HellfeatherHeldLoopback.Hold(HellfeatherHeldLoopback.Fallen, 150)
+        T.IsTrue(run.Ready)
+        T.IsTrue(run.HeldSteps >= 120)
+        T.IsFalse(run.Dropped)
+        T.IsTrue(run.StepsUnheard < 30)
+        T.IsTrue(run.Wiggle < 0.001)
+        T.AreEqual(run.Corrections, 0)
+        T.IsTrue(run.Connected)
+    }
+}

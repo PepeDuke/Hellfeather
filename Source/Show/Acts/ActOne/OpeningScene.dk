@@ -26,9 +26,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         int animation = Opening.CalmAnimation >= 0 ? Opening.CalmAnimation | Opening.RedAnimation
         if !BuildOpeningParts(world) { return false }
         for n : 0; n < HellfeatherOpeningScene.AllDucks(); n++ {
-            vec3 offset = HellfeatherOpeningScene.Offset(n)
-            vec3 home = flock + Opening.Toward * offset.X + Opening.Side * offset.Z
-            home.Y = Terrain.GroundY(home.X, home.Z)
+            vec3 home = OpeningDuckHome(feet, Opening.Toward, n)
             if !AddOpeningDuck(world, animation, home, Opening.Turn(Opening.Toward, HellfeatherOpeningScene.RestTurn(n)), n) { return false }
         }
         // Rushing, each comes to a stop in an arc before her, on its own side.
@@ -415,18 +413,43 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         return landed
     }
 
-    // Takes away everything the scene put in the world.
     // The scene's end, played through or skipped: the ducks that stood aside
-    // are real enemies where they stood, and the rest is cleared away.
+    // are real enemies where they stood, and the rest is cleared away. Online
+    // the server makes them (FinishServerScene), and those of the scene stand
+    // in for them until they show.
     EndOpening(QuaxelWorld& world)
     {
-        vec3 [] spared
-        for duck : Opening.Ducks {
-            // Those aside never move from home.
-            if duck.Aside { spared += duck.Home }
+        bool staged = Opening.Ducks.Len > 0
+        vec3 feet = Opening.Feet
+        if !EnemiesRunHere() {
+            for i : (int)Opening.Ducks.Len - 1; i >= 0; i-- {
+                if !Opening.Ducks[i].Aside { continue }
+                HellfeatherSparedDuck spared
+                spared.Node = Opening.Ducks[i].Node
+                spared.Home = Opening.Ducks[i].Home
+                Opening.Spared += spared
+                Opening.Ducks -= [i]
+            }
         }
         ClearOpening(world)
-        for at : spared { AddScripted(world, "EvilDuck", at.X, at.Z) }
+        if staged && EnemiesRunHere() { AddSparedDucks(world, feet) }
+    }
+
+    // Online, after the scene: a spared duck goes once the server's enemy is
+    // shown where it stood, or when none has come for a while.
+    StepSparedDucks(QuaxelWorld& world, float deltaSeconds)
+    {
+        for i : (int)Opening.Spared.Len - 1; i >= 0; i-- {
+            Opening.Spared[i].Seconds += deltaSeconds
+            HellfeatherSparedDuck spared = Opening.Spared[i]
+            bool gone = spared.Seconds > HellfeatherOpeningScene.SparedSeconds
+            for enemy : Enemies {
+                if enemy.Node != 0 && GroundDistance(enemy.Place.Position, spared.Home) < HellfeatherOpeningScene.SparedReach { gone = true }
+            }
+            if !gone { continue }
+            world.DestroyNode(spared.Node)
+            Opening.Spared -= [i]
+        }
     }
 
     // Ends the blood and the cleave's light it started, for a rewind.
@@ -554,6 +577,90 @@ T{
         HellfeatherCutsceneTests.StandOnRoad(game, world, 30.0)
         HellfeatherCutsceneTests.StandOnRoad(game, world, 38.0)
         T.IsFalse(game.Cutscene.Playing)
+    }
+
+    // Whatever holds her still, she is drawn where she is: the frames between
+    // two steps never sweep her back and forth over the last step she ran.
+    RunningIntoTheOpeningSheStandsStillInEveryFrameOfIt()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelTransform pose = game.PlayerPlace
+        pose.Position = vec3(0.0, game.Terrain.GroundY(0.0, 34.5) + game.PlayerRadius(), 34.5)
+        game.PlacePlayer(world, pose)
+        QuaxelInputState run
+        run.Down[QuaxelKey.S] = true
+        int ran = 0
+        while !game.Cutscene.Playing && ran < 240 {
+            game.Simulate(world, run, 1)
+            ran++
+        }
+        T.IsTrue(game.Cutscene.Playing)
+        // She was running when it took her.
+        T.IsTrue(ran > 5)
+        T.IsTrue(HellfeatherCutsceneTests.DrawnSweep(game, world, 120) < 0.0001)
+    }
+
+    // Online the server makes the spared ducks: her client adds no enemy of
+    // its own, and keeps the scene's standing until the server's can show.
+    OnlineTheSparedDucksAreTheServersToMake()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.GameNetRole = QuaxelNetRole.Client
+        game.Account.LoggedIn = true
+        HellfeatherCutsceneTests.StandOnRoad(game, world, 37.0)
+        HellfeatherCutsceneTests.Wait(game, world, 2)
+        T.IsTrue(game.Cutscene.Playing)
+        T.AreEqual((int)game.ItemActionsToSend.Len, 1)
+        T.AreEqual(game.ItemActionsToSend[0].Kind, HellfeatherItemActionKind.StartCutscene)
+        T.AreEqual(game.ItemActionsToSend[0].A, HellfeatherCutscene.Opening.Value)
+        int enemies = (int)game.Enemies.Len
+        game.EndCutscene(world)
+        T.AreEqual((int)game.ItemActionsToSend.Len, 2)
+        T.AreEqual(game.ItemActionsToSend[1].Kind, HellfeatherItemActionKind.SeeCutscene)
+        T.AreEqual((int)game.Enemies.Len, enemies)
+        T.AreEqual((int)game.Opening.Ducks.Len, 0)
+        T.AreEqual((int)game.Opening.Spared.Len, HellfeatherOpeningScene.AsideCount())
+        int node = game.Opening.Spared[0].Node
+        T.IsTrue(world.Exists(node))
+        HellfeatherCutsceneTests.Wait(game, world, 100)
+        T.AreEqual((int)game.Opening.Spared.Len, 0)
+        T.IsFalse(world.Exists(node))
+    }
+
+    // Online the world is built before her record comes: what it says she has
+    // seen does not play again at every login.
+    ASceneInARecordLoadedLaterDoesNotPlayAgain()
+    {
+        HellfeatherGame saw()
+        QuaxelWorld sawWorld()
+        T.IsTrue(saw.Prepare(sawWorld))
+        saw.Quests.CutscenesSeen = 1 << HellfeatherCutscene.Opening.Value
+        uint8 [] record
+        T.IsTrue(saw.WriteRecord(record))
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.AreEqual((int)game.CutsceneVolumes.Len, 1)
+        T.IsTrue(game.HearRecord(record, (uint16)0))
+        HellfeatherCutsceneTests.StandOnRoad(game, world, 37.0)
+        T.IsFalse(game.Cutscene.Playing)
+    }
+
+    LyingDeadSheStaysWhereSheFellInEveryFrame()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.CutsceneVolumes.Clear()
+        QuaxelInputState run
+        run.Down[QuaxelKey.S] = true
+        game.Simulate(world, run, 40)
+        game.PlayerHealth = 0
+        T.IsTrue(HellfeatherCutsceneTests.DrawnSweep(game, world, 60) < 0.0001)
     }
 
     HoldingAnyKeyForASecondSkipsIt()
@@ -843,6 +950,22 @@ HellfeatherCutsceneTests
     {
         QuaxelInputState input
         game.Simulate(world, input, steps)
+    }
+
+    // The furthest she is drawn to move between two frames of one step, over
+    // some steps with every key let go.
+    float DrawnSweep(HellfeatherGame& game, QuaxelWorld& world, int steps)
+    {
+        float worst = 0.0
+        for step : 0; step < steps; step++ {
+            Wait(game, world, 1)
+            game.RenderAlpha(world, 0.0)
+            vec3 from = world.GetPosition(game.PlayerNode)
+            game.RenderAlpha(world, 1.0)
+            vec3 to = world.GetPosition(game.PlayerNode)
+            worst = Math.Max(worst, (to - from).Length())
+        }
+        return worst
     }
 
     // Whether the terrain leaves the line from the scene's camera to what it

@@ -9,6 +9,7 @@ Verifies live playtest issue #2 (Multiplayer.md §25):
   - Verifies groundMismatches=0 and auditClean=1 on server shutdown.
 """
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -60,7 +61,7 @@ def main() -> None:
                 "--port", "0",
                 "--seed", "7",
                 "--snapshot-interval", "2",
-                "--max-ticks", "3000",
+                "--max-ticks", "4200",
                 "--stop-when-empty",
                 "--port-file", str(port_file),
                 "--records", str(tmp / "records"),
@@ -91,11 +92,19 @@ def main() -> None:
                 stderr=subprocess.PIPE,
                 text=True,
             )
-            c_out, c_err = client.communicate(timeout=50)
+            c_out, c_err = client.communicate(timeout=80)
             s_out, s_err = server.communicate(timeout=30)
             assert client.returncode == 0, f"Client failed ({client.returncode}):\n{c_out}\n{c_err}\nServer:\n{s_out}\n{s_err}"
             assert server.returncode == 0, f"Server failed ({server.returncode}):\n{s_out}\n{s_err}"
             assert "LEAVE_TOWN_SMOKE_OK" in c_out, f"Missing LEAVE_TOWN_SMOKE_OK:\n{c_out}\nServer:\n{s_out}"
+            # The opening played to its end on the way, longer than the 15 s after
+            # which the server drops a silent player, and she walked on; what it
+            # left standing came from the server.
+            line = next(l for l in c_out.splitlines() if l.startswith("LEAVE_TOWN_SMOKE_"))
+            scene = {k: int(v) for k, v in re.findall(r" (sceneSteps|sceneSeen|enemiesAfter|corrections)=(\d+)", line)}
+            assert scene["sceneSteps"] > 16 * 60 and scene["sceneSeen"] == 1, f"The opening did not play through:\n{line}\n{s_out}"
+            assert scene["enemiesAfter"] >= 3, f"The spared ducks never came from the server:\n{line}\n{s_out}"
+            assert "itemActionsRefused=0" in s_out, f"The server refused the scene:\n{s_out}"
             assert "groundMismatches=0" in s_out, f"Ground mismatch while leaving Ravenford:\n{s_out}"
             assert "auditClean=1" in s_out, f"Audit not clean:\n{s_out}"
             print("PASS: leave_ravenford_udp.py")
