@@ -1,0 +1,88 @@
+// Who must never be lost behind a tree, a house or a wall: she herself, then
+// her party, then the enemies nearest her. The engine finds what covers them
+// and draws it see-through (Quaxel-Engine/Source/Core/SeeThrough.dk); the
+// terrain marks its ground and all that is placed on it as covers, so a new
+// model needs nothing here. One that must stay solid says so once, where it
+// is loaded: world.SetVolumeCover(volume, QuaxelCover.None).
+HellfeatherSeeThrough
+#{
+    // World units from her within which enemies are kept in sight, and how many.
+    #float EnemyReach = 9.0
+    #int MaxEnemies = 3
+    // World units of the window in a house or cliff: hers and other players',
+    // and an enemy's for each unit of its height.
+    #float PlayerWindow = 2.6
+    #float EnemyWindow = 0.95
+}
+
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    // Ends every step, however it went. A scene, a close-up or a menu's world
+    // has its own framing, so nothing is see-through there. Pausing keeps the
+    // picture as it stands.
+    StepSeeThrough(QuaxelWorld& world, float deltaSeconds)
+    {
+        if !Presents() || Screen == HellfeatherScreen.Paused { return }
+        if Screen != HellfeatherScreen.Playing || Building || TripPending || Cutscene.Playing || InCloseUp() || PlayerNode == 0 {
+            world.ClearSeeThrough()
+            return
+        }
+        world.WatchSeeThrough(PlayerNode, vec3(0.0, -PlayerRadius(), 0.0), PlayerStature(), HellfeatherSeeThrough.PlayerWindow)
+        if GameNetRole == QuaxelNetRole.Client { OnlineClientWatchParty(world) }
+        WatchEnemies(world)
+        world.StepSeeThrough(deltaSeconds)
+    }
+
+    float PlayerStature() { return (float)HellfeatherWarrior.Height * HellfeatherWarrior.VoxelSize }
+
+    -WatchEnemies(QuaxelWorld& world)
+    {
+        vec3 her = PlayerPlace.Position
+        float within = HellfeatherSeeThrough.EnemyReach
+        float last = -1.0
+        // The nearest, then the nearest farther than that, and so on.
+        for n : 0; n < HellfeatherSeeThrough.MaxEnemies; n++ {
+            int best = -1
+            float nearest = within * within
+            for i : 0; i < Enemies.Len; i++ {
+                if Enemies[i].Node == 0 || !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
+                vec3 away = Enemies[i].Place.Position - her
+                float distance = away.Dot(away)
+                if distance <= last || distance >= nearest { continue }
+                best = i
+                nearest = distance
+            }
+            if best < 0 { return }
+            last = nearest
+            kind : Spawner.Table.Kinds[Enemies[best].Kind]
+            float height = (float)kind.Height * kind.VoxelSize
+            world.WatchSeeThrough(Enemies[best].Node, vec3(0.0, -Enemies[best].Radius, 0.0), height, Math.Max(1.0, height * HellfeatherSeeThrough.EnemyWindow))
+        }
+    }
+}
+T{
+    // Behind the hub's cherry tree she is seen through it. Away from play, as
+    // in a menu or a scene, every tree is whole again.
+    ATreeInFrontOfHerGoesSeeThrough()
+    {
+        HellfeatherGame game()
+        game.StartAt = "hub"
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Simulate(world, input, 30)
+        int [] trees = {game.Terrain.Crossing.Pieces.Volume[HellfeatherCrossingPiece.CrossingCherryA], game.Terrain.Crossing.Pieces.Volume[HellfeatherCrossingPiece.CrossingCherryB]}
+        int tree = 0
+        game.Terrain.FindPlacement(world, 13986.0, 10.2, 3.0, trees, tree)
+        T.IsTrue(tree != 0)
+        T.AreEqual(world.CoverFade(tree), 0.0)
+        QuaxelTransform place = game.PlayerPlace
+        place.Position = vec3(13982.7, place.Position.Y, 8.3)
+        game.PlacePlayer(world, place)
+        game.Simulate(world, input, 60)
+        T.IsTrue(world.CoverFade(tree) > 0.99)
+        game.Screen = HellfeatherScreen.MainMenu
+        game.StepSeeThrough(world, 0.016)
+        T.AreEqual(world.CoverFade(tree), 0.0)
+    }
+}

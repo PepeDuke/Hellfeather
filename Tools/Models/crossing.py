@@ -23,7 +23,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import buildings  # noqa: E402
-from kit import (BRASS, BURLAP, CANDLE, CANVAS, CANVAS_OILED, CLOTH_PALE, DYE_BLUE, DYE_RED, EMBER, FRAME, GLOW, IRON, IVY, LEATHER,  # noqa: E402
+from kit import (BRASS, BURLAP, CANDLE, CANVAS, CHERRY, CHERRY_BARK, PITCH, CANVAS_OILED, CLOTH_PALE, DYE_BLUE, DYE_RED, EMBER, FRAME, GLOW, IRON, IVY, LEATHER,  # noqa: E402
                  MORTAR, MOSS, NAVY, PAPER, QUILL_ASH, QUILL_BLACK, RAVEN_LIT, ROPE, SHINGLE, SILVER,
                  SOOT, SPIRIT, STONE, TIN, WOOD, WOOD_DARK, WOOD_LIT, Model, color, hash2, perch, pick,
                  planks, raven, shingles, stone_courses)
@@ -450,6 +450,23 @@ def crossing_circle_glow():
     m.fill(inner, SPIRIT[0])
     m.fill(cardinal, SILVER[2])
     m.fill(pips, SPIRIT[0])
+    return m
+
+
+def crossing_arena_glow():
+    """The glow of the yard's big battle royale circle, 7.4 units across."""
+    m = Model(120, 5, 120)
+    dx, dz = m.x - 59.5, m.z - 59.5
+    dist = np.hypot(dx, dz)
+    theta = np.arctan2(dz, dx)
+    flat = m.y == 0
+    outer = flat & (dist >= 54.0) & (dist <= 58.4)
+    m.fill(outer, np.where(dist > 56.6, SPIRIT[1], SPIRIT[0]))
+    m.fill(flat & (dist >= 48.0) & (dist <= 50.4), SPIRIT[0])
+    # The closing ring, in eight arcs.
+    m.fill(flat & (dist >= 41.0) & (dist <= 43.0) & (np.abs(np.sin(theta * 4.0)) > 0.35), SPIRIT[1])
+    m.fill((m.y <= 1) & (dist >= 52.0) & (dist <= 59.5) & ((np.abs(dx) <= 2.6) | (np.abs(dz) <= 2.6)), SILVER[2])
+    m.fill((m.y == 1) & (dist >= 55.4) & (dist <= 57.2) & (np.abs(np.sin(theta * 24.0)) > 0.88), SPIRIT[0])
     return m
 
 
@@ -1613,7 +1630,9 @@ def crossing_stone_planter():
 
 
 def crossing_market_stall():
-    """Pilgrim's Market covered timber stall with navy-and-brass striped awning, cloth bolts & wares."""
+    """Pilgrim's Market covered timber stall with navy-and-brass striped awning, cloth bolts & wares.
+
+    Built facing +Z, then turned to +X, as the market stands along the island's west wall."""
     m = Model(64, 54, 44)
     yf = m.y.astype(float)
     # Four stone-footed timber corner posts (front slightly taller to pitch the awning!).
@@ -1655,7 +1674,90 @@ def crossing_market_stall():
     m.beam((14, 46, 35), (14, 38, 35), 1, [IRON[0]])
     lantern(m, 14, 30, 35)
     perch(m, (32, 50, 36))
-    return m
+    return m.turned()
+
+
+def crossing_shrine():
+    """The market's wayside shrine: a steep little slate roof on four posts over
+    a stone back wall with a navy hanging, and before it an altar where a tall
+    pale feather stands in a brass bowl among candles.
+
+    Built facing +Z, then turned to +X, as it stands in line with the stalls."""
+    m = Model(56, 76, 44)
+    cx = 27.5
+    yf = m.y.astype(float)
+    # Two broad steps under everything, worn pale along the front edges.
+    for x0, x1, z0, z1, y0, y1 in ((2, 54, 2, 42, 0, 3), (5, 51, 3, 37, 3, 6)):
+        _, mortar, (row, col) = stone_courses(m.x + m.z * 1.0, yf, course=3, block=9, seed=1201 + y0)
+        tone = pick([STONE[0], STONE[1], STONE[4]], hash2(row, col, 1203))
+        rim = (m.x == x0) | (m.x == x1 - 1) | (m.z == z1 - 1)
+        tone = np.where((m.y == y1 - 1) & rim, STONE[3], np.where(mortar & (m.y < y1 - 1), MORTAR[0], tone))
+        m.fill(m.box(x0, y0, z0, x1, y1, z1), tone)
+    moss = (m.grid >= 0) & (m.y < 3) & (hash2(m.x // 2, m.z // 2 + m.y, 1204) < 0.16)
+    m.fill(moss, pick(MOSS, hash2(m.x, m.z, 1205)))
+
+    # The back wall, and on it the hanging with the feather.
+    stone_block(m, 9, 47, 6, 46, 5, 10, course=5, block=9, seed=1206, moss_below=5)
+    cloth = m.box(17, 17, 11, 39, 46, 13) & (yf >= 20 - np.abs(m.x - cx) * 0.28)
+    hem = (m.x <= 18) | (m.x >= 37) | (yf <= 22 - np.abs(m.x - cx) * 0.28)
+    m.fill(cloth, np.where(hem, BRASS[0], pick(NAVY, hash2(m.x // 2, m.y // 2, 1207))))
+    _paint_feather_emblem(m, cx, 33.5, 12, 12, scale=1.15, color_idx=CLOTH_PALE[0])
+    m.beam((14, 46, 12), (41, 46, 12), 2, [BRASS[1]])
+
+    # Four posts on stone feet, with knee braces up to the roof's plates.
+    for px in (8, 47):
+        for pz in (7, 27):
+            stone_block(m, px - 2, px + 3, 6, 11, pz - 2, pz + 3, course=3, block=3, seed=1210 + px + pz, moss_below=0)
+            m.beam((px, 11, pz), (px, 47, pz), 4, [WOOD[1], WOOD[0], WOOD[2]])
+        inward = 1 if px < cx else -1
+        m.beam((px, 36, 27), (px + inward * 9, 47, 27), 2, [WOOD[2]])
+        m.beam((px, 47, 4), (px, 47, 31), 4, [WOOD_DARK[0]])
+    m.beam((6, 48, 27), (49, 48, 27), 4, [WOOD[1]])
+
+    # The roof: ridge from back to front, sweeping out at the eaves.
+    off = np.abs(m.x - cx)
+    share = np.clip(off / 27.0, 0.0, 1.0)
+    top = 47.0 + 23.0 * (1.0 - share) ** 1.25
+    over = (m.z >= 2) & (m.z <= 32) & (off <= 26.0)
+    row = np.floor(share * 11.0).astype(int)
+    col = np.floor((m.z + (row % 2) * 2.0) / 4.0).astype(int)
+    slate = pick([DYE_BLUE[0], DYE_BLUE[1], NAVY[2], SHINGLE[0], DYE_BLUE[2]], hash2(row, col, 1215))
+    slate = np.where(share * 11.0 - row > 0.72, SHINGLE[3], slate)
+    m.fill(over & (yf <= top) & (yf >= top - 3.4), slate)
+    # Carved boards along the front edge, a gilded ridge and its finial.
+    m.fill((m.z >= 32) & (m.z <= 33) & (off <= 26.0) & (yf <= top + 0.6) & (yf >= top - 4.0), np.where(yf > top - 0.8, BRASS[0], WOOD[0]))
+    m.beam((cx, 70, 3), (cx, 70, 33), 2, [BRASS[1], BRASS[0]])
+    m.beam((cx, 70, 33), (cx, 75, 33), 2, [BRASS[0]])
+    perch(m, (int(cx), 72, 14))
+
+    # The altar, with a runner over its front, stands out from under the roof.
+    stone_block(m, 15, 41, 6, 17, 20, 33, course=4, block=8, seed=1220, moss_below=0)
+    m.fill(m.box(13, 17, 18, 43, 19, 35), STONE[3])
+    m.fill(m.box(22, 9, 33, 34, 19, 36), np.where(m.y <= 10, BRASS[0], pick(DYE_RED, hash2(m.x // 2, m.y // 2, 1221))))
+    m.fill(m.box(22, 18, 18, 34, 20, 36), pick(DYE_RED, hash2(m.x // 2, m.z // 2, 1222)))
+    # The bowl of ash, and the great feather standing in it.
+    bz = 27
+    ring = np.hypot(m.x - cx, m.z - bz)
+    m.fill((m.y >= 20) & (m.y <= 24) & (ring <= 2.4 + (yf - 20) * 0.7) , np.where(m.y == 24, np.where(ring > 3.6, BRASS[0], QUILL_ASH[2]), BRASS[1]))
+    s = (yf - 24.0) / 20.0
+    bend = cx + 2.4 * np.sin(np.clip(s, 0.0, 1.0) * math.pi * 0.8) - 1.2
+    half = np.where((s > 0.2) & (s <= 1.0), 4.2 * np.sin(np.clip((s - 0.2) / 0.8, 0.0, 1.0) * math.pi) ** 0.7 + 0.4, 0.0)
+    vane = (np.abs(m.x - bend) <= half) & (np.abs(m.z - bz) <= 0.6)
+    notch = ((m.y + (np.abs(m.x - bend)).astype(int)) % 7 == 0) & (np.abs(m.x - bend) > half * 0.55)
+    m.fill(vane & ~notch, np.where(yf + np.abs(m.x - bend) * 0.6 > 42, SILVER[1], np.where(np.abs(m.x - bend) > half * 0.6, CLOTH_PALE[0], SILVER[2])))
+    m.fill((s >= 0.0) & (s <= 0.95) & (np.abs(m.x - bend) <= 0.6) & (np.abs(m.z - bz) <= 1.0), BRASS[0])
+
+    # Candles on the altar and down the steps, some burnt lower than others.
+    for x, z, y, tall in ((15, 31, 19, 6), (18, 28, 19, 4), (16, 24, 19, 8), (40, 31, 19, 5), (37, 28, 19, 7), (39, 23, 19, 4),
+                          (9, 34, 6, 5), (12, 35, 6, 3), (45, 34, 6, 4), (42, 35, 6, 6), (4, 39, 3, 4), (8, 40, 3, 3), (50, 39, 3, 5), (46, 40, 3, 3)):
+        m.fill(m.box(x - 1, y, z - 1, x + 2, y + 1, z + 2), CANDLE[0])
+        m.fill(m.box(x, y, z, x + 2, y + tall, z + 2), CANDLE[0])
+        m.fill(m.box(x, y + tall, z, x + 1, y + tall + 2, z + 1), GLOW[0])
+    # Black feathers left as offerings at the altar's foot.
+    for x, z, dx, dz in ((20, 39, 7, 1), (30, 40, 6, -2), (36, 38, 4, 2)):
+        m.beam((x, 3, z), (x + dx, 3, z + dz), 1, [QUILL_BLACK[1]])
+        m.beam((x + 1, 3, z + 1), (x + dx - 2, 3, z + dz + 1), 1, [QUILL_BLACK[2]])
+    return m.turned()
 
 
 def crossing_signpost():
@@ -1688,6 +1790,243 @@ def crossing_signpost():
     return m
 
 
+# --- The island's outer wall: stone facing over the terrain's flat faces ---
+# The terrain (OrrasCrossing.OutsideWall) gives the wall its bulk in 0.125 cells.
+# These pieces put real blocks on it, each standing out by its own depth over
+# recessed mortar. y = 0 is the water, 5 cells below the quay, so in these fine
+# voxels the footing's top is at 12, the deck at 64, the parapet's top at 76 and a
+# pier's at 82. Pieces are cut in multiples of 4 voxels, as placements stand on
+# whole cells. Only the sides toward the camera, +X and +Z, are ever seen.
+
+def _facing(m, where_, out, along, y, course, long_, seed, deep=(3, 5), damp=20):
+    """Lays blocks on a face in a plain running bond: deep dark joints, and each
+    block standing out by its own depth. where_ is the room for them, out the
+    distance from the face (1 is the first voxel), along the way along it."""
+    row = np.floor(y / course).astype(int)
+    shifted = along + (row % 2) * (long_ // 2)
+    col = np.floor(shifted / long_).astype(int)
+    in_x = shifted - col * long_
+    in_y = y - row * course
+    joint = (in_x < 2.0) | (in_y < 2.0)
+    depth = deep[0] + np.floor(hash2(row, col, seed + 2) * (deep[1] - deep[0] + 0.999))
+    # The outermost layer is cut back at the block's edges, so they look dressed.
+    edge = (in_x < 3.0) | (in_x >= long_ - 1.0) | (in_y < 3.0) | (in_y >= course - 1.0)
+    solid = where_ & ~joint & (out <= np.where(edge, depth - 1, depth))
+    tone = pick([STONE[1], STONE[0], STONE[4], STONE[0], STONE[2]], hash2(row, col, seed + 4))
+    # Worn pale along the top edge, dark along the bottom one.
+    tone = np.where(in_y >= course - 1.0, STONE[3], np.where(in_y < 3.0, STONE[5], tone))
+    moss = hash2(np.floor(along / 4).astype(int), np.floor(y / 2).astype(int), seed + 6) < np.clip((damp - y) / 16.0, 0.0, 0.6)
+    tone = np.where(moss, pick(MOSS[:2], hash2(np.floor(along).astype(int), np.floor(y).astype(int), seed + 5)), tone)
+    m.fill(where_ & (out <= 1), PITCH[0])
+    m.fill(solid, tone)
+
+
+def crossing_wall(length, seed):
+    """A stretch of wall between two piers, facing +Z."""
+    m = Model(length, 76, 8)
+    out = m.z + 1
+    _facing(m, (m.y >= 12) & (m.y < 60), out, m.x, m.y - 10 + 800, 10, 19, seed, damp=808)
+    # The band at the deck, the parapet above it and its coping.
+    _facing(m, (m.y >= 64) & (m.y < 73), out, m.x, m.y - 63, 10, 19, seed + 20, deep=(3, 4), damp=-50)
+    for low, high, deep, step, at in ((60, 64, 6, 19, 5), (73, 76, 6, 19, 14)):
+        course = (m.y >= low) & (m.y < high) & (out <= deep)
+        joint = (m.x + at) % step == 0
+        rounded = (out == deep) & ((m.y == low) | joint)
+        block = np.floor((m.x + at) / step).astype(int)
+        m.fill(course & ~rounded, np.where(joint, STONE[5], np.where(m.y == high - 1, STONE[3], pick([STONE[0], STONE[3], STONE[0]], hash2(block, low, seed)))))
+    # The footing: big rough stones, dark and mossy, just out of the water.
+    block = np.floor((m.x + hash2(m.y * 0, seed, 3) * 9) / 15).astype(int)
+    tall = 11 + np.floor(hash2(block, 1, seed + 30) * 2.99)
+    deep = 7 + np.floor(hash2(block, 2, seed + 31) * 1.99)
+    joint = np.floor(m.x + hash2(m.y * 0, seed, 3) * 9) % 15 == 0
+    rock = (m.y < tall) & (m.z < deep) & ~(joint & ((m.z >= 6) | (m.y >= 12)))
+    grain = hash2(m.x * 3 + m.z, m.y, seed + 32)
+    m.fill(rock, np.where((grain < 0.3) & (m.y > 6), pick(MOSS[:2], hash2(m.x, m.y, seed + 33)), pick([STONE[5], STONE[2]], hash2(block, 4, seed + 34))))
+    # Hold the full size, so trimming cannot move the piece off its cells.
+    for x in (0, length - 1):
+        m.grid[x, 0, 0] = m.grid[x, 0, 7] = m.grid[x, 75, 0] = STONE[5]
+    return m
+
+
+def _wall_pier(m, core_x, core_z, face_x, face_z, seed):
+    """Facing for a pier and the buttress below it. core_x and core_z tell how
+    far a voxel is outside the buttress on each axis, face_x and face_z how far
+    it is past the wall's faces."""
+    past = np.maximum(np.maximum(face_x, face_z), 0)
+    outside = np.maximum(core_x, core_z)
+    front = core_z >= core_x
+    along = np.where(front, m.x, m.z + 40)
+    body = (m.y < 56 - past) & (outside >= 1)
+    _facing(m, body, outside, along, m.y + 800, 10, 14, seed, deep=(2, 3), damp=818)
+    # Sloped slabs shed the rain off the buttress.
+    slope = (m.y >= 55 - past) & (m.y < 58 - past) & (outside <= 2) & (past >= 1)
+    m.fill(slope, np.where(past % 6 == 0, STONE[5], STONE[3]))
+    # The pier over the parapet, and its cap.
+    out = np.maximum(face_x, face_z)
+    upper = (m.y >= 58) & (m.y < 78) & (out >= 1) & (core_x <= 1)
+    along = np.where(face_z >= face_x, m.x, m.z + 40)
+    _facing(m, upper, out, along, m.y - 58, 10, 14, seed + 40, deep=(3, 4), damp=-50)
+    cap = (m.y >= 78) & (m.y < 82) & (out >= 1) & (out <= 5) & ~((out == 5) & (m.y == 78))
+    m.fill(cap, np.where(m.y == 81, STONE[3], STONE[0]))
+    # A rough plinth in the water.
+    grain = hash2(m.x * 3 + m.z, m.y, seed + 50)
+    m.fill((m.y < 13) & (outside >= 1) & (outside <= 4) & ~((outside == 4) & (m.y == 12)), np.where((grain < 0.3) & (m.y > 6), pick(MOSS[:2], grain * 3), STONE[5]))
+
+
+def crossing_wall_pier():
+    """A pier along the wall, facing +Z."""
+    m = Model(28, 82, 16)
+    side = np.maximum(4 - m.x, m.x - 23)
+    side = np.maximum(side, 0)
+    _wall_pier(m, side, m.z - 11, np.zeros_like(m.z), m.z + 1, 901)
+    m.fill((m.y >= 58) & ((m.x < 3) | (m.x > 24)), -1)
+    for x in (0, 27):
+        m.grid[x, 0, 0] = m.grid[x, 0, 15] = STONE[5]
+    return m
+
+
+def crossing_wall_corner():
+    """The pier at the island's south corner, seen from both sides."""
+    m = Model(28, 82, 20)
+    # From 30.0, 18.0: the wall's faces are at 12 and 6, the buttress's at 24 and 18.
+    _wall_pier(m, np.maximum(m.x - 23, 0), np.maximum(m.z - 17, 0), m.x - 11, m.z - 5, 911)
+    m.fill((m.x < 12) & (m.z < 6), -1)
+    m.grid[0, 0, 19] = m.grid[27, 0, 0] = m.grid[27, 0, 19] = STONE[5]
+    return m
+
+
+def crossing_cherry(seed):
+    """A great cherry tree. The trunk forks into crooked limbs, the limbs into
+    boughs and the boughs into twigs, and the blossom sits on the twigs: many
+    small flat sprays, in loose tiers with dark gaps between them, where the
+    wood shows. 7.8 units wide and about 7 tall. A spray reaches the model's
+    edge on every side, so the trunk's foot stays in the middle."""
+    rng = np.random.default_rng(seed)
+    reach = 62
+    size = reach * 2 + 1
+    m = Model(size, 124, size)
+    c = float(reach)
+    bark = [CHERRY_BARK[0], CHERRY_BARK[1], CHERRY_BARK[0], CHERRY_BARK[2], CHERRY_BARK[3]]
+    sprays = []
+
+    def limb(points, thick, thin):
+        """A crooked timber through the points, thinning along the way."""
+        for k in range(len(points) - 1):
+            share = k / max(1, len(points) - 2)
+            m.beam(points[k], points[k + 1], max(1, int(round(thick + (thin - thick) * share))), bark)
+
+    def spray(at, wide):
+        sprays.append((at, wide, wide * rng.uniform(0.42, 0.58)))
+
+    def grow(start, angle, rise, length, thick, level):
+        """A bough from start, bending a little at every joint. It gives off
+        side boughs to the left and right in turn, and ends in blossom."""
+        joints = 4 if level < 2 else 3
+        step = length / joints
+        points = [start]
+        side = rng.choice([-1.0, 1.0])
+        x, y, z = start
+        for k in range(joints):
+            angle += rng.uniform(-0.30, 0.30)
+            # Limbs climb out of the fork, level off, and bow down at the tip.
+            climb = rise * (1.0 - 0.45 * k)
+            x += math.cos(angle) * step
+            z += math.sin(angle) * step
+            y += climb * step
+            y = max(y, 54.0)
+            # A bough ends where it would leave the crown's round outline.
+            if math.hypot(x - c, z - c) > reach - 8.0:
+                x, y, z = points[-1]
+                break
+            points.append((x, y, z))
+            if level < 2 and (k > 0 or level > 0):
+                side = -side
+                grow((x, y, z), angle + side * rng.uniform(0.65, 1.05), rise * 0.5 + rng.uniform(0.10, 0.35),
+                     length * rng.uniform(0.42, 0.58), thick * 0.55, level + 1)
+            if level == 2 and k > 0:
+                spray((x + rng.uniform(-2.0, 2.0), y + 1.0, z + rng.uniform(-2.0, 2.0)), rng.uniform(5.0, 8.0))
+        if len(points) > 1:
+            limb(points, thick, max(1.0, thick * 0.4))
+        spray((x, y + 1.0, z), rng.uniform(6.5, 9.5))
+
+    # Roots flaring into the trunk, which leans one way and back.
+    lean = rng.uniform(0.0, 2.0 * math.pi)
+    lx, lz = math.cos(lean), math.sin(lean)
+    for k in range(6):
+        a = lean + k * math.pi / 3.0 + rng.uniform(-0.25, 0.25)
+        far = rng.uniform(9.0, 12.0)
+        limb([(c + math.cos(a) * far, 1, c + math.sin(a) * far), (c + math.cos(a) * 5.0, 4, c + math.sin(a) * 5.0), (c, 10, c)], 4, 6)
+    low = (c + lx * 2.0, 18, c + lz * 2.0)
+    fork = (c - lx * 3.0, 38, c - lz * 3.0)
+    limb([(c, 0, c), low, fork], 11, 9)
+
+    # The lower tier: long limbs, reaching far out and almost level at the end.
+    count = 6
+    for k in range(count):
+        a = lean + k * 2.0 * math.pi / count + rng.uniform(-0.2, 0.2)
+        grow((fork[0], fork[1] - rng.uniform(0.0, 8.0), fork[2]), a, rng.uniform(0.75, 1.05), rng.uniform(50.0, 60.0), 6.5, 0)
+    # The leader carries an upper tier of shorter, steeper limbs, and the top.
+    mid = (c + lx * 3.0, 58, c + lz * 3.0)
+    crown = (c + lx * 1.0, 80, c + lz * 1.0)
+    limb([fork, mid, crown], 8, 4)
+    for k in range(4):
+        a = lean + 0.5 + k * 0.5 * math.pi + rng.uniform(-0.25, 0.25)
+        grow((mid[0], mid[1] + k * 3.0, mid[2]), a, rng.uniform(1.0, 1.3), rng.uniform(32.0, 38.0), 4.5, 0)
+    for k in range(3):
+        a = lean + k * 2.0 * math.pi / 3.0 + rng.uniform(-0.3, 0.3)
+        grow(crown, a, rng.uniform(1.1, 1.5), rng.uniform(16.0, 21.0), 3.0, 1)
+    # A twig from the outermost spray to the model's edge, on all four sides.
+    for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        at = max((s[0] for s in sprays), key=lambda q: (q[0] - c) * dx + (q[2] - c) * dz)
+        tip = (c + dx * (reach - 6.0) if dx else at[0], at[1] - 2.0, c + dz * (reach - 6.0) if dz else at[2])
+        limb([at, tip], 2, 1)
+        limb([tip, (c + dx * reach if dx else at[0], tip[1], c + dz * reach if dz else at[2])], 1, 1)
+        sprays.append((tip, 6.5, 3.2))
+
+    # Each spray is a loose pad of tufts, small blocks of petals on a twig: close
+    # together in the middle, apart at the rim, where they also hang lower. A
+    # tuft's tone falls from pale on top to deep underneath.
+    rough = hash2((m.x // 2) * 131 + m.y // 2, (m.z // 2) * 17 + (m.y // 2) * 7, seed)
+    speck = hash2(m.x * 7 + m.y, m.z * 3 + m.y * 11, seed + 1)
+    blossom = np.zeros(m.grid.shape, dtype=bool)
+    strand = np.zeros(m.grid.shape, dtype=bool)
+    shade = np.full(m.grid.shape, 9.0)
+    for (x, y, z), wide, tall in sprays:
+        for _ in range(int(wide * 1.7)):
+            turn = rng.uniform(0.0, 2.0 * math.pi)
+            out = math.sqrt(rng.uniform(0.0, 1.0))
+            half = rng.uniform(1.3, 2.6) - out * 0.5
+            at = (x + math.cos(turn) * out * wide, y + (1.0 - out * out) * tall * rng.uniform(0.3, 1.0) - out * 1.5, z + math.sin(turn) * out * wide)
+            at = [min(max(v, half), size - 1 - half) if n != 1 else v for n, v in enumerate(at)]
+            box = tuple(slice(max(0, int(round(v - h))), int(round(v + h)) + 1) for v, h in zip(at, (half, half * 0.75, half)))
+            # The tuft's corners are knocked off.
+            far = (np.abs(m.x[box] - at[0]) + np.abs(m.z[box] - at[2])) / half + np.abs(m.y[box] - at[1]) / (half * 1.4)
+            here = far <= 2.1
+            blossom[box] |= here
+            lift = (at[1] - y) / tall
+            shade[box] = np.where(here, np.minimum(shade[box], 0.46 - lift * 0.30 - (m.y[box] - at[1]) / half * 0.30), shade[box])
+            # A strand of petals hangs off some of the tufts at the rim.
+            if out > 0.75 and rng.uniform() < 0.10:
+                px, py, pz = int(at[0]), int(at[1]), int(at[2])
+                strand[px, max(40, py - int(rng.uniform(4.0, 10.0))):py, pz] = True
+    # Blossom with more blossom close above it lies in the shade.
+    above = np.cumsum(blossom[:, ::-1, :], axis=1)[:, ::-1, :] - blossom
+    tone = np.clip(shade + np.minimum(above, 12) * 0.036 + (rough - 0.5) * 0.14 + (speck - 0.5) * 0.10, 0.0, 0.999)
+    m.fill(strand & (m.grid < 0) & (m.y > 40), CHERRY[2])
+    # The wood runs through the sprays and shows here and there.
+    m.fill(blossom & ((m.grid < 0) | (speck > 0.35)), pick(CHERRY, tone))
+    # Mark the four sides, so trimming cannot shift the trunk off center.
+    for x, z in ((0, reach), (size - 1, reach), (reach, 0), (reach, size - 1)):
+        if not (m.grid[x, :, :] if z == reach else m.grid[:, :, z]).max() >= 0:
+            raise ValueError(f'cherry {seed}: no blossom reaches the side at {x}, {z}')
+    # The raven's perch: the highest blossom.
+    top = np.argwhere(m.grid >= 0)
+    top = top[top[:, 1].argmax()]
+    print('top', top, 'sprays', len(sprays))
+    perch(m, (int(top[0]), int(top[1]), int(top[2])))
+    return m
+
+
 RECIPES = {
     'CrossingHearth': crossing_hearth,
     'CrossingBrazierPillar': crossing_brazier_pillar,
@@ -1703,6 +2042,7 @@ RECIPES = {
     'CrossingActBanner5': lambda: crossing_act_banner(5),
     'CrossingActBanner6': lambda: crossing_act_banner(6),
     'CrossingCircleGlow': crossing_circle_glow,
+    'CrossingArenaGlow': crossing_arena_glow,
     'CrossingArcadeCenter': crossing_arcade_center,
     'CrossingArcadeWingL': lambda: crossing_arcade_wing('left'),
     'CrossingArcadeWingR': lambda: crossing_arcade_wing('right'),
@@ -1726,7 +2066,18 @@ RECIPES = {
     'CrossingLampPost': crossing_lamp_post,
     'CrossingStonePlanter': crossing_stone_planter,
     'CrossingMarketStall': crossing_market_stall,
+    'CrossingShrine': crossing_shrine,
     'CrossingSignpost': crossing_signpost,
+    'CrossingWallZ': lambda: crossing_wall(76, 871),
+    'CrossingWallZB': lambda: crossing_wall(76, 877),
+    'CrossingWallX': lambda: crossing_wall(76, 881).turned(),
+    'CrossingWallXB': lambda: crossing_wall(76, 887).turned(),
+    'CrossingWallXShort': lambda: crossing_wall(36, 891).turned(),
+    'CrossingWallPierZ': crossing_wall_pier,
+    'CrossingWallPierX': lambda: crossing_wall_pier().turned(),
+    'CrossingWallCorner': crossing_wall_corner,
+    'CrossingCherryA': lambda: crossing_cherry(11),
+    'CrossingCherryB': lambda: crossing_cherry(29),
 }
 
 

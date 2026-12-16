@@ -6,6 +6,12 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     int ShotUiScaleSeen = 1
     -vec3 ShotGoal
     -vec3 ShotWaypoint
+    // For how many steps she has not moved though told to walk, and the way
+    // around what holds her.
+    -vec3 ShotLastAt
+    -int ShotStillFor
+    -vec3 ShotDetourWay
+    -int ShotDetour
     -int ShotPlanAge
     // Tags spawn lines declared so far, while a script is being checked.
     -string [] ShotCheckedTags
@@ -655,27 +661,69 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     }
 
     // Which way she walks toward ShotGoal: straight where open, otherwise along
-    // the same A* the enemies use, planned again every half second.
+    // the same A* the enemies use but looking farther, planned again every half second.
     -vec3 ShotDirection(QuaxelWorld& world)
     {
         vec3 at = PlayerPlace.Position
         vec3 straight = Math.Normalize(vec3(ShotGoal.X - at.X, 0.0, ShotGoal.Z - at.Z))
-        if LineOpen(at, ShotGoal, PlayerRadius()) {
+        // Steps around what she caught on, for a moment.
+        if ShotDetour > 0 {
+            ShotDetour--
+            return ShotDetourWay
+        }
+        ShotStillFor = Math.Hypot(at.X - ShotLastAt.X, at.Z - ShotLastAt.Z) < 0.01 ? ShotStillFor + 1 | 0
+        ShotLastAt = at
+        if LineOpen(at, ShotGoal, PlayerRadius() + 0.1) {
             ShotPlanAge = 1000
-            return straight
+            if ShotStillFor < 20 { return straight }
         }
         ShotPlanAge++
         if ShotPlanAge >= 30 || Math.Hypot(ShotWaypoint.X - at.X, ShotWaypoint.Z - at.Z) < 0.25 {
             ShotPlanAge = 0
             vec3 waypoint = at
-            if !PlanStep(at, ShotGoal, PlayerRadius(), waypoint) { waypoint = ShotGoal }
+            if !PlanStep(at, ShotGoal, PlayerRadius(), HellfeatherPathScratch.ScriptRoom, HellfeatherPathScratch.ScriptSpan, HellfeatherPathScratch.ScriptExpanded, waypoint) { waypoint = ShotGoal }
             ShotWaypoint = waypoint
         }
-        if Math.Hypot(ShotWaypoint.X - at.X, ShotWaypoint.Z - at.Z) < 0.01 { return straight }
-        return Math.Normalize(vec3(ShotWaypoint.X - at.X, 0.0, ShotWaypoint.Z - at.Z))
+        vec3 way = straight
+        if Math.Hypot(ShotWaypoint.X - at.X, ShotWaypoint.Z - at.Z) >= 0.01 { way = Math.Normalize(vec3(ShotWaypoint.X - at.X, 0.0, ShotWaypoint.Z - at.Z)) }
+        if ShotStillFor < 20 { return way }
+        // Caught: the open direction nearest to the way she wants to go.
+        ShotStillFor = 0
+        ShotPlanAge = 1000
+        float best = -2.0
+        for k : 0; k < 16; k++ {
+            float angle = (float)k * 0.3926991
+            vec3 side = vec3(Math.Cos(angle), 0.0, Math.Sin(angle))
+            if !LineOpen(at, at + side * 0.75, PlayerRadius()) { continue }
+            float along = side.X * way.X + side.Z * way.Z
+            if along <= best { continue }
+            best = along
+            ShotDetourWay = side
+            ShotDetour = 12
+        }
+        return ShotDetour > 0 ? ShotDetourWay | way
     }
 }
 T{
+    ADropIsTheNearestOfItsKind()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.PinWorldSeed = true
+        T.IsTrue(game.Prepare(world))
+        vec3 at = game.PlayerPlace.Position
+        T.IsTrue(game.Ground.Place(world, HellfeatherItems.HealthPotion, at + vec3(40.0, 0.0, 0.0)))
+        T.IsTrue(game.Ground.Place(world, HellfeatherItems.HealthPotion, at + vec3(1.0, 0.0, 0.0)))
+        T.IsTrue(game.Ground.Place(world, HellfeatherItems.HealthPotion, at + vec3(20.0, 0.0, 0.0)))
+        QuaxelShotScript script
+        T.IsTrue(script.Parse("drop health potion"))
+        QuaxelShotArgs args
+        script.Fill(0, args)
+        QuaxelShotTarget found
+        T.IsTrue(game.ShotLocate(world, args, 1280, 720, found))
+        T.IsTrue(Math.Abs(found.World.X - at.X - 1.0) < 0.1)
+    }
+
     ReseedRepeatsTheRollsWhateverCameBefore()
     {
         HellfeatherGame game()

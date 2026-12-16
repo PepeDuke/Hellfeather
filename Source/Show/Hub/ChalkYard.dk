@@ -14,10 +14,11 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             return
         }
 
-        int glowVol = Terrain.Crossing.Pieces.Volume[HellfeatherCrossingPiece.CrossingCircleGlow]
         if !ChalkYard.Initialized {
             ChalkYard.EnsureCircles()
-            for i : 0; i < 6; i++ {
+            for i : 0; i < OrrasCrossing.CircleCount; i++ {
+                int glowVol = Terrain.Crossing.Pieces.Volume[HellfeatherCrossingPiece.CrossingCircleGlow]
+                if i == OrrasCrossing.ArenaCircle { glowVol = Terrain.Crossing.Pieces.Volume[HellfeatherCrossingPiece.CrossingArenaGlow] }
                 vec3 p = OrrasCrossing.CircleWorldPos(i)
                 float gy = Terrain.GroundY(p.X, p.Z)
                 ChalkYard.Circles[i].ActIndex = i
@@ -39,7 +40,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         }
 
         vec3 up = vec3(0.0, 1.0, 0.0)
-        for i : 0; i < 6; i++ {
+        for i : 0; i < OrrasCrossing.CircleCount; i++ {
+            bool arena = i == OrrasCrossing.ArenaCircle
             vec3 c = ChalkYard.Circles[i].Center
             float gy = Terrain.GroundY(c.X, c.Z)
             if Math.Abs(gy - c.Y) > 0.05 {
@@ -53,7 +55,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             }
 
             float dist = Math.Hypot(player.X - c.X, player.Z - c.Z)
-            bool localIn = dist <= OrrasCrossing.ChalkCircleRadius + 0.18
+            bool localIn = dist <= OrrasCrossing.CircleRadius(i) + 0.18
             ChalkYard.Circles[i].LocalInside = localIn
             int count = localIn ? 1 | 0
             if ChalkYard.Circles[i].ServerOccupiedCount > count { count = ChalkYard.Circles[i].ServerOccupiedCount }
@@ -70,15 +72,17 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                         QuaxelPointLight light
                         light.Offset = vec3(0.0, 16.0, 0.0)
                         light.CastShadows = false
-                        light.Radius = 5.4
-                        light.Intensity = 34.0
+                        light.Radius = arena ? 10.0 | 5.4
+                        light.Intensity = arena ? 70.0 | 34.0
                         light.Color = vec3(0.28, 0.80, 1.0)
                         world.SetPointLight(node, light)
                         ChalkYard.Circles[i].LightOn = true
                     }
                 }
                 if !world.IsEffectPlaying(ChalkYard.Circles[i].GlowEffect) {
-                    ChalkYard.Circles[i].GlowEffect = ShowEffect(world, ChalkYard.ActiveRingStyle(), vec3(c.X, c.Y + 0.10, c.Z), up)
+                    QuaxelEffectStyle ring = ChalkYard.ActiveRingStyle()
+                    if arena { ring = ChalkYard.ArenaRingStyle() }
+                    ChalkYard.Circles[i].GlowEffect = ShowEffect(world, ring, vec3(c.X, c.Y + 0.10, c.Z), up)
                 }
             } else {
                 if node > 0 && world.Exists(node) {
@@ -195,6 +199,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             int sy = (int)((proj.Y + 1.0) * 0.5 * (float)height) / scale
 
             string label = OrrasCrossing.ActLabel(i) + " (" + QuaxelUi.FormatInt(ChalkYard.Circles[i].OccupiedCount) + "/5) - " + OrrasCrossing.ActSubtitle(i) + (ChalkYard.Circles[i].ServerLaunching ? " [Launching]" | "")
+            if i == OrrasCrossing.ArenaCircle { label = OrrasCrossing.ActLabel(i) + " - " + OrrasCrossing.ActSubtitle(i) }
             int boxW = (int)Length(label) * 6 + 8
             int boxX = sx - boxW / 2
             int boxY = sy - 12
@@ -216,12 +221,56 @@ T{
         QuaxelInputState input
         game.Simulate(world, input, 30)
 
-        // All 6 Act circles are walkable and inlaid with chalk/gold/medallion surfaces.
-        for i : 0; i < 6; i++ {
+        // All circles are walkable and inlaid with chalk/gold/medallion surfaces.
+        for i : 0; i < OrrasCrossing.CircleCount; i++ {
             vec3 c = OrrasCrossing.CircleWorldPos(i)
             T.IsFalse(game.Terrain.IsBlocked(c.X, c.Z))
             int surf = game.Terrain.SurfaceAt(c.X, c.Z)
             T.IsTrue(surf == HellfeatherSurface.CrossingChalk || surf == HellfeatherSurface.CrossingGold || surf == HellfeatherSurface.CrossingMedallion)
+        }
+
+        // Every circle can be walked into straight from the plaza's side, past its banner.
+        vec3 middle = HellfeatherRealm.CrossingCenter()
+        for i : 0; i < 6; i++ {
+            float u = OrrasCrossing.CircleU(i) + (i < 3 ? 1.85 | -1.85)
+            float last = 0.0
+            for n : 0; n <= 44; n++ {
+                float v = OrrasCrossing.CircleV(i) - 5.5 + (float)n * 0.125
+                float x = middle.X + (u + v) * 0.70710678
+                float z = middle.Z + (v - u) * 0.70710678
+                T.IsFalse(game.Terrain.CircleBlocked(x, z, 0.4))
+                float y = game.Terrain.GroundY(x, z)
+                if n > 0 { T.IsTrue(Math.Abs(y - last) < 0.2) }
+                last = y
+            }
+        }
+
+        // The big circle is open floor all over and can be walked to from each act's circle.
+        vec3 arena = OrrasCrossing.CircleWorldPos(OrrasCrossing.ArenaCircle)
+        for n : 0; n < 32; n++ {
+            float turn = (float)n * 0.19635
+            float reach = OrrasCrossing.ArenaCircleRadius * (n % 2 == 0 ? 1.0 | 0.5)
+            T.IsFalse(game.Terrain.CircleBlocked(arena.X + Math.Cos(turn) * reach, arena.Z + Math.Sin(turn) * reach, 0.4))
+        }
+        for i : 0; i < 6; i++ {
+            vec3 start = OrrasCrossing.CircleWorldPos(i)
+            for n : 0; n <= 40; n++ {
+                float share = (float)n / 40.0
+                T.IsFalse(game.Terrain.CircleBlocked(Math.Lerp(start.X, arena.X, share), Math.Lerp(start.Z, arena.Z, share), 0.4))
+            }
+        }
+
+        // The walk around the outside of the yard is open from the tavern's side.
+        for n : 0; n <= 40; n++ {
+            T.IsFalse(game.Terrain.CircleBlocked(middle.X + 34.2, middle.Z + 0.5 + (float)n * 0.25, 0.4))
+        }
+        T.IsFalse(game.Terrain.CircleBlocked(middle.X + 31.0, middle.Z - 4.6, 0.4))
+
+        // The wall over the water has no gap where the yard meets it.
+        for n : 0; n <= 180; n++ {
+            float along = -20.0 + (float)n * 0.2
+            float outer = along < OrrasCrossing.BastionMinZ ? OrrasCrossing.IslandMaxX | OrrasCrossing.BastionMaxX
+            T.IsTrue(game.Terrain.IsBlocked(middle.X + outer - 0.3, middle.Z + along))
         }
 
         // Player spawned inside Act III circle (index 2): it must be active & glowing!
@@ -235,6 +284,15 @@ T{
         T.IsFalse(game.ChalkYard.IsCircleActive(0))
         T.IsTrue(world.IsHidden(game.ChalkYard.Circles[0].GlowNode))
         T.IsFalse(game.ChalkYard.Circles[0].LightOn)
+
+        // The big circle lights up by itself when she stands at its edge.
+        QuaxelTransform there = game.PlayerPlace
+        there.Position = vec3(arena.X + 3.2, game.Terrain.GroundY(arena.X + 3.2, arena.Z) + game.PlayerRadius(), arena.Z)
+        game.PlacePlayer(world, there)
+        game.Simulate(world, input, 5)
+        T.IsTrue(game.ChalkYard.IsCircleActive(OrrasCrossing.ArenaCircle))
+        T.AreEqual(game.ChalkYard.ActiveCount(), 1)
+        T.IsTrue(game.ChalkYard.Circles[OrrasCrossing.ArenaCircle].GlowNode > 0)
 
         // Moving the player into Act I circle (index 0) lights Act I and dims Act III!
         vec3 act1 = OrrasCrossing.CircleWorldPos(0)

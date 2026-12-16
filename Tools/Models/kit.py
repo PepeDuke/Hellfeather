@@ -114,6 +114,10 @@ QUILL_BLACK = color('quill black', (26, 24, 30), (40, 36, 46), (58, 50, 66))
 # The Hollow Wand's pale blue spirit fire, from its core out.
 SPIRIT = color('spirit', (190, 236, 255), (104, 186, 236), (44, 104, 168))
 
+# The cherry trees of Orra's Crossing: blossom from lit crown to shaded underside, and bark.
+CHERRY = color('cherry', (255, 214, 232), (250, 186, 214), (240, 160, 196), (222, 132, 174), (192, 100, 146))
+CHERRY_BARK = color('cherry bark', (72, 46, 52), (56, 35, 42), (88, 60, 62), (42, 26, 32))
+
 
 def compact(grids):
     """Renumbers palette indexes so a model's file lists only the colors it
@@ -185,6 +189,14 @@ class Model:
         mask = ((self.x - cx) / rx) ** 2 + ((self.y - cy) / ry) ** 2 + ((self.z - cz) / rz) ** 2 <= 1.0
         self.fill(mask, colors)
         return mask
+
+    def turned(self):
+        """A copy turned a quarter turn about Y, so its +Z front faces +X."""
+        width, height, depth = self.grid.shape
+        made = Model(depth, height, width)
+        made.grid = self.grid.transpose(2, 1, 0)[:, :, ::-1].copy()
+        made.perches = [(z, y, width - 1 - x) for x, y, z in self.perches]
+        return made
 
     def trimmed(self):
         """The grid cut to its solid bounds."""

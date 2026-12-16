@@ -1,0 +1,187 @@
+// What an agent playing the game is told besides the picture (Quaxel-Engine
+// Docs/Mcp.md): the numbers and names around her, in the words the .qshot
+// commands take, so "person", "kind", "tag" and "reply" can be used as they are.
+#if MCP
+{
+    HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+    {
+        DescribeState(QuaxelWorld& world, QuaxelJsonWriter& out)
+        {
+            out.Text("screen", Screen.Name)
+            out.Bool("online", PlaysOnline())
+            if Screen != HellfeatherScreen.Playing { return }
+            vec3 player = PlayerPlace.Position
+            out.Text("realm", Terrain.Realm.Name)
+            out.String("zone", ZoneName())
+            out.Bool("in_town", InTown(player))
+            if Cutscene.Playing { out.Text("cutscene", Cutscene.Scene.Name) }
+            out.BeginObject("player")
+            DescribePoint(out, player)
+            out.Int("health", PlayerHealth)
+            out.Int("max_health", PlayerMaxHealth())
+            out.Int("mana", PlayerMana)
+            out.Int("max_mana", PlayerMaxMana())
+            out.Int("level", Passives.Level.Level)
+            out.Int("experience", Passives.Level.Experience)
+            out.Int("gold", Inventory.Items.Gold)
+            out.EndObject()
+            DescribePanels(out)
+            if Talk.Open { DescribeTalk(out) }
+            DescribeEnemies(out, world, player)
+            DescribeGround(out, player)
+            DescribePeople(out, player)
+            DescribeItems(out)
+            out.BeginArray("quests")
+            int first = Quests.Base()
+            for quest : first; quest < first + HellfeatherQuests.PerAct; quest++ {
+                HellfeatherQuestState state = Quests.StateOf(quest)
+                if state == HellfeatherQuestState.Unknown { continue }
+                out.BeginObject("")
+                out.String("title", HellfeatherQuests.TitleOf(quest))
+                out.Text("state", state.Name)
+                out.EndObject()
+            }
+            out.EndArray()
+        }
+
+        -DescribePoint(QuaxelJsonWriter& out, vec3 at)
+        {
+            out.Number("x", at.X, 1)
+            out.Number("y", at.Y, 1)
+            out.Number("z", at.Z, 1)
+        }
+
+        // How far across the ground something is from her.
+        -float DescribeDistance(QuaxelJsonWriter& out, vec3 at, vec3 player)
+        {
+            float distance = Math.Hypot(at.X - player.X, at.Z - player.Z)
+            out.Number("distance", distance, 1)
+            return distance
+        }
+
+        -DescribePanels(QuaxelJsonWriter& out)
+        {
+            out.BeginArray("open")
+            if Inventory.Open { out.String("", "inventory") }
+            if Runes.Open { out.String("", "runes") }
+            if QuestLog.Open { out.String("", "quests") }
+            if StatsScreen.Open { out.String("", "stats") }
+            if Passives.Open { out.String("", "passives") }
+            if Shop.Open { out.String("", "shop") }
+            if Stash.Open { out.String("", "stash") }
+            if Talk.Open { out.String("", "talk") }
+            if WaypointWindow.Open { out.String("", "waypoints") }
+            if AutoMap.Open { out.String("", "map") }
+            if Console.Open { out.String("", "console") }
+            out.EndArray()
+        }
+
+        -DescribeTalk(QuaxelJsonWriter& out)
+        {
+            out.BeginObject("talk")
+            out.String("person", Talk.Speaker)
+            // Her own lines are in a close-up too.
+            if !Talk.Choosing() { out.String("speaker", Talk.Voice() == HellfeatherVoice.Wren ? "Wren" | Talk.Speaker) }
+            // A close-up says one thing at a time; a panel shows them all.
+            if Talk.CloseUp && Talk.Beat < Talk.Beats.Len { out.String("says", Talk.Beats[Talk.Beat].Text) }
+            else if !Talk.CloseUp {
+                out.BeginArray("says")
+                for beat : Talk.Beats { out.String("", beat.Text) }
+                out.EndArray()
+            }
+            out.Bool("choosing", Talk.Choosing())
+            out.BeginArray("replies")
+            for i : 0; i < Talk.Options.Len; i++ {
+                out.BeginObject("")
+                out.Text("reply", Talk.Replies[i].Name)
+                out.String("text", Talk.Options[i])
+                out.EndObject()
+            }
+            out.EndArray()
+            out.EndObject()
+        }
+
+        // The enemies awake around her, at most 24.
+        -DescribeEnemies(QuaxelJsonWriter& out, QuaxelWorld& world, vec3 player)
+        {
+            out.BeginArray("enemies")
+            int told = 0
+            for i : 0; i < Enemies.Len; i++ {
+                if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
+                if told >= 24 { break }
+                told++
+                out.BeginObject("")
+                out.String("kind", Spawner.Table.Kinds[Enemies[i].Kind].Name)
+                if Length(Enemies[i].ShotTag) > 0 { out.String("tag", Enemies[i].ShotTag) }
+                out.Int("health", Enemies[i].Health)
+                out.Int("max_health", Enemies[i].MaxHealth)
+                DescribeDistance(out, Enemies[i].Place.Position, player)
+                out.EndObject()
+            }
+            out.EndArray()
+        }
+
+        // What lies within 20 m, at most 24.
+        -DescribeGround(QuaxelJsonWriter& out, vec3 player)
+        {
+            out.BeginArray("drops")
+            int told = 0
+            for entry : Ground.Entries {
+                vec3 at = entry.Position
+                if Math.Hypot(at.X - player.X, at.Z - player.Z) > 20.0 { continue }
+                if told >= 24 { break }
+                told++
+                HellfeatherItemKind kind = HellfeatherItems.Get(entry.Item)
+                out.BeginObject("")
+                out.String("item", kind.Name)
+                out.Text("rarity", entry.Mods.Rarity.Name)
+                if entry.Amount > 1 { out.Int("amount", entry.Amount) }
+                DescribeDistance(out, at, player)
+                out.EndObject()
+            }
+            out.EndArray()
+        }
+
+        // People, doors, waypoints and other things to click within 30 m, at most 30.
+        -DescribePeople(QuaxelJsonWriter& out, vec3 player)
+        {
+            out.BeginArray("spots")
+            int told = 0
+            for spot : People.Spots {
+                if !spot.Shown || spot.Realm != Terrain.Realm { continue }
+                if Math.Hypot(spot.Feet.X - player.X, spot.Feet.Z - player.Z) > 30.0 { continue }
+                if told >= 30 { break }
+                told++
+                out.BeginObject("")
+                out.Text("kind", spot.Kind.Name)
+                if spot.Person != HellfeatherPerson.None { out.Text("person", spot.Person.Name) }
+                out.String("title", spot.Title)
+                DescribeDistance(out, spot.Feet, player)
+                out.EndObject()
+            }
+            out.EndArray()
+        }
+
+        -DescribeItems(QuaxelJsonWriter& out)
+        {
+            out.BeginArray("bag")
+            for entry : Inventory.Items.Bag {
+                HellfeatherItemKind kind = HellfeatherItems.Get(entry.Item)
+                out.String("", kind.Name)
+            }
+            out.EndArray()
+            out.BeginObject("worn")
+            for slot : HellfeatherSlot {
+                HellfeatherItems item = Inventory.Items.Equipped[(int)slot]
+                if item == HellfeatherItems.None { continue }
+                HellfeatherItemKind kind = HellfeatherItems.Get(item)
+                out.String((string)slot.Name, kind.Name)
+            }
+            out.EndObject()
+            if Inventory.Items.Held != HellfeatherItems.None {
+                HellfeatherItemKind held = HellfeatherItems.Get(Inventory.Items.Held)
+                out.String("on_cursor", held.Name)
+            }
+        }
+    }
+}
