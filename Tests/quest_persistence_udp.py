@@ -4,12 +4,12 @@ Verifies live playtest issue #1 (Multiplayer.md §25):
   1. Server #1 starts on a fresh SQLite ledger.db.
   2. Client #1 connects over encrypted UDP, registers, plays, walks to Matthew,
      picks TakeCommission via the real dialogue Answer() path, receives QuestUpdate
-     and server-witnessed 25 gold, and disconnects cleanly.
+     and server-witnessed 100 gold, and disconnects cleanly.
   3. Server #1 stops cleanly (auditClean=1, questTalks=1, questSteps=1).
   4. Server #2 starts on the EXACT SAME SQLite ledger.db.
   5. Client #2 logs back into the same account/character and verifies:
      - Login QuestUpdate snapshot + character record restore Quests.Moult == 1,
-       QuestState == Active, LedgerSteps[1] == 1, and Gold >= 25.
+       QuestState == Active, LedgerSteps[1] == 1, and Gold >= 100.
   6. Operator `--audit` on ledger.db exits clean (0).
 """
 from pathlib import Path
@@ -112,7 +112,7 @@ def main() -> None:
         assert made.returncode == 0 and len(keys) == 1, f"Could not make secrets:\n{made.stdout}{made.stderr}"
         server_key = keys[0]
 
-        # Session 1: talk to Matthew (TakeCommission), earn 25g, disconnect.
+        # Session 1: talk to Matthew (TakeCommission), earn 100g, disconnect.
         c1_out, s1_out = run_server_session(tmp, secrets, server_key, "talk", "QUEST_SMOKE_TALK_OK")
         assert "questTalks=1 questTalksRefused=0 questSteps=1" in s1_out, f"Server 1 did not record quest step:\n{s1_out}"
 

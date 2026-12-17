@@ -1,0 +1,132 @@
+// What she sees after a fall: the world darkens under "YOU DIED", then the
+// loading screen covers her way back to town. The rules say when she gets up
+// and where (HellfeatherSim.StepFallenPlayer and RevivePlayer; online, the
+// server's); nothing here changes them.
+HellfeatherDeathScreen
+#{
+    // Seconds after the fall: she has landed before the words come up.
+    #float ShowAt = 0.6
+    #float FadeSeconds = 0.7
+    // The loading screen is up this long before she gets up, so the window has
+    // shown it before building the town holds a frame.
+    #float LoadLead = 0.25
+    // Steps the loading screen stays at least, so it never only flashes.
+    #int LoadSteps = 45
+    #string Headline = "YOU DIED"
+
+    // How far the screen has come up, 0 to 1.
+    float Share(float fallen) { return Math.Clamp((fallen - ShowAt) / FadeSeconds, 0.0, 1.0) }
+
+    // Town is where she will wake, or empty if she gets up where she lies.
+    Draw(QuaxelUi& ui, int width, int height, float fallen, string town)
+    {
+        float show = Share(fallen)
+        if show <= 0.0 { return }
+        int scale = ui.ScaleFor(width, height)
+        int gridWidth = width / scale
+        int gridHeight = height / scale
+        ui.OverlayRect(0, 0, gridWidth, gridHeight, HellfeatherInventoryScreen.Glow(0xFF0A0405, show * 0.72))
+        int letter = 5
+        int x = (gridWidth - QuaxelUiFont.TextWidth((int)Length(Headline)) * letter) / 2
+        int y = gridHeight / 2 - 7 * letter
+        HellfeatherBigText.Draw(ui, x + 2, y + 2, Headline, letter, HellfeatherInventoryScreen.Glow(0xFF000000, show), -1.0)
+        HellfeatherBigText.Draw(ui, x, y, Headline, letter, HellfeatherInventoryScreen.Glow(0xFFB0281E, show), -1.0)
+        if Length(town) == 0 { return }
+        string detail = "You will wake in " + town + "."
+        ui.OverlayText((gridWidth - QuaxelUiFont.TextWidth((int)Length(detail))) / 2, y + 7 * letter + 12, detail, HellfeatherInventoryScreen.Glow(0xFFB8A890, show))
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    // The loading screen is up for her way back to town, since this step.
+    -bool Resurrecting
+    -int ResurrectedAt
+
+    // Whether a fall takes her back to town. In a co-op instance she gets up
+    // where she lies (ServerRaisesHer).
+    bool RevivesInTown() { return GameNetRole != QuaxelNetRole.Client || !InCoopInstance }
+
+    string ReviveTownName()
+    {
+        HellfeatherRealm realm = ReviveRealm()
+        if realm == HellfeatherRealm.Thornmere { return HellfeatherQuests.CampName }
+        return realm == HellfeatherRealm.Fenmarch ? "Ravenford" | HellfeatherZoneNames.RealmName(realm)
+    }
+
+    // Draws the loading screen from just before she gets up until the ground
+    // around her in town is there. True while it has the frame. A town on
+    // another level is an online trip of its own (UpdatePendingTravel), or
+    // offline one that holds the frame while this stays on the window.
+    bool UpdateResurrection(QuaxelUi& ui, QuaxelWorld& world, int width, int height)
+    {
+        if PlayerHealth <= 0 {
+            if !RevivesInTown() || FallenSeconds < RespawnSeconds() - HellfeatherDeathScreen.LoadLead { return false }
+            if !Resurrecting {
+                Resurrecting = true
+                ResurrectedAt = StepsSimulated
+                LoadingTip++
+            }
+        }
+        else if Resurrecting && StepsSimulated - ResurrectedAt >= HellfeatherDeathScreen.LoadSteps && Terrain.IsReadyWithin(PlayerPlace.Position, HellfeatherLevels.TripReadyRadius) { Resurrecting = false }
+        if !Resurrecting { return false }
+        HellfeatherLoadingScreen.Draw(ui, width, height, "Returning to town...", LoadingTip)
+        return true
+    }
+}
+T{
+    // Fallen in a dungeon she wakes in town, on its own level, whole; what she
+    // left down there is kept as any trip keeps it.
+    FallenInADungeonSheWakesInTown()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.Undercroft, HellfeatherRealm.Landing(HellfeatherRealm.Undercroft) + vec3(0.0, 0.0, 1.5), true))
+        T.IsTrue(game.ReviveTownName() == "Ravenford")
+        QuaxelUi ui
+        ui.FitPixels(HellfeatherHud.GridWidth, HellfeatherHud.GridHeight)
+        game.PlayerHealth = 0
+        QuaxelInputState input
+        game.Simulate(world, input, 150)
+        T.AreEqual(game.Terrain.Realm, HellfeatherRealm.Undercroft)
+        T.IsFalse(game.UpdateResurrection(ui, world, 1280, 720))
+        game.Simulate(world, input, 20)
+        T.AreEqual(game.PlayerHealth, 0)
+        T.IsTrue(game.UpdateResurrection(ui, world, 1280, 720))
+        game.Simulate(world, input, 15)
+        T.AreEqual(game.Terrain.Realm, HellfeatherRealm.Fenmarch)
+        T.IsTrue(game.InTown(game.PlayerPlace.Position))
+        T.AreEqual(game.PlayerHealth, game.PlayerMaxHealth())
+        T.IsFalse(game.TripPending)
+        // Up a while longer, then gone for good.
+        T.IsTrue(game.UpdateResurrection(ui, world, 1280, 720))
+        game.Simulate(world, input, 60)
+        T.IsFalse(game.UpdateResurrection(ui, world, 1280, 720))
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.Undercroft, HellfeatherRealm.Landing(HellfeatherRealm.Undercroft) + vec3(0.0, 0.0, 1.5), true))
+    }
+
+    FallenInActTwoSheWakesAtTheEncampment()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Quests.ActTwo = true
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.Cloister, HellfeatherRealm.Landing(HellfeatherRealm.Cloister) + vec3(0.0, 0.0, 1.5), true))
+        game.PlayerHealth = 0
+        QuaxelInputState input
+        game.Simulate(world, input, 185)
+        T.AreEqual(game.Terrain.Realm, HellfeatherRealm.Thornmere)
+        T.IsTrue(game.InCamp(game.PlayerPlace.Position))
+        T.AreEqual(game.PlayerHealth, game.PlayerMaxHealth())
+    }
+
+    TheWordsComeUpOnceSheHasLanded()
+    {
+        T.AreEqual(HellfeatherDeathScreen.Share(0.0), 0.0)
+        T.AreEqual(HellfeatherDeathScreen.Share(HellfeatherDeathScreen.ShowAt), 0.0)
+        HellfeatherGame game()
+        // Whole well before the loading screen takes over.
+        T.AreEqual(HellfeatherDeathScreen.Share(game.RespawnSeconds() - HellfeatherDeathScreen.LoadLead - 1.0), 1.0)
+    }
+}

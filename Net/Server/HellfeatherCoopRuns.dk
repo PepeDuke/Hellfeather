@@ -1194,13 +1194,17 @@ HellfeatherCoopRuns
         // Their clip clocks run on, as the frames carry them.
         run.Game.AdvanceEnemyPoses(sharedWorld, dt)
 
-        // 2. Step authoritative projectiles.
+        // 2. Step authoritative projectiles. A shot ends at the first living
+        // enemy it reaches or, failing that, where the ground or a placement
+        // stops it, by the rule her solo shots go by (StepPlayerShots).
         for p : (int)run.Projectiles.Len - 1; p >= 0; p-- {
+            vec3 prevPos = run.Projectiles[p].Position
             run.Projectiles[p] = QuaxelProjectileSim.Step(run.Projectiles[p], dt)
             if !run.Projectiles[p].Active {
                 run.Projectiles -= [p]
                 continue
             }
+            bool struck = false
             if !run.Projectiles[p].IsEnemyProjectile {
                 for ei : 0; ei < enemyCount; ei++ {
                     if !run.Game.Enemies[ei].Awake || run.Game.Enemies[ei].Health <= 0 { continue }
@@ -1222,9 +1226,15 @@ HellfeatherCoopRuns
                         }
                         runs.HitsConfirmed++
                         run.Projectiles -= [p]
+                        struck = true
                         break
                     }
                 }
+            }
+            if struck { continue }
+            vec3 at = run.Projectiles[p].Position
+            if run.Game.Terrain.BlocksFlight(at.X, at.Z) || run.Game.ProjectileHitsPlacement(sharedWorld, prevPos, at, run.Projectiles[p].Radius * 0.5) {
+                run.Projectiles -= [p]
             }
         }
 
@@ -1852,6 +1862,90 @@ T{
         T.IsTrue(struck > (uint32)0)
         // Her lead of 6 and 2 to spare after the blow, as her client has it.
         T.AreEqual(moved, struck + (uint32)8)
+        HellfeatherCoopRuns.RemoveMemberWithServer(coop, (uint32)1, ledger, server)
+    }
+
+    // A member's fireball ends at a cliff or wall, as her solo shots do, and
+    // never reaches an enemy on its other side.
+    ShotsEndAtCliffsAndSpareWhoIsBehind()
+    {
+        HellfeatherSim shared()
+        QuaxelModelLibrary* library()
+        QuaxelWorld sharedWorld()
+        sharedWorld.Library = library
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(sharedWorld))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(sharedWorld, shared)
+        QuaxelLedgerService ledger
+        uint32 [] cids = {(uint32)1}
+        uint64 [] chars = {(uint64)614}
+        uint32 [] nids = {(uint32)1}
+        string [] nicks = {"Walled"}
+        QuaxelNetServer server
+        QuaxelPacketOutbox outbox
+        HellfeatherCoopRuns coop
+        int slot = HellfeatherCoopRuns.Open(coop, sharedWorld, tpl, (uint64)4344, (uint32)1, (uint32)1, cids, chars, nids, nicks, ledger, 1.0)
+        T.AreEqual(slot, 0)
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        vec3 center = HellfeatherCoopRuns.MemberLandingPosition(coop, slot, (uint32)1)
+
+        // The first column that stops shots on some way out from the landing,
+        // with open ground before it.
+        run :: coop.Runs[slot]
+        int calls = 0
+        while !run.Game.Terrain.IsReady(center) && calls < 2000 {
+            T.IsTrue(run.Game.Terrain.Stream(sharedWorld, center, 100000))
+            calls++
+        }
+        bool found = false
+        vec3 way = vec3(1.0, 0.0, 0.0)
+        float wall = 0.0
+        for turn : 0; turn < 32 && !found; turn++ {
+            float angle = (float)turn * 0.19634954
+            way = vec3(Math.Cos(angle), 0.0, Math.Sin(angle))
+            for n : 1; n < 160; n++ {
+                vec3 point = center + way * ((float)n * 0.125)
+                if run.Game.Terrain.BlocksFlight(point.X, point.Z) {
+                    wall = (float)n * 0.125
+                    found = wall >= 2.0
+                    break
+                }
+            }
+        }
+        T.IsTrue(found)
+        vec3 from = center + way * (wall - 1.5)
+        from.Y = run.Game.Terrain.GroundY(from.X, from.Z) + 1.0
+        vec3 behind = center + way * (wall + 3.0)
+        coop.Runs[slot] :: run
+
+        T.IsTrue(HellfeatherCoopRuns.SpawnTestEnemy(coop, slot, sharedWorld, behind) > (uint32)0)
+        shooter :: coop.Runs[slot]
+        shooter.Members[0].Position = from
+        QuaxelProjectileSpawnEvent pev
+        pev.ProjectileNetId = (uint32)50000
+        pev.OwnerNetId = (uint32)1
+        pev.SpawnTick = server.ServerTick
+        pev.Origin = from
+        pev.Direction = way
+        pev.Speed = 16.0
+        pev.Radius = 0.45
+        pev.MaxRange = 20.0
+        pev.Damage = 50
+        shooter.Projectiles += QuaxelProjectileSim.FromSpawn(pev)
+        coop.Runs[slot] :: shooter
+
+        int ticks = 0
+        for t : 0; t < 90 && coop.Runs[slot].Projectiles.Len > 0; t++ {
+            server.BeginTick()
+            HellfeatherCoopRuns.StepTick(coop, slot, sharedWorld, dt, false, server, ledger, 1.0, outbox)
+            ticks++
+        }
+        T.AreEqual(coop.Runs[slot].Projectiles.Len, (long)0)
+        T.AreEqual(coop.HitsConfirmed, 0)
+        // It ended at the cliff, long before its range ran out.
+        T.IsTrue((float)ticks * dt * 16.0 < 3.0)
         HellfeatherCoopRuns.RemoveMemberWithServer(coop, (uint32)1, ledger, server)
     }
 }

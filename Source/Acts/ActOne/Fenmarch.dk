@@ -48,8 +48,10 @@ AshenValley : QuaxelTerrainModule
     Place(QuaxelTerrainSite site, QuaxelTerrainPlacer& placer) { HellfeatherScatter.Place(Props, site, placer) }
 }
 
-// The Ford Road: a river across the clearing, close to Ravenford. It only paints water; the generator turns the
-// parts on a reserved path into a bridge.
+// The Ford Road: a river across the clearing, close to Ravenford. It cuts off
+// one of the clearing's roads, crossing it squarely on its way out, and bends
+// clear of the others, so there is one bridge and never one where roads meet.
+// It only paints water; the generator turns the part on the road into a bridge.
 RiverCrossing : QuaxelTerrainModule
 {
     HellfeatherProps Props
@@ -69,34 +71,101 @@ RiverCrossing : QuaxelTerrainModule
     Column(QuaxelTerrainSite site, float x, float z, QuaxelTerrainColumn& column)
     {
         if Math.Hypot(x, z) >= site.Radius + 3.0 { return }
-        // The river runs across the axis between the two farthest exits, so it
-        // always separates them.
-        float across = x * site.AxisX + z * site.AxisZ
-        float along = z * site.AxisX - x * site.AxisZ
-        float meander = QuaxelNoise.SignedFbm(site.Seed, along / 9.0, 0.0, 2) * 2.5
-        if Math.Abs(across + meander) < 2.0 { column.MakeWater(5) }
+        if IsWater(site, x, z, 0.0) { column.MakeWater(RiverCrossing.Depth) }
     }
 
-    // Offers props only well clear of the water, which runs through the middle.
+    // The road the river cuts off: the one with the most room on both sides
+    // before the next road. SideA and SideB are the angles between it and its
+    // neighbors, toward growing and shrinking angles.
+    -int CutRoad(QuaxelTerrainSite site, float& sideA, float& sideB)
+    {
+        int best = 0
+        float room = -1.0
+        for port : 0; port < site.PortCount; port++ {
+            float a = 6.2831853
+            float b = 6.2831853
+            float from = Math.Atan2(site.PortZ[port], site.PortX[port])
+            for other : 0; other < site.PortCount; other++ {
+                if other == port { continue }
+                float turn = Math.Atan2(site.PortZ[other], site.PortX[other]) - from
+                if turn < 0.0 { turn += 6.2831853 }
+                a = Math.Min(a, turn)
+                b = Math.Min(b, 6.2831853 - turn)
+            }
+            if Math.Min(a, b) <= room { continue }
+            room = Math.Min(a, b)
+            best = port
+            sideA = a
+            sideB = b
+        }
+        return best
+    }
+
+    // True where the river lies, at a layout-space offset from the clearing's
+    // center. Margin widens it, to keep props clear.
+    bool IsWater(QuaxelTerrainSite site, float x, float z, float margin)
+    {
+        float sideA = 0.0
+        float sideB = 0.0
+        int road = CutRoad(site, sideA, sideB)
+        float out = x * site.PortX[road] + z * site.PortZ[road]
+        if out < 0.0 { return false }
+        float beside = z * site.PortX[road] - x * site.PortZ[road]
+        // Straight and square over the road, then out between it and the next
+        // road to leave the clearing midway.
+        float at = RiverCrossing.CrossAt * site.Radius
+        float past = Math.Max(0.0, Math.Abs(beside) - RiverCrossing.Straight)
+        float exit = Math.Min((beside > 0.0 ? sideA | sideB) * 0.5, RiverCrossing.WidestExit)
+        float rim = site.Radius + 3.0
+        float lean = Math.Clamp((rim * Math.Cos(exit) - at) / Math.Max(1.0, rim * Math.Sin(exit) - RiverCrossing.Straight), 0.0, 2.5)
+        float ease = past / (past + 1.5)
+        float calm = Math.Clamp(past / 4.0, 0.0, 1.0)
+        float middle = at + lean * past * ease + QuaxelNoise.SignedFbm(site.Seed, beside / 9.0, 0.0, 2) * 1.5 * calm
+        // As wide across its flow where it leans as where it is square.
+        float slope = lean * ease * (2.0 - ease)
+        return Math.Abs(out - middle) < (RiverCrossing.Half + margin) * Math.Sqrt(1.0 + slope * slope)
+    }
+
+    // The middle of the bridge, as a layout-space offset from the center.
+    vec2 BridgeAt(QuaxelTerrainSite site)
+    {
+        float sideA = 0.0
+        float sideB = 0.0
+        int road = CutRoad(site, sideA, sideB)
+        float at = RiverCrossing.CrossAt * site.Radius
+        return vec2(site.PortX[road] * at, site.PortZ[road] * at)
+    }
+
     Place(QuaxelTerrainSite site, QuaxelTerrainPlacer& placer)
     {
         QuaxelRandom random
         random.Begin(site.Seed ^ (uint)0x2F0B4C77)
         int group = 100
-        for n : 0; n < 16; n++ {
-            float side = (n & 1) == 0 ? 1.0 | -1.0
-            float across = side * random.Range(7.5, site.Radius - 1.5)
-            float along = random.Range(-8.0, 8.0)
-            float x = across * site.AxisX - along * site.AxisZ
-            float z = across * site.AxisZ + along * site.AxisX
-            if n < 8 { placer.OfferProp(group, Props.Trees[n % 3], x, z, 5, 40, HellfeatherArt.FineVoxel) }
-            else { placer.OfferProp(group, Props.Rocks[n % 3], x, z, 7, 10, HellfeatherArt.FineVoxel) }
+        for n : 0; n < 22; n++ {
+            float angle = random.Range(0.0, 6.2831853)
+            float distance = random.Range(5.0, site.Radius - 1.5)
+            float x = Math.Cos(angle) * distance
+            float z = Math.Sin(angle) * distance
+            if IsWater(site, x, z, 1.5) { continue }
+            if n % 2 == 0 { placer.OfferProp(group, Props.Trees[n / 2 % 3], x, z, 5, 40, HellfeatherArt.FineVoxel) }
+            else { placer.OfferProp(group, Props.Rocks[n / 2 % 3], x, z, 7, 10, HellfeatherArt.FineVoxel) }
             group++
         }
     }
 }
+#{
+    #float Half = 1.8
+    #int Depth = 5
+    // How far out along its road the river crosses, as a share of the
+    // clearing's radius: well past where the roads part.
+    #float CrossAt = 0.6
+    // World units each side of the road's middle that the river runs square.
+    #float Straight = 3.0
+    // The widest angle off its road, in radians, at which the river leaves.
+    #float WidestExit = 1.13
+}
 
-// A croft: one ruined cottage, placed somewhere off the paths.
+// A croft: one cottage, placed somewhere off the paths.
 ValleyHouse : QuaxelTerrainModule
 {
     HellfeatherProps Props
@@ -119,50 +188,166 @@ ValleyHouse : QuaxelTerrainModule
         for attempt : 0; attempt < 60; attempt++ {
             float angle = random.Range(0.0, 6.2831853)
             float distance = random.Range(0.0, site.Radius - 6.0)
-            placer.Offer(0, Volume, Math.Cos(angle) * distance, Math.Sin(angle) * distance, HellfeatherHouse.Half, HellfeatherHouse.Height)
+            placer.OfferBuilding(0, Volume, Math.Cos(angle) * distance, Math.Sin(angle) * distance, HellfeatherHouse.Half, HellfeatherHouse.Height, HellfeatherHouse.Height, HellfeatherArt.FineVoxel)
+            // Firelight from the windows, on the ground before the door.
+            placer.AddLight(0, HellfeatherHouse.Half + 4, 26)
         }
         HellfeatherScatter.Place(Props, site, placer)
     }
 }
 
-// A ruined cottage generated in code. One cell matches one terrain column.
+// A croft's cottage, generated in code at the detail of the town's houses: deep
+// rubble walls under a steep slate roof, with a plank door, shuttered windows
+// and the winter's logs stacked against the gable.
 HellfeatherHouse
 #{
+    // In terrain columns, each two voxels of the model.
     #int Half = 20
-    #int Height = 24
-    #int WallHeight = 14
+    #int Height = 33
+
+    // The walls' outer faces, in voxels. Proud stones stand one past them.
+    #int West = 4
+    #int East = 72
+    #int North = 10
+    #int South = 62
+    #int WallTop = 32
+    #int Thick = 5
+    // How far the eaves hang past the walls.
+    #int Hang = 4
 
     int Build(QuaxelWorld& world)
     {
-        int width = Half * 2
-        int volume = world.CreateVolume(width, Height, width)
+        int volume = world.CreateVolume(Half * 2 * 2, Height * 2, Half * 2 * 2)
         if volume < 0 { return -1 }
-        for y : 0; y < WallHeight; y++ {
-            for x : 0; x < width; x++ {
-                for z : 0; z < width; z++ { world.SetVoxel(volume, x, y, z, WallColor(x, y, z, width)) }
-            }
-        }
-        // A gable that narrows by two cells a side per layer, with its ridge along X.
-        for y : WallHeight; y < Height; y++ {
-            int inset = (y - WallHeight) * 2
-            for z : inset; z < width - inset; z++ {
-                for x : 0; x < width; x++ {
-                    world.SetVoxel(volume, x, y, z, HellfeatherArt.SlateColor(x * 2, (y - WallHeight) * 5 + 1))
-                }
-            }
-        }
+        Walls(world, volume)
+        Roof(world, volume)
+        RavenfordArt.Chimney(world, volume, 14, 31, 43, 65)
+        RavenfordArt.Doorway(world, volume, true, 33, 0, South, 11, 22)
+        RavenfordArt.Casement(world, volume, true, 14, 11, South, 10, 12, 4)
+        RavenfordArt.Casement(world, volume, true, 52, 11, South, 10, 12, 4)
+        RavenfordArt.Casement(world, volume, false, 20, 11, East, 10, 12, 4)
+        RavenfordArt.Casement(world, volume, false, 32, 34, East, 8, 8, 0)
+        Logs(world, volume)
+        RavenfordArt.Barrel(world, volume, 72, 0, 69, 4, 11)
         return volume
     }
 
-    // The door and windows face the camera, on the +Z side.
-    -int WallColor(int x, int y, int z, int width)
+    // The top of the roof over Z. Its ridge runs along X.
+    -int RoofTop(int z)
     {
-        bool front = z == width - 1
-        bool door = front && x >= 17 && x < 23 && y < 10
-        bool window = front && y >= 5 && y < 10 && ((x >= 6 && x < 12) || (x >= 28 && x < 34))
-        if door { return HellfeatherArt.Rgb(0x2c1a0e) }
-        if window { return HellfeatherArt.Rgb(0xd9782a) }
-        return HellfeatherArt.StoneColor((x + z) * 2, y * 2, x)
+        int middle = (North + South) / 2
+        return WallTop - 1 + ((South - North) / 2 + Hang - Math.Abs(z - middle)) * 85 / 100
+    }
+
+    // The stone at a place on a wall: which it is, and how far the place lies
+    // from its left, right, bottom and top edges. Courses are seven voxels high,
+    // and every 26 along one hold two stones of uneven length. X is the run
+    // within the stone, Y its length, Z the height within the course, and W a
+    // number of the stone's own, or 0 in a joint.
+    -ivec4 StoneAt(int run, int y)
+    {
+        int course = y / 7
+        int along = run + HellfeatherArt.Hash(course, 11, 43) % 26
+        int pair = along / 26
+        int split = 9 + HellfeatherArt.Hash(pair, course, 47) % 9
+        int into = along % 26
+        bool second = into >= split
+        int within = second ? into - split | into
+        int wide = second ? 26 - split | split
+        int up = y % 7
+        bool joint = within == 0 || up == 0
+        int own = 1 + HellfeatherArt.Hash(pair * 2 + (second ? 1 | 0), course, 53) % 1000
+        return ivec4(within, wide, up, joint ? 0 | own)
+    }
+
+    // How far a place sits behind the proudest stones: the joints two voxels,
+    // and the stones none or one, rounded off at their corners.
+    -int Depth(int run, int y)
+    {
+        ivec4 stone = StoneAt(run, y)
+        if stone.W == 0 { return 2 }
+        bool end = stone.X == 1 || stone.X == stone.Y - 1
+        bool edge = stone.Z == 1 || stone.Z == 6
+        if stone.W % 5 >= 2 || (end && edge) { return 1 }
+        return 0
+    }
+
+    // Rubble: each stone its own tone, lit along the top and dark underneath,
+    // with moss creeping up from the ground.
+    -int Stone(int run, int y, int depth)
+    {
+        int reach = 2 + HellfeatherArt.Hash(run / 5, 3, 61) % 6
+        if y < reach && HellfeatherArt.Hash(run, y, 67) % 3 != 0 {
+            return HellfeatherArt.Rgb(HellfeatherArt.Shade(0x3e4a24, 84 + HellfeatherArt.Hash(run, y, depth) % 28))
+        }
+        ivec4 stone = StoneAt(run, y)
+        if stone.W == 0 { return HellfeatherArt.Rgb(0x1c1917) }
+        int [5] tones = {0x5a544c, 0x6f675b, 0x47423c, 0x645640, 0x545a5a}
+        int light = 88 + HellfeatherArt.Hash(run, y, 59) % 16
+        if stone.Z == 6 { light += 16 }
+        if stone.Z == 1 || stone.X == stone.Y - 1 { light -= 18 }
+        return HellfeatherArt.Rgb(HellfeatherArt.Shade(tones[stone.W / 5 % 5], light))
+    }
+
+    // All four walls, so a broken one shows a room. The two the camera sees have
+    // their stones standing out; the others are flat.
+    -Walls(QuaxelWorld& world, int volume)
+    {
+        for x : West; x < East; x++ {
+            for y : 0; y < WallTop; y++ {
+                for z : North; z < North + Thick; z++ { world.SetVoxel(volume, x, y, z, HellfeatherArt.StoneColor(x, y, z)) }
+                int face = South - Depth(x, y)
+                for z : South - Thick; z <= face; z++ { world.SetVoxel(volume, x, y, z, Stone(x, y, z)) }
+            }
+        }
+        // The gable ends go up to the roof.
+        for z : North; z < South; z++ {
+            for y : 0; y < RoofTop(z) - 2; y++ {
+                for x : West; x < West + Thick; x++ { world.SetVoxel(volume, x, y, z, HellfeatherArt.StoneColor(z, y, x)) }
+                int face = East - Depth(z, y)
+                for x : East - Thick; x <= face; x++ { world.SetVoxel(volume, x, y, z, Stone(z, y, x)) }
+            }
+        }
+    }
+
+    // Slates three voxels thick, each course's lower edge lying over the next.
+    -Roof(QuaxelWorld& world, int volume)
+    {
+        int middle = (North + South) / 2
+        for z : North - Hang; z < South + Hang; z++ {
+            int slope = Math.Abs(z - middle)
+            int top = RoofTop(z)
+            int lip = slope % 4 == 3 ? 1 | 0
+            for x : West - Hang; x < East + Hang; x++ {
+                for y : top - 2; y <= top + lip; y++ { world.SetVoxel(volume, x, y, z, RavenfordArt.ShingleColor(x, slope)) }
+            }
+        }
+        // The ridge's capping stones.
+        for x : West - Hang; x < East + Hang; x++ {
+            int tone = x % 9 == 0 ? 0x1c1917 | 0x47423c
+            for z : middle - 1; z <= middle + 1; z++ { world.SetVoxel(volume, x, RoofTop(middle) + 1, z, HellfeatherArt.Rgb(HellfeatherArt.Shade(tone, 90 + HellfeatherArt.Hash(x, z, 71) % 21))) }
+        }
+    }
+
+    // Split logs against the gable wall, their cut ends outward.
+    -Logs(QuaxelWorld& world, int volume)
+    {
+        for row : 0; row < 3; row++ {
+            for n : 0; n < 4 - row; n++ {
+                int cz = 42 + n * 5 + row * 2
+                int cy = 2 + row * 4
+                for x : East - 2; x < East + 5 + (n + row) % 2; x++ {
+                    for dy : -2; dy <= 2; dy++ {
+                        for dz : -2; dz <= 2; dz++ {
+                            int far = dy * dy + dz * dz
+                            if far > 5 { continue }
+                            int tone = far >= 4 ? 0x33210f | far == 0 ? 0x7a5a34 | 0x94703f
+                            world.SetVoxel(volume, x, cy + dy, cz + dz, HellfeatherArt.Rgb(HellfeatherArt.Shade(tone, 88 + HellfeatherArt.Hash(cz + dz, cy + dy, x) % 24)))
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -184,7 +369,7 @@ FennickWater : QuaxelTerrainModule
 
     -float Wetness(QuaxelTerrainSite site, float x, float z)
     {
-        return QuaxelNoise.Fbm(site.Seed, x / 6.0, z / 6.0, 2)
+        return QuaxelNoise.Fbm(site.Seed, x / 6.0, z / 6.0, 2) - HellfeatherRoads.Drying(site, x, z)
     }
 
     Column(QuaxelTerrainSite site, float x, float z, QuaxelTerrainColumn& column)
@@ -285,6 +470,15 @@ OrrasHill : QuaxelTerrainModule
     #float ShrineOffset = 3.4
 }
 
+// Where the mill could stand in its clearing, as layout-space offsets, and how
+// badly its river would meet the roads from each.
+HobbsMillSpots
+{
+    float [] X
+    float [] Z
+    float [] Cost
+}
+
 // The watermill on the Fen River, farthest from Ravenford. Its undershot wheel
 // is on the model's +X side, so the river follows the mill: once the mill is
 // placed, the river runs along Z just past its +X wall, straight beside the
@@ -318,7 +512,10 @@ HobbsMill : QuaxelTerrainModule
     float InvXZ
     float InvZX
     float InvZZ = 1.0
-
+    // How far the river leans aside above the pond and below the mill, in
+    // world units per unit along it. See Steer.
+    float BendUp
+    float BendDown
     QuaxelTerrainModuleRules Rules()
     {
         QuaxelTerrainModuleRules rules
@@ -348,7 +545,93 @@ HobbsMill : QuaxelTerrainModule
         float calm = Math.Clamp((Math.Abs(along) - HobbsMill.Straight) / 4.0, 0.0, 1.0)
         float t = Math.Clamp((along - HobbsMill.BendFrom) / 2.3, 0.0, 1.0)
         float bend = t * t * (3.0 - 2.0 * t) * HobbsMill.Bend
-        return bend + QuaxelNoise.SignedFbm(site.Seed, along / 9.0, 0.0, 2) * 2.4 * calm
+        return bend + BendUp * Swing(-along - HobbsMill.UpFrom) + BendDown * Swing(along - HobbsMill.Straight) + QuaxelNoise.SignedFbm(site.Seed, along / 9.0, 0.0, 2) * 2.4 * calm
+    }
+
+    // How far a bend has carried the river aside, past where it begins, per
+    // unit of its lean: easing in, then straight.
+    -float Swing(float past) { return past > 0.0 ? past * past / (past + 2.0) | 0.0 }
+
+    // How much wider the river is across a bend, so it stays as wide as it flows.
+    -float Widening(float along)
+    {
+        float lean = along < 0.0 ? BendUp | BendDown
+        float past = Math.Max(0.0, along < 0.0 ? -along - HobbsMill.UpFrom | along - HobbsMill.Straight)
+        float ease = past / (past + 2.0)
+        float slope = lean * ease * (2.0 - ease)
+        return Math.Sqrt(1.0 + slope * slope)
+    }
+
+    // Bends each end of the river, past the mill and its pond, so that it
+    // crosses one road, once, where no other road is near, and gives how badly
+    // it still meets them (see Faults). The mill is at RiverX and RiverZ, and
+    // alongX and alongZ are layout space per world unit along X and Z there.
+    // Tries leans each way, and looks at the river every stride.
+    float Steer(QuaxelTerrainSite site, vec2 alongX, vec2 alongZ, int leans, float stride)
+    {
+        float up = 0.0
+        float down = 0.0
+        float least = 1000000.0
+        for a : -leans; a <= leans; a++ {
+            for b : -leans; b <= leans; b++ {
+                BendUp = (float)a * HobbsMill.MostLean / (float)leans
+                BendDown = (float)b * HobbsMill.MostLean / (float)leans
+                float cost = Faults(site, alongX, alongZ, stride) + (Math.Abs(BendUp) + Math.Abs(BendDown)) * 2.0
+                if cost >= least { continue }
+                least = cost
+                up = BendUp
+                down = BendDown
+            }
+        }
+        BendUp = up
+        BendDown = down
+        return least
+    }
+
+    // How badly the river as bent meets the roads. One road crossed squarely
+    // is best, and none, which leaves the far bank without a bridge, is better
+    // than two or than clipping the side of one. A bridge where roads meet is
+    // worst, with the pond, as wide as it can come to, on a road.
+    -float Faults(QuaxelTerrainSite site, vec2 alongX, vec2 alongZ, float stride)
+    {
+        float cost = 0.0
+        float [4] beside
+        float [4] low
+        float [4] high
+        float reach = HobbsMill.RiverHalf + HellfeatherRoads.Reserved + 0.4
+        int far = (int)(30.0 / stride)
+        for step : -far; step <= far; step++ {
+            float along = (float)step * stride
+            float acrossX = Meander(site, along) + HobbsMill.WheelSide
+            float x = RiverX + alongX.X * acrossX + alongZ.X * along
+            float z = RiverZ + alongX.Y * acrossX + alongZ.Y * along
+            if Math.Hypot(x, z) >= site.Radius + 3.0 { continue }
+            int near = 0
+            for port : 0; port < site.PortCount; port++ {
+                if HellfeatherRoads.ClearanceOf(site, port, x, z) >= reach { continue }
+                near++
+                beside[port] += stride
+                float side = z * site.PortX[port] - x * site.PortZ[port]
+                low[port] = Math.Min(low[port], side)
+                high[port] = Math.Max(high[port], side)
+            }
+            if near > 1 { cost += 100.0 * stride }
+        }
+        int crossed = 0
+        for port : 0; port < site.PortCount; port++ {
+            if beside[port] <= 0.0 { continue }
+            crossed++
+            // It clips the road's side, or comes out from under the middle.
+            if low[port] > -reach * 0.6 || high[port] < reach * 0.6 { cost += 60.0 }
+            // About 7 units cross a road squarely; more run beside it.
+            cost += Math.Max(0.0, beside[port] - 7.0) * 8.0
+        }
+        if crossed == 0 { cost += 40.0 }
+        float pondX = HobbsMill.PondAcross + HobbsMill.WheelSide
+        float pond = (HobbsMill.PondRadius + 0.8) * Math.Max(1.0, Math.Max(alongX.Length(), alongZ.Length())) + HellfeatherRoads.Reserved
+        float room = HellfeatherRoads.Clearance(site, RiverX + alongX.X * pondX + alongZ.X * HobbsMill.PondAlong, RiverZ + alongX.Y * pondX + alongZ.Y * HobbsMill.PondAlong)
+        if room < pond { cost += 200.0 + (pond - room) * 50.0 }
+        return cost + (float)Math.Max(0, crossed - 1) * 100.0
     }
 
     // True where the river or the millpond lies, at a layout-space offset from
@@ -356,7 +639,7 @@ HobbsMill : QuaxelTerrainModule
     bool IsWater(QuaxelTerrainSite site, float x, float z, float margin)
     {
         vec2 local = FromRiver(site, x, z)
-        if Math.Abs(local.X - Meander(site, local.Y)) < HobbsMill.RiverHalf + margin { return true }
+        if Math.Abs(local.X - Meander(site, local.Y)) < (HobbsMill.RiverHalf + margin) * Widening(local.Y) { return true }
         return PondReach(site, local) < HobbsMill.PondRadius + margin
     }
 
@@ -379,64 +662,33 @@ HobbsMill : QuaxelTerrainModule
         if IsWater(site, x, z, 0.0) { column.MakeWater(HobbsMill.RiverDepth) }
     }
 
-    // How far a point in the clearing is from the nearest road, which runs
-    // from the clearing's center out through each port.
-    -float RoadClearance(QuaxelTerrainSite site, float x, float z)
-    {
-        float nearest = 1000.0
-        for port : 0; port < site.PortCount; port++ {
-            float t = Math.Max(0.0, x * site.PortX[port] + z * site.PortZ[port])
-            nearest = Math.Min(nearest, Math.Hypot(x - site.PortX[port] * t, z - site.PortZ[port] * t))
-        }
-        return nearest
-    }
-
     // True if a mill here keeps its square off the roads and neither its
     // wheel's stretch of river nor the pond is on one, so they never bridge.
     -bool FitsBesideRiver(QuaxelTerrainSite site, float x, float z)
     {
         float body = (float)MillHalf * QuaxelTerrain.Cell * 1.42 + 3.2
-        if RoadClearance(site, x, z) < body { return false }
+        if HellfeatherRoads.Clearance(site, x, z) < body { return false }
         float river = x + HobbsMill.WheelSide
         float wheel = HobbsMill.RiverHalf + 2.6
         for step : -2; step <= 2; step++ {
-            if RoadClearance(site, river, z + (float)step * 1.2) < wheel { return false }
+            if HellfeatherRoads.Clearance(site, river, z + (float)step * 1.2) < wheel { return false }
         }
         float pond = HobbsMill.PondRadius + 2.6
-        if RoadClearance(site, river + HobbsMill.PondAcross, z + HobbsMill.PondAlong) < pond { return false }
+        if HellfeatherRoads.Clearance(site, river + HobbsMill.PondAcross, z + HobbsMill.PondAlong) < pond { return false }
         return true
     }
 
-    // How many half-unit steps of the river a mill here would send across a
-    // road, where they become bridge. A road the river crosses costs a few; one
-    // it runs beside costs many.
-    -int BridgedSteps(QuaxelTerrainSite site, float x, float z)
+    // The spots where the mill's square, its wheel's water and the millpond keep
+    // off the roads, nearest the middle first, then HobbsMill.Unfit for the
+    // others. HellfeatherTerrain.RateMillSpots, which knows the warp, rates the
+    // fit ones before PlaceAt offers them.
+    FindSpots(QuaxelTerrainSite site, HobbsMillSpots& spots)
     {
-        float river = x + HobbsMill.WheelSide
-        float limit = HobbsMill.RiverHalf + HobbsMill.Reserved
-        int steps = 0
-        for step : -40; step <= 40; step++ {
-            float along = (float)step * 0.5
-            if Math.Abs(along) > site.Radius + 3.0 { continue }
-            float meander = Meander(site, along - z)
-            if Math.Hypot(river + meander, along) >= site.Radius + 3.0 { continue }
-            if RoadClearance(site, river + meander, along) < limit { steps++ }
-        }
-        return steps
-    }
-
-    Place(QuaxelTerrainSite site, QuaxelTerrainPlacer& placer)
-    {
-        // The mill where its square, its wheel's water and the millpond keep
-        // off the roads, and its river crosses them least, nearest the middle
-        // first; failing that anywhere the generator takes it.
+        spots.X.Clear()
+        spots.Z.Clear()
+        spots.Cost.Clear()
         float reach = (float)MillHalf * QuaxelTerrain.Cell * 1.45
         float far = site.Radius - reach - 0.5
-        float [] fitX
-        float [] fitZ
-        int [] fitCost
-        float [] restX
-        float [] restZ
         for ring : 0; ring < 12; ring++ {
             float distance = (float)ring * 1.5
             if distance > far { continue }
@@ -447,36 +699,32 @@ HobbsMill : QuaxelTerrainModule
                 float z = Math.Sin(angle) * distance
                 // The pond, upstream, must stay inside the clearing.
                 if Math.Hypot(x + HobbsMill.WheelSide + HobbsMill.PondAcross, z + HobbsMill.PondAlong) + HobbsMill.PondRadius > site.Radius { continue }
-                if FitsBesideRiver(site, x, z) {
-                    fitX += x
-                    fitZ += z
-                    // A road crossed squarely, about 12 steps, is better than none,
-                    // which leaves the far bank without a bridge; a long run beside
-                    // a road is worse than either.
-                    int bridged = BridgedSteps(site, x, z)
-                    fitCost += bridged == 0 ? 16 | bridged
-                } else {
-                    restX += x
-                    restZ += z
-                }
+                spots.X += x
+                spots.Z += z
+                // The rest only if the generator takes none of these.
+                spots.Cost += FitsBesideRiver(site, x, z) ? 0.0 | HobbsMill.Unfit
             }
         }
-        // Cheapest first; among equals, the order found.
-        for i : 1; i < fitCost.Len; i++ {
-            for j : i; j > 0 && fitCost[j] < fitCost[j - 1]; j-- {
-                int cost = fitCost[j]
-                fitCost[j] = fitCost[j - 1]
-                fitCost[j - 1] = cost
-                float swapX = fitX[j]
-                fitX[j] = fitX[j - 1]
-                fitX[j - 1] = swapX
-                float swapZ = fitZ[j]
-                fitZ[j] = fitZ[j - 1]
-                fitZ[j - 1] = swapZ
+    }
+
+    PlaceAt(QuaxelTerrainSite site, QuaxelTerrainPlacer& placer, HobbsMillSpots& spots)
+    {
+        // The mill where its river meets the roads best; among equals, the
+        // order found.
+        for i : 1; i < spots.Cost.Len; i++ {
+            for j : i; j > 0 && spots.Cost[j] < spots.Cost[j - 1]; j-- {
+                float cost = spots.Cost[j]
+                spots.Cost[j] = spots.Cost[j - 1]
+                spots.Cost[j - 1] = cost
+                float swapX = spots.X[j]
+                spots.X[j] = spots.X[j - 1]
+                spots.X[j - 1] = swapX
+                float swapZ = spots.Z[j]
+                spots.Z[j] = spots.Z[j - 1]
+                spots.Z[j - 1] = swapZ
             }
         }
-        for i : 0; i < fitX.Len; i++ { placer.OfferBuilding(0, Mill, fitX[i], fitZ[i], MillHalf, MillHeight, MillSight, MillVoxel) }
-        for i : 0; i < restX.Len; i++ { placer.OfferBuilding(0, Mill, restX[i], restZ[i], MillHalf, MillHeight, MillSight, MillVoxel) }
+        for i : 0; i < spots.X.Len; i++ { placer.OfferBuilding(0, Mill, spots.X[i], spots.Z[i], MillHalf, MillHeight, MillSight, MillVoxel) }
         HellfeatherRoads.OfferBetween(placer, 0, site, Mill, MillHalf, MillHeight, MillSight, MillVoxel)
         // Reeds, trees and rocks. Those that land in the water are dropped once
         // the mill is placed and the river known (HellfeatherTerrain.Configure).
@@ -501,11 +749,14 @@ HobbsMill : QuaxelTerrainModule
     // so the river's near bank runs under the wheel.
     #float WheelSide = 2.3
     #float RiverHalf = 1.1
-    // The half width of the path the generator keeps open, and bridges, along
-    // every road: QuaxelTerrainConfig.ReservedPath.
-    #float Reserved = 2.0
     // World units along the river either side of the mill that it runs straight.
     #float Straight = 5.0
+    // Where it may start to bend upstream, past the pond.
+    #float UpFrom = 8.0
+    // The most the river leans aside there, in world units per unit along it.
+    #float MostLean = 2.4
+    // The cost of a spot that puts the mill, its wheel or its pond on a road.
+    #float Unfit = 100000.0
     // Past the mill's front, 2.16 out, the river bends this far toward +X,
     // clear of the door and of the player arriving there.
     #float BendFrom = 2.2
@@ -675,9 +926,45 @@ FenmarchArt
     }
 }
 
-// Where a big building can stand in a clearing without sitting on a road.
+// A clearing's roads, which run from its center out through each port: where
+// water can lie and a big building can stand.
 HellfeatherRoads
 #{
+    // The half width of the path the generator keeps open, and bridges, along
+    // every road: QuaxelTerrainConfig.ReservedPath.
+    #float Reserved = 2.0
+
+    // How far a layout-space offset from the center is from one road.
+    float ClearanceOf(QuaxelTerrainSite site, int port, float x, float z)
+    {
+        float t = Math.Max(0.0, x * site.PortX[port] + z * site.PortZ[port])
+        return Math.Hypot(x - site.PortX[port] * t, z - site.PortZ[port] * t)
+    }
+
+    // And from the nearest road.
+    float Clearance(QuaxelTerrainSite site, float x, float z)
+    {
+        float nearest = 1000.0
+        for port : 0; port < site.PortCount; port++ { nearest = Math.Min(nearest, ClearanceOf(site, port, x, z)) }
+        return nearest
+    }
+
+    // What to take off a marsh's wetness, so no pond lies where two roads run
+    // close enough for their bridges to merge. It eases off around that ground.
+    float Drying(QuaxelTerrainSite site, float x, float z)
+    {
+        float nearest = 1000.0
+        float second = 1000.0
+        for port : 0; port < site.PortCount; port++ {
+            float distance = ClearanceOf(site, port, x, z)
+            if distance < nearest {
+                second = nearest
+                nearest = distance
+            } else { second = Math.Min(second, distance) }
+        }
+        return Math.Clamp((Reserved + 2.5 - second) / 2.0, 0.0, 1.0) * 0.5
+    }
+
     // Offers a building in the widest gap between the clearing's roads, as far
     // out as it fits first, then nearer the middle and to either side.
     OfferBetween(QuaxelTerrainPlacer& placer, int group, QuaxelTerrainSite site, int volume, int half, int height, int sight, float voxel)
@@ -718,11 +1005,37 @@ HellfeatherRoads
 
 HellfeatherTerrain : QuaxelTerrain
 {
+    // How layout space stretches around a world point, in layout-column metres,
+    // per world unit toward dx, dz.
+    -vec2 StretchAt(float x, float z, float dx, float dz)
+    {
+        return (LayoutAt(x + dx, z + dz) - LayoutAt(x - dx, z - dz)) / (Math.Hypot(dx, dz) * 2.0)
+    }
+
+    // Rates each spot the mill could stand at by how its river, steered from
+    // there, would meet the clearing's roads.
+    -RateMillSpots(QuaxelTerrainSite site, HobbsMillSpots& spots)
+    {
+        Mill.RiverSite = site.Index
+        for i : 0; i < spots.X.Len; i++ {
+            if spots.Cost[i] > 0.0 { continue }
+            float x = 0.0
+            float z = 0.0
+            WorldFromLayout(site.X + spots.X[i], site.Z + spots.Z[i], x, z)
+            Mill.RiverX = spots.X[i]
+            Mill.RiverZ = spots.Z[i]
+            spots.Cost[i] = Mill.Steer(site, StretchAt(x, z, 0.5, 0.0), StretchAt(x, z, 0.0, 0.5), 4, 1.0)
+        }
+        Mill.RiverSite = -1
+    }
+
     // Lays the millrace through Hobb's Mill's clearing and on out of the
     // Fenmarch, once the layout is known.
     -LayMillRiver()
     {
         Mill.RiverSite = -1
+        Mill.BendUp = 0.0
+        Mill.BendDown = 0.0
         Mill.InvXX = 1.0
         Mill.InvXZ = 0.0
         Mill.InvZX = 0.0
@@ -740,11 +1053,9 @@ HellfeatherTerrain : QuaxelTerrain
         Mill.RiverSite = site.Index
         Mill.RiverX = at.X - site.X
         Mill.RiverZ = at.Y - site.Z
-        // How layout space stretches around the mill per world unit along X
-        // and along Z, inverted.
-        float step = 0.5
-        vec2 alongX = (LayoutAt(worldX + step, worldZ) - LayoutAt(worldX - step, worldZ)) / (step * 2.0)
-        vec2 alongZ = (LayoutAt(worldX, worldZ + step) - LayoutAt(worldX, worldZ - step)) / (step * 2.0)
+        vec2 alongX = StretchAt(worldX, worldZ, 0.5, 0.0)
+        vec2 alongZ = StretchAt(worldX, worldZ, 0.0, 0.5)
+        // Inverted, from layout space to the world.
         float det = alongX.X * alongZ.Y - alongZ.X * alongX.Y
         if Math.Abs(det) > 0.01 {
             Mill.InvXX = alongZ.Y / det
@@ -752,6 +1063,7 @@ HellfeatherTerrain : QuaxelTerrain
             Mill.InvZX = -alongX.Y / det
             Mill.InvZZ = alongX.X / det
         }
+        Mill.Steer(site, alongX, alongZ, 8, 0.5)
         for i : (int)Placements.Len - 1; i >= 0; i-- {
             if !Placements[i].Prop { continue }
             vec2 prop = LayoutOf(i)

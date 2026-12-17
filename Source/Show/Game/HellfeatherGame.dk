@@ -481,6 +481,12 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             RightMouseHeld = rightDown
             return
         }
+        // So it has while she is brought back to town after a fall.
+        if hasWindow && UpdateResurrection(ui, world, windowWidth, windowHeight) {
+            MouseHeld = mouseDown
+            RightMouseHeld = rightDown
+            return
+        }
         // Whether the conversation has this click, taken before it handles the
         // click: a reply that ends it would otherwise leave the click to swing.
         bool talkHasClick = Talk.Captures(mouseX, mouseY) || WaypointWindow.Captures(mouseX, mouseY) || RewardWindow.Captures(mouseX, mouseY) || QuayBoard.Captures(mouseX, mouseY)
@@ -611,6 +617,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             DrawStatusColumn(ui, world, windowWidth, windowHeight, mouseX, mouseY)
             DrawSummonColumn(ui, windowWidth, windowHeight, mouseX, mouseY)
             HudVoxels.Anchor(world, windowWidth, windowHeight, Actions.BarLeft, Actions.BarTop, Actions.BarScale)
+            // Over the HUD and every panel.
+            if PlayerHealth <= 0 { HellfeatherDeathScreen.Draw(ui, windowWidth, windowHeight, FallenSeconds, RevivesInTown() ? ReviveTownName() | "") }
             Console.Draw(ui, windowWidth, windowHeight)
             if ShowNetOverlay && (GameNetRole == QuaxelNetRole.Client || ForceShowNetOverlay) {
                 OnlineClientDrawOverlay(ui, windowWidth, windowHeight)
@@ -675,6 +683,29 @@ T{
         // Ravenford's buildings, at most one cottage per house clearing, and at
         // most the hospice and the mill.
         T.IsTrue(buildings >= 15 && buildings <= houses + 17)
+    }
+
+    // The cottage needs room in its clearing: whatever its size, every croft
+    // still gets one, in each of these worlds.
+    EveryCroftHasItsCottage()
+    {
+        for seed : 1; seed <= 4; seed++ {
+            HellfeatherGame game()
+            QuaxelWorld world()
+            game.WorldSeed = (uint)seed
+            game.PinWorldSeed = true
+            T.IsTrue(game.Prepare(world))
+            int crofts = 0
+            for site : game.Terrain.Layout.Sites {
+                if site.Module == HellfeatherZone.Croft { crofts++ }
+            }
+            int cottages = 0
+            for i : 0; i < game.Terrain.Placements.Len; i++ {
+                if game.Terrain.Placements[i].Volume == game.Terrain.House.Volume { cottages++ }
+            }
+            T.IsTrue(crofts > 0)
+            T.AreEqual(cottages, crofts)
+        }
     }
 
     TheIKeyTogglesTheInventoryOncePerPress()
@@ -1066,6 +1097,19 @@ T{
         }
         T.AreEqual(game.Terrain.ColumnKind(game.Terrain.ColumnAt(0.0), game.Terrain.ColumnAt(Ravenford.RiverZ)), QuaxelTerrainKind.Open)
         T.AreEqual(game.Terrain.ColumnKind(game.Terrain.ColumnAt(8.0), game.Terrain.ColumnAt(Ravenford.RiverZ)), QuaxelTerrainKind.Water)
+        // The deck bows: level with the road at its ends, highest in the middle,
+        // and never a step to climb on the way.
+        float road = game.Terrain.GroundY(0.0, Ravenford.RiverZ - Ravenford.BridgeReach - 0.25)
+        float middle = game.Terrain.GroundY(0.0, Ravenford.RiverZ)
+        T.IsTrue(Math.Abs(middle - road - (float)Ravenford.BridgePeak * QuaxelTerrain.Cell) < QuaxelTerrain.Cell)
+        int column = game.Terrain.ColumnAt(0.0)
+        int last = game.Terrain.ColumnHeight(column, game.Terrain.ColumnAt(Ravenford.RiverZ - Ravenford.BridgeReach))
+        for row : game.Terrain.ColumnAt(Ravenford.RiverZ - Ravenford.BridgeReach); row < game.Terrain.ColumnAt(Ravenford.RiverZ + Ravenford.BridgeReach); row++ {
+            T.IsTrue(HellfeatherSurface.IsBridge(game.Terrain.SurfaceAt(0.0, ((float)row + 0.5) * QuaxelTerrain.Cell)))
+            int height = game.Terrain.ColumnHeight(column, row)
+            T.IsTrue(Math.Abs(height - last) <= 1)
+            last = height
+        }
     }
 
     RavenfordStandsOnLevelGround()
@@ -1079,6 +1123,73 @@ T{
         }
     }
 
+    // Water stops whoever walks, and cliffs stop shots too: her fireball, her
+    // arrow and an enemy's bolt each fly from one bank of a river to the other,
+    // and end at the foot of a mountain.
+    ShotsFlyOverWaterAndEndAtCliffs()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        for i : 0; i < game.Terrain.Layout.Sites.Len; i++ {
+            if game.Terrain.Layout.Sites[i].Module != HellfeatherZone.FordRoad { continue }
+            QuaxelTerrainSite site = game.Terrain.Layout.Sites[i]
+            vec2 bridge = game.Terrain.River.BridgeAt(site)
+            vec3 center = game.Terrain.WorldPoint(site.X + bridge.X, site.Z + bridge.Y)
+            int calls = 0
+            while !game.Terrain.IsReady(center) && calls < 2000 {
+                T.IsTrue(game.Terrain.Stream(world, center, 100000))
+                calls++
+            }
+            float length = Math.Hypot(bridge.X, bridge.Y)
+            int crossed = 0
+            for step : -28; step <= 28; step++ {
+                // From bank to bank, beside the bridge.
+                float aside = (float)step * 0.25 / length
+                float alongX = bridge.X / length * 4.0
+                float alongZ = bridge.Y / length * 4.0
+                float middleX = site.X + bridge.X - bridge.Y * aside
+                float middleZ = site.Z + bridge.Y + bridge.X * aside
+                vec3 from = game.Terrain.WorldPoint(middleX - alongX, middleZ - alongZ)
+                vec3 to = game.Terrain.WorldPoint(middleX + alongX, middleZ + alongZ)
+                from.Y = 1.0
+                to.Y = 1.0
+                int water = 0
+                bool clear = !game.Terrain.IsBlocked(from.X, from.Z) && !game.Terrain.IsBlocked(to.X, to.Z) && !game.ProjectileHitsPlacement(world, from, to, 0.5)
+                for n : 0; n <= 100; n++ {
+                    vec3 point = from + (to - from) * ((float)n / 100.0)
+                    kind : game.Terrain.ColumnKind(game.Terrain.ColumnAt(point.X), game.Terrain.ColumnAt(point.Z))
+                    if kind == QuaxelTerrainKind.Water { water++ }
+                    else if kind != QuaxelTerrainKind.Open { clear = false }
+                }
+                if !clear || water < 15 { continue }
+                for kind : 0; kind < 3; kind++ { T.IsTrue(game.ShotReachesForTest(world, kind, from, to)) }
+                crossed++
+            }
+            T.IsTrue(crossed > 0)
+
+            int stopped = 0
+            for turn : 0; turn < 16; turn++ {
+                float angle = (float)turn * 0.3926991
+                vec3 way = vec3(Math.Cos(angle), 0.0, Math.Sin(angle))
+                for n : 8; n < 200; n++ {
+                    vec3 point = center + way * ((float)n * 0.125)
+                    if game.Terrain.ColumnKind(game.Terrain.ColumnAt(point.X), game.Terrain.ColumnAt(point.Z)) != QuaxelTerrainKind.Mountain { continue }
+                    vec3 from = point - way
+                    vec3 to = point + way
+                    from.Y = 1.0
+                    to.Y = 1.0
+                    for kind : 0; kind < 3; kind++ { T.IsFalse(game.ShotReachesForTest(world, kind, from, to)) }
+                    stopped++
+                    break
+                }
+            }
+            T.IsTrue(stopped > 0)
+            return
+        }
+        T.IsTrue(false)
+    }
+
     ARiverClearingCanBeCrossedOnItsBridge()
     {
         HellfeatherGame game()
@@ -1087,21 +1198,52 @@ T{
         for i : 0; i < game.Terrain.Layout.Sites.Len; i++ {
             if game.Terrain.Layout.Sites[i].Module != HellfeatherZone.FordRoad { continue }
             QuaxelTerrainSite site = game.Terrain.Layout.Sites[i]
-            vec3 center = game.Terrain.WorldPoint(site.X, site.Z)
+            vec2 bridge = game.Terrain.River.BridgeAt(site)
+            vec3 center = game.Terrain.WorldPoint(site.X + bridge.X, site.Z + bridge.Y)
             int calls = 0
             while !game.Terrain.IsReady(center) && calls < 2000 {
                 T.IsTrue(game.Terrain.Stream(world, center, 100000))
                 calls++
             }
             T.IsTrue(game.Terrain.IsReady(center))
-            // The center is on a reserved path, and water exists across the axis.
+            // The bridge is open to walk on, with the river to its sides.
             T.AreEqual(game.Terrain.ColumnKind(game.Terrain.ColumnAt(center.X), game.Terrain.ColumnAt(center.Z)), QuaxelTerrainKind.Open)
             int water = 0
+            float length = Math.Hypot(bridge.X, bridge.Y)
             for step : -80; step <= 80; step++ {
-                vec3 point = game.Terrain.WorldPoint(site.X - site.AxisZ * (float)step * 0.125, site.Z + site.AxisX * (float)step * 0.125)
+                float aside = (float)step * 0.125 / length
+                vec3 point = game.Terrain.WorldPoint(site.X + bridge.X - bridge.Y * aside, site.Z + bridge.Y + bridge.X * aside)
                 if game.Terrain.ColumnKind(game.Terrain.ColumnAt(point.X), game.Terrain.ColumnAt(point.Z)) == QuaxelTerrainKind.Water { water++ }
             }
             T.IsTrue(water > 0)
+            // Its deck bows up over the river, in steps no higher than the beam
+            // along its sides, and the bank is left without one.
+            int deck = 0
+            int lowest = 1000000
+            int highest = 0
+            int kerbs = 0
+            int middleX = game.Terrain.ColumnAt(center.X)
+            int middleZ = game.Terrain.ColumnAt(center.Z)
+            for a : -48; a <= 48; a++ {
+                for b : -48; b <= 48; b++ {
+                    int surface = game.Terrain.SurfaceAt(((float)(middleX + a) + 0.5) * QuaxelTerrain.Cell, ((float)(middleZ + b) + 0.5) * QuaxelTerrain.Cell)
+                    if !HellfeatherSurface.IsBridge(surface) { continue }
+                    T.AreEqual(game.Terrain.ColumnKind(middleX + a, middleZ + b), QuaxelTerrainKind.Open)
+                    if surface == HellfeatherSurface.DeckKerb {
+                        kerbs++
+                        continue
+                    }
+                    deck++
+                    int height = game.Terrain.ColumnHeight(middleX + a, middleZ + b)
+                    lowest = Math.Min(lowest, height)
+                    highest = Math.Max(highest, height)
+                    if !game.Terrain.IsBlockedColumn(middleX + a + 1, middleZ + b) { T.IsTrue(Math.Abs(game.Terrain.ColumnHeight(middleX + a + 1, middleZ + b) - height) <= 3) }
+                    if !game.Terrain.IsBlockedColumn(middleX + a, middleZ + b + 1) { T.IsTrue(Math.Abs(game.Terrain.ColumnHeight(middleX + a, middleZ + b + 1) - height) <= 3) }
+                }
+            }
+            T.IsTrue(deck > 200)
+            T.IsTrue(kerbs > 0)
+            T.IsTrue(highest - lowest >= 3)
             return
         }
         T.IsTrue(false)

@@ -417,6 +417,16 @@ HellfeatherAreaRuns
         return true
     }
 
+    // Whether she got up from a fall in her area's last step by setting out
+    // for town on another level (HellfeatherSim.ReviveInTown): the caller then
+    // steps that trip as one she asked for (StepTravel).
+    bool TakeRaisedTrip(HellfeatherAreaRuns& areas, int slot)
+    {
+        if !IsActive(areas, slot) || !areas.Runs[slot].Game.TripPending { return false }
+        ForgetPushes(areas, slot)
+        return true
+    }
+
     bool TakeActorFrame(HellfeatherAreaRuns& areas, int slot, QuaxelGameDatagram []& out)
     {
         if !IsActive(areas, slot) || areas.Runs[slot].Game.TripPending { return false }
@@ -483,7 +493,8 @@ HellfeatherAreaRuns
         // shelves, her level and her experience from her record. So does
         // what she carries when it changed by itself.
         if run.Game.Passives.Level.Level != levelBefore || CarriedSignature(run.Game) != carriedBefore { run.RecordToSend = true }
-        TrackGround(run)
+        // Mid-trip it is between two levels: what lies there is told after.
+        if !run.Game.TripPending { TrackGround(run) }
         at = QuaxelNet.NowTicks()
         areas.Runs[slot] :: run
         NoteMove(areas, at)
@@ -794,7 +805,7 @@ T{
         T.AreEqual(HellfeatherAreaRuns.Talk(areas, sharedWorld, run, quests, ledger, feet, talk), 1)
         T.IsTrue(ledger.HasDoneQuestStep((uint64)77, HellfeatherQuestBook.Quest(0), 0))
         T.AreEqual(areas.Runs[0].Game.Quests.Moult, 1)
-        T.AreEqual(areas.Runs[0].Game.Inventory.Items.Gold, 25)
+        T.AreEqual(areas.Runs[0].Game.Inventory.Items.Gold, HellfeatherGrantRules.MatthewHalf)
 
         // An enemy killed by her swings reaches the ledger as a witnessed kill.
         fighter :: areas.Runs[0]
@@ -968,7 +979,7 @@ T{
             vec3 matPos = areas1.Runs[0].Game.People.Spots[matthew].Feet + vec3(0.5, 0.0, 0.0)
             T.AreEqual(HellfeatherAreaRuns.Talk(areas1, sharedWorld, slot, quests1, ledger1, matPos, matTalk), 1)
             T.AreEqual(areas1.Runs[0].Game.Quests.Moult, 1)
-            T.AreEqual(areas1.Runs[0].Game.Inventory.Items.Gold, 25)
+            T.AreEqual(areas1.Runs[0].Game.Inventory.Items.Gold, HellfeatherGrantRules.MatthewHalf)
 
             int reeve = areas1.Runs[0].Game.People.FindPerson(HellfeatherPerson.Reeve)
             T.IsTrue(reeve >= 0)
@@ -1000,7 +1011,7 @@ T{
             T.AreEqual(areas2.Runs[0].Game.Quests.Moult, 1)
             T.AreEqual(areas2.Runs[0].Game.Quests.Ford, 1)
             T.AreEqual(areas2.Runs[0].Game.Quests.DucksCleared, 3)
-            T.AreEqual(areas2.Runs[0].Game.Inventory.Items.Gold, 25)
+            T.AreEqual(areas2.Runs[0].Game.Inventory.Items.Gold, HellfeatherGrantRules.MatthewHalf)
 
             // Login snapshot queues notices that hydrate a fresh client's Quests.
             int queued = ledger2.QueueQuestSnapshot(hero)
@@ -1088,7 +1099,7 @@ T{
             T.IsFalse(areas1.Runs[0].Game.Quests.BootsTaken)
             T.AreEqual(areas1.Runs[0].Game.Inventory.Items.CountOf(HellfeatherItems.JessasWaterwalkers), 0)
 
-            // Matthew's commission is played once: the story and its 25 gold.
+            // Matthew's commission is played once: the story and its gold.
             int matthew = areas1.Runs[0].Game.People.FindPerson(HellfeatherPerson.Matthew)
             T.IsTrue(matthew >= 0)
             vec3 matPos = areas1.Runs[0].Game.People.Spots[matthew].Feet
@@ -1097,10 +1108,10 @@ T{
             commission.Choice = HellfeatherQuestIds.Reply(HellfeatherReply.TakeCommission)
             T.AreEqual(HellfeatherAreaRuns.Talk(areas1, sharedWorld, slot, quests1, ledger1, matPos, commission), 1)
             T.AreEqual(areas1.Runs[0].Game.Quests.Moult, 1)
-            T.AreEqual(areas1.Runs[0].Game.Inventory.Items.Gold, 25)
+            T.AreEqual(areas1.Runs[0].Game.Inventory.Items.Gold, HellfeatherGrantRules.MatthewHalf)
             // Sent again, it is no longer offered and the ledger has it done.
             T.AreEqual(HellfeatherAreaRuns.Talk(areas1, sharedWorld, slot, quests1, ledger1, matPos, commission), 0)
-            T.AreEqual(areas1.Runs[0].Game.Inventory.Items.Gold, 25)
+            T.AreEqual(areas1.Runs[0].Game.Inventory.Items.Gold, HellfeatherGrantRules.MatthewHalf)
             ledger1.CloseDatabase()
         }
 
@@ -1115,7 +1126,7 @@ T{
             T.IsTrue(areas2.Runs[0].Game.Quests.HoardTold)
             T.IsFalse(areas2.Runs[0].Game.Quests.BootsTaken)
             T.AreEqual(areas2.Runs[0].Game.Quests.Moult, 1)
-            T.AreEqual(areas2.Runs[0].Game.Inventory.Items.Gold, 25)
+            T.AreEqual(areas2.Runs[0].Game.Inventory.Items.Gold, HellfeatherGrantRules.MatthewHalf)
 
             // Her client joining gets the same from her record.
             uint8 [] record
@@ -1317,6 +1328,57 @@ T{
         T.IsTrue(up.Position (0.0001)== raised)
         T.AreEqual((int)up.TeleportCounter, 0)
         T.IsTrue(up.Velocity.Length() < 0.0001 && up.DashSeconds <= 0.0)
+    }
+
+    // Fallen in a dungeon she gets up in town on another level: a trip the
+    // server steps like one she asked for, ending whole in Ravenford.
+    FallenInADungeonSheTravelsToTownOnce()
+    {
+        HellfeatherSim shared()
+        QuaxelModelLibrary* library()
+        QuaxelWorld sharedWorld()
+        sharedWorld.Library = library
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(sharedWorld))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(sharedWorld, shared)
+        QuaxelLedgerService ledger
+        HellfeatherQuestService quests
+        T.IsTrue(quests.Start(shared, ledger))
+        HellfeatherAreaRuns areas
+        int slot = HellfeatherAreaRuns.Open(areas, sharedWorld, tpl, (uint32)1, (uint64)786, ledger)
+        T.AreEqual(slot, 0)
+        T.IsTrue(areas.Runs[0].Game.TravelTo(sharedWorld, HellfeatherRealm.Undercroft, HellfeatherRealm.Landing(HellfeatherRealm.Undercroft) + vec3(0.0, 0.0, 1.5), true))
+        vec3 at = areas.Runs[0].Game.PlayerPlace.Position
+        QuaxelPlayerCommand still
+        vec3 raised
+        HellfeatherAreaRuns.Step(areas, sharedWorld, slot, at, still, ledger)
+        T.IsFalse(HellfeatherAreaRuns.TakeRaisedTrip(areas, slot))
+        areas.Runs[0].Game.PlayerHealth = 0
+        int lay = 0
+        while lay < 400 && !HellfeatherAreaRuns.TakeRaisedTrip(areas, slot) {
+            HellfeatherAreaRuns.Step(areas, sharedWorld, slot, at, still, ledger)
+            lay++
+        }
+        T.IsTrue(lay >= 179 && lay <= 182)
+        // Not put there at once as well.
+        T.IsFalse(HellfeatherAreaRuns.TakeRaised(areas, slot, raised))
+        int realm = -1
+        vec3 landed
+        int ticks = 0
+        int result = HellfeatherAreaRuns.Travelling
+        while result == HellfeatherAreaRuns.Travelling && ticks < 100000 {
+            result = HellfeatherAreaRuns.StepTravel(areas, sharedWorld, slot, realm, landed)
+            ticks++
+        }
+        T.AreEqual(result, HellfeatherAreaRuns.Arrived)
+        T.AreEqual(realm, HellfeatherRealm.Fenmarch.Value)
+        T.IsTrue(areas.Runs[0].Game.InTown(landed))
+        T.AreEqual(areas.Runs[0].Game.PlayerHealth, areas.Runs[0].Game.PlayerMaxHealth())
+        HellfeatherAreaRuns.Step(areas, sharedWorld, slot, landed, still, ledger)
+        T.IsFalse(HellfeatherAreaRuns.TakeRaisedTrip(areas, slot))
+        T.IsFalse(HellfeatherAreaRuns.TakeRaised(areas, slot, raised))
     }
 
     // Everything her save keeps that only she decides goes through the
