@@ -43,6 +43,18 @@ HellfeatherRaven
     vec3 [4] Path
     int PathLength
     int PathAt
+    // Continuously circling/soaring flock ravens (e.g. Mardra's cathedral hall),
+    // which also fly in and out through a wall/sky opening and occasionally perch.
+    bool Flier
+    // 0 circling, 1 flying out opening, 2 flying in opening, 3 waiting outside, 4 landing/perched briefly.
+    int FlierMode
+    vec3 Home
+    vec3 Opening
+    vec3 Outside
+    float OrbitAngle
+    float OrbitRadius
+    float OrbitHeight
+    float OrbitSpeed
 }
 
 // A model the terrain placed, which birds fly around.
@@ -264,6 +276,39 @@ HellfeatherRavens
         Spots[index].Taken = true
     }
 
+    // Adds a continuously flying raven that circles around Home, occasionally
+    // lands briefly on free perch spots, and flies in and out through Opening.
+    AddFlier(vec3 home, vec3 opening, vec3 outside)
+    {
+        HellfeatherRaven bird
+        bird.Flier = true
+        bird.Spot = -1
+        bird.Home = home
+        bird.Opening = opening
+        bird.Outside = outside
+        bird.OrbitAngle = Random.Range(0.0, 6.2831853)
+        bird.OrbitRadius = Random.Range(2.4, 9.2)
+        bird.OrbitHeight = Random.Range(2.2, 5.2)
+        float dir = (Birds.Len % 2 == 0) ? 1.0 | -1.0
+        bird.OrbitSpeed = dir * Random.Range(0.45, 0.95)
+        // Start most circling inside the hall, and a few swooping in from the opening.
+        if Random.Unit() < 0.25 {
+            bird.FlierMode = 2
+            bird.At = outside
+            vec3 entry = home + vec3(Math.Cos(bird.OrbitAngle) * bird.OrbitRadius, bird.OrbitHeight, Math.Sin(bird.OrbitAngle) * bird.OrbitRadius)
+            bird.Path[0] = opening
+            bird.Path[1] = entry
+            bird.PathLength = 2
+            bird.PathAt = 0
+            bird.Timer = Random.Range(4.0, 9.0)
+        } else {
+            bird.FlierMode = 0
+            bird.At = home + vec3(Math.Cos(bird.OrbitAngle) * bird.OrbitRadius, bird.OrbitHeight, Math.Sin(bird.OrbitAngle) * bird.OrbitRadius)
+            bird.Timer = Random.Range(2.5, 8.5)
+        }
+        Birds += bird
+    }
+
     // Spots on a model placed by the terrain, from its sockets: the buildings
     // built by Tools/Models/buildings.py mark each place a raven may sit with
     // one, in the empty cell its feet stand in. Most start with a bird on
@@ -304,13 +349,14 @@ HellfeatherRavens
     bool Step(QuaxelWorld& world, vec3 player, float deltaSeconds)
     {
         for i : 0; i < Birds.Len; i++ {
-            vec3 at = Birds[i].Awake ? Birds[i].At | Spots[Math.Max(0, Birds[i].Spot)].Feet
+            vec3 at = Birds[i].Awake ? Birds[i].At | (Birds[i].Flier ? Birds[i].Home | Spots[Math.Max(0, Birds[i].Spot)].Feet)
             float distance = Math.Hypot(at.X - player.X, at.Z - player.Z)
             if !Birds[i].Awake {
-                if Birds[i].Spot >= 0 && distance < WakeRadius && !Wake(world, i) { return false }
+                bool canWake = Birds[i].Flier || Birds[i].Spot >= 0
+                if canWake && distance < WakeRadius && !Wake(world, i) { return false }
                 continue
             }
-            if distance > SleepRadius && Birds[i].State == 0 {
+            if distance > SleepRadius && !Birds[i].Flier && Birds[i].State == 0 {
                 if Birds[i].Node != 0 { world.DestroyNode(Birds[i].Node) }
                 else if Birds[i].Owned { Released += Birds[i].Key }
                 Birds[i].Node = 0
@@ -319,7 +365,8 @@ HellfeatherRavens
                 Birds[i].Awake = false
                 continue
             }
-            Fly(world, i, player, deltaSeconds)
+            if Birds[i].Flier { StepFlier(world, i, player, deltaSeconds) }
+            else { Fly(world, i, player, deltaSeconds) }
         }
         return true
     }
@@ -396,7 +443,8 @@ HellfeatherRavens
 
     -bool Wake(QuaxelWorld& world, int i)
     {
-        Birds[i].At = Spots[Birds[i].Spot].Feet
+        if !Birds[i].Flier { Birds[i].At = Spots[Birds[i].Spot].Feet }
+        string startClip = Birds[i].Flier ? "fly" | "idle"
         Birds[i].Owned = false
         if Birds[i].Key == 0 {
             Serial++
@@ -413,19 +461,19 @@ HellfeatherRavens
             pose.FacingX = Math.Cos(turn)
             pose.FacingZ = Math.Sin(turn)
             world.AttachTransform(Birds[i].Visual, pose)
-            if !world.AttachAnimator(Birds[i].Visual, Animation) || !world.PlayClip(Birds[i].Visual, "idle") { return false }
+            if !world.AttachAnimator(Birds[i].Visual, Animation) || !world.PlayClip(Birds[i].Visual, startClip) { return false }
             Birds[i].Pose = world.GetAnimator(Birds[i].Visual)
         } else {
             // The same draw as a drawn bird's turn, so the birds' rolls run the same.
             turn = Random.Range(0.0, 6.2831853)
             QuaxelAnimator clock = world.StartAnimator(Animation)
-            if !world.PlayOn(clock, "idle") { return false }
+            if !world.PlayOn(clock, startClip) { return false }
             Birds[i].Pose = clock
         }
         Birds[i].Awake = true
-        Birds[i].State = 0
+        Birds[i].State = Birds[i].Flier ? 1 | 0
         Birds[i].SupportCheck = 0.2
-        Birds[i].HadPerchSupport = PerchSupported(world, Spots[Birds[i].Spot].Feet)
+        Birds[i].HadPerchSupport = Birds[i].Flier ? false | PerchSupported(world, Spots[Birds[i].Spot].Feet)
         return true
     }
 
@@ -450,6 +498,131 @@ HellfeatherRavens
         pose.FacingX = flat.X
         pose.FacingZ = flat.Z
         world.SetTransform(visual, pose)
+    }
+
+    // Moves a continuously flying flock raven: circles the hall, swoops out and
+    // back in through its Opening, and occasionally perches briefly on a free spot.
+    -StepFlier(QuaxelWorld& world, int i, vec3 player, float deltaSeconds)
+    {
+        int mode = Birds[i].FlierMode
+        if mode == 0 {
+            // Circling smoothly overhead around Home.
+            Birds[i].State = 1
+            Play(world, i, "fly")
+            float prevAngle = Birds[i].OrbitAngle
+            Birds[i].OrbitAngle += Birds[i].OrbitSpeed * deltaSeconds
+            float r = Birds[i].OrbitRadius
+            float bob = Math.Sin(Birds[i].OrbitAngle * 2.0 + (float)i * 0.7) * 0.45
+            vec3 target = Birds[i].Home + vec3(Math.Cos(Birds[i].OrbitAngle) * r, Birds[i].OrbitHeight + bob, Math.Sin(Birds[i].OrbitAngle) * r)
+            vec3 offset = target - Birds[i].At
+            float dist = offset.Length()
+            float step = FlySpeed * deltaSeconds
+            vec3 next = dist <= step ? target | (Birds[i].At + offset * (step / Math.Max(0.0001, dist)))
+            Face(world, Birds[i].Visual, next - Birds[i].At)
+            Birds[i].At = next
+            int node = Birds[i].Node
+            if node != 0 && world.Exists(node) {
+                QuaxelTransform transform = world.GetTransform(node)
+                transform.Position = next
+                world.SetTransform(node, transform)
+            }
+            Birds[i].Timer -= deltaSeconds
+            if Birds[i].Timer <= 0.0 {
+                float roll = Random.Unit()
+                if roll < 0.45 {
+                    // Swoop out through the top-left opening!
+                    Birds[i].FlierMode = 1
+                    SetPath(i, Birds[i].Opening, Birds[i].Outside, Birds[i].Outside, Birds[i].Outside, 2)
+                } else if roll < 0.70 {
+                    // Try landing briefly on a free perch spot.
+                    int spot = FreeSpotNear(Birds[i].At, player)
+                    if spot >= 0 {
+                        Spots[spot].Taken = true
+                        Birds[i].Spot = spot
+                        Birds[i].FlierMode = 4
+                        vec3 feet = Spots[spot].Feet
+                        vec3 over = feet + vec3(0.0, 1.4, 0.0)
+                        SetPath(i, over, feet, feet, feet, 2)
+                        Birds[i].Timer = Random.Range(2.5, 5.5)
+                    } else {
+                        Birds[i].Timer = Random.Range(2.5, 5.5)
+                    }
+                } else {
+                    // Shift orbit radius, height, or direction for organic flock motion.
+                    Birds[i].OrbitRadius = Random.Range(2.4, 9.4)
+                    Birds[i].OrbitHeight = Random.Range(2.1, 5.3)
+                    if Random.Unit() < 0.35 { Birds[i].OrbitSpeed = -Birds[i].OrbitSpeed }
+                    Birds[i].Timer = Random.Range(3.0, 7.0)
+                }
+            }
+            return
+        }
+        if mode == 1 {
+            // Flying out through the opening to Outside.
+            Birds[i].State = 1
+            Play(world, i, "fly")
+            if FollowPath(world, i, deltaSeconds) {
+                Birds[i].FlierMode = 3
+                Birds[i].Timer = Random.Range(0.8, 3.2)
+            }
+            return
+        }
+        if mode == 3 {
+            // Waiting briefly outside the breach before swooping back in.
+            Birds[i].State = 1
+            Birds[i].Timer -= deltaSeconds
+            if Birds[i].Timer <= 0.0 {
+                Birds[i].FlierMode = 2
+                Birds[i].OrbitAngle = Random.Range(0.0, 6.2831853)
+                Birds[i].OrbitRadius = Random.Range(2.8, 8.8)
+                Birds[i].OrbitHeight = Random.Range(2.4, 5.0)
+                vec3 entry = Birds[i].Home + vec3(Math.Cos(Birds[i].OrbitAngle) * Birds[i].OrbitRadius, Birds[i].OrbitHeight, Math.Sin(Birds[i].OrbitAngle) * Birds[i].OrbitRadius)
+                SetPath(i, Birds[i].Opening, entry, entry, entry, 2)
+                Play(world, i, "fly")
+            }
+            return
+        }
+        if mode == 2 {
+            // Swooping in through the opening into the hall!
+            Birds[i].State = 1
+            Play(world, i, "fly")
+            if FollowPath(world, i, deltaSeconds) {
+                Birds[i].FlierMode = 0
+                Birds[i].Timer = Random.Range(4.0, 9.0)
+            }
+            return
+        }
+        // Mode 4: landing on a free perch, resting briefly, then taking off again.
+        if Birds[i].PathAt < Birds[i].PathLength {
+            Birds[i].State = 2
+            bool arrived = FollowPath(world, i, deltaSeconds)
+            if arrived {
+                Birds[i].State = 0
+                Play(world, i, "idle")
+            } else {
+                vec3 left = Spots[Birds[i].Spot].Feet - Birds[i].At
+                if left.Length() < 1.2 { Play(world, i, "land") }
+                else { Play(world, i, "fly") }
+            }
+            return
+        }
+        // Perched briefly: caw or take off when timer ends or player nears.
+        Birds[i].State = 0
+        Birds[i].Timer -= deltaSeconds
+        bool startled = Math.Hypot(Birds[i].At.X - player.X, Birds[i].At.Z - player.Z) < Startle
+        if Birds[i].Timer <= 0.0 || startled {
+            if Birds[i].Spot >= 0 {
+                Spots[Birds[i].Spot].Taken = false
+                Birds[i].Spot = -1
+            }
+            Birds[i].FlierMode = 0
+            Birds[i].State = 1
+            Birds[i].OrbitAngle = Math.Atan2(Birds[i].At.Z - Birds[i].Home.Z, Birds[i].At.X - Birds[i].Home.X)
+            Birds[i].OrbitRadius = Random.Range(3.0, 8.8)
+            Birds[i].OrbitHeight = Random.Range(2.5, 5.2)
+            Birds[i].Timer = Random.Range(3.5, 8.0)
+            Play(world, i, "fly")
+        }
     }
 
     -Fly(QuaxelWorld& world, int i, vec3 player, float deltaSeconds)
