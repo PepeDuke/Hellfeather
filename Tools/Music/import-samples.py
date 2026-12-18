@@ -291,6 +291,9 @@ def crossfade_loop(audio, loop, rate):
 
 def build(args):
     regions = folder_regions(args.sfz) if os.path.isdir(args.sfz) else parse_sfz(args.sfz)
+    if args.root_offset:
+        for region in regions:
+            region["pitch_keycenter"] = str(region_root(region) + args.root_offset)
     picked = pick_regions(regions, args.range[0], args.range[1], args.every, args.layers)
     zones = []
     for root, layer, count, region in picked:
@@ -314,7 +317,17 @@ def build(args):
         for i, zone in enumerate(mine):
             zone["low"] = min(args.range[0], zone["root"]) if i == 0 else (mine[i - 1]["root"] + zone["root"]) // 2 + 1
             zone["high"] = max(args.range[1], zone["root"]) if i == len(mine) - 1 else (zone["root"] + mine[i + 1]["root"]) // 2
-    # One level for the whole bank, so the soft layers stay soft.
+    # In some string libraries p and f are over 25 dB apart. Keep the
+    # change of colour at the layer boundary but let the player's velocity
+    # curve shape most of the crescendo. Measure the held part after attack.
+    if args.bowed:
+        for zone in zones:
+            audio = zone["audio"]
+            sustain = audio[min(len(audio) // 3, args.rate // 3):]
+            rms = np.sqrt(np.mean(sustain ** 2))
+            target = 0.14 * (0.65 + 0.35 * zone["velocity"] / 127)
+            audio *= min(target / max(rms, 1e-6), 0.95 / max(np.max(np.abs(audio)), 1e-6))
+    # One final level for the bank.
     peak = max(np.max(np.abs(z["audio"])) for z in zones) or 1.0
     gain = 10 ** (-1.0 / 20.0) / peak
     data = []
@@ -360,6 +373,8 @@ def main():
     parser.add_argument("--seconds", type=float, default=4.0, help="longest recording kept (default 4)")
     parser.add_argument("--rate", type=int, default=32000, help="the bank's sample rate (default 32000)")
     parser.add_argument("--no-loop", action="store_true", help="play every note once to its end, as for pizzicato")
+    parser.add_argument("--root-offset", type=int, default=0, help="correct the source note labels in semitones before range selection")
+    parser.add_argument("--bowed", action="store_true", help="balance sustained strings across pitches and dynamics")
     args = parser.parse_args()
     if args.layers < 1 or args.every < 1 or args.range[0] > args.range[1]:
         parser.error("--layers and --every must be at least 1, and --range low to high")

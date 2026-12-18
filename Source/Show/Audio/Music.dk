@@ -2,6 +2,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 {
     // What the score was last told. The ground is sampled every second.
     -QuaxelMusicContext MusicContext
+    -vec3 MusicFooting
+    -bool MusicHasFooting
     -float MusicSampleTimer
     // Each place's band (Source/Audio/MusicPalettes.dk), and the place whose band
     // is playing: a HellfeatherZone value, MenuPlace, or NoPlace before any.
@@ -23,6 +25,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         StepMusicPalette(world)
         world.Music.Start(WorldSeed)
         MusicSampleTimer = 0.0
+        MusicHasFooting = false
+        MusicContext.Purpose = 0.0
     }
 
     // Where the music is, for its palette: the main menu, a building's room,
@@ -45,7 +49,9 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if StepMusicBoss(world) { return }
         int place = MusicZone()
         if place == MusicPlace { return }
-        bool afresh = MusicPlace == HellfeatherGame.AfterBoss
+        // The title and the journey each need their opening statement.
+        // Crossing a zone inside the journey keeps its current phrase.
+        bool afresh = MusicPlace == HellfeatherGame.AfterBoss || MusicPlace == HellfeatherGame.MenuPlace || (place == HellfeatherGame.MenuPlace && MusicPlace != HellfeatherGame.NoPlace)
         MusicPlace = place
         ApplyPlaceMusic(world, place)
         if afresh { world.Music.Start(WorldSeed) }
@@ -116,6 +122,33 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         return Math.Hypot(boss.X - at.X, boss.Z - at.Z) < HellfeatherSim.MusicReach * reach
     }
 
+    // Keep a little direction after the map closes or a road is crossed.
+    // The survey describes the landscape. Only actual steps on the path
+    // renew this signal, and a spawn or teleport is not a step.
+    -StepMusicPurpose(vec3 at, float deltaSeconds)
+    {
+        float travel = Math.Hypot(at.X - MusicFooting.X, at.Z - MusicFooting.Z)
+        bool walking = MusicHasFooting && travel > 0.001 && travel < 2.0
+        MusicHasFooting = true
+        MusicFooting = at
+        MusicContext.Purpose = Math.Max(0.0, MusicContext.Purpose - deltaSeconds * 0.08)
+        if AutoMap.Open || QuestLog.Open {
+            MusicContext.Purpose = 1.0
+            return
+        }
+        if !walking { return }
+        int surface = Terrain.SurfaceAt(at.X, at.Z)
+        bool road = surface == QuaxelTerrainSurface.Path || surface == QuaxelTerrainSurface.Bridge
+        if Terrain.Realm == HellfeatherRealm.Fenmarch || Terrain.Realm == HellfeatherRealm.Thornmere {
+            road = road || surface == HellfeatherSurface.Cobble || HellfeatherSurface.IsBridge(surface)
+            if Terrain.Realm == HellfeatherRealm.Thornmere && surface == HellfeatherSurface.Trodden { road = true }
+        }
+        if Terrain.Realm == HellfeatherRealm.OrrasCrossing {
+            road = road || surface == HellfeatherSurface.CrossingCobble || surface == HellfeatherSurface.CrossingBridge
+        }
+        if road { MusicContext.Purpose = Math.Max(0.8, MusicContext.Purpose) }
+    }
+
     // Tells the score her surroundings, once each step, and lets a boss's
     // last chord ring before the place's band comes back.
     -StepMusic(QuaxelWorld& world, float deltaSeconds)
@@ -133,11 +166,31 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if MusicSampleTimer <= 0.0 {
             MusicSampleTimer = 1.0
             QuaxelMusicContext sampled = MusicContext
-            Terrain.SampleSurroundings(at.X, at.Z, HellfeatherSim.MusicReach, sampled)
+            // Survey two screen widths, including a dense disc the size of
+            // the playable view. Enemy and boss triggers stay close to her.
+            QuaxelMusicSurvey survey
+            // Custom surfaces share IDs between realms, including indoors.
+            if Terrain.Realm == HellfeatherRealm.Fenmarch || Terrain.Realm == HellfeatherRealm.Thornmere {
+                survey.MapSurface(HellfeatherSurface.Cobble, QuaxelTerrainSurface.Path)
+                survey.MapSurface(HellfeatherSurface.Earth, QuaxelTerrainSurface.Grass)
+                survey.MapSurface(HellfeatherSurface.DeckDark, QuaxelTerrainSurface.Bridge)
+                survey.MapSurface(HellfeatherSurface.DeckGap, QuaxelTerrainSurface.Bridge)
+                survey.MapSurface(HellfeatherSurface.DeckKerb, QuaxelTerrainSurface.Bridge)
+                if Terrain.Realm == HellfeatherRealm.Thornmere {
+                    survey.MapSurface(HellfeatherSurface.Trodden, QuaxelTerrainSurface.Path)
+                    survey.MapSurface(HellfeatherSurface.Garden, QuaxelTerrainSurface.Yard)
+                }
+            } else if Terrain.Realm == HellfeatherRealm.OrrasCrossing {
+                survey.MapSurface(HellfeatherSurface.CrossingGrass, QuaxelTerrainSurface.Grass)
+                survey.MapSurface(HellfeatherSurface.CrossingCobble, QuaxelTerrainSurface.Path)
+                survey.MapSurface(HellfeatherSurface.CrossingBridge, QuaxelTerrainSurface.Bridge)
+            }
+            Terrain.SampleMappedSurroundings(at.X, at.Z, ViewHalfExtent() * 4.0, survey, sampled)
             MusicContext = sampled
         }
         bool roofed = HellfeatherRealm.IsInterior(Terrain.Realm) || HellfeatherRealm.IsBelow(Terrain.Realm)
         MusicContext.Interior = roofed ? 1.0 | 0.0
+        StepMusicPurpose(at, deltaSeconds)
         MusicContext.Danger = MusicDanger(world, at)
         world.Music.SetSurroundings(MusicContext)
     }
