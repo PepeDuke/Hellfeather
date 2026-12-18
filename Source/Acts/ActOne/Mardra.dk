@@ -1,0 +1,290 @@
+// Goodwife Mardra Hobb. The server, the projected warnings, the flock and
+// the client's sound cues use the same phase clock. Distances are in world
+// units, angles in radians and durations in seconds.
+HellfeatherMardra
+#{
+    #int Ring = 1
+    #int Brood = 2
+    #int Sweep = 3
+    #int Moult = 4
+    #int Flock = 5
+
+    #float RingTime = 1.6
+    #float RingRadius = 8.5
+    #float SweepTime = 0.85
+    #float SweepRadius = 3.9
+    #float SweepAngle = 1.48
+    #float MoultTime = 1.2
+    #float InnerRadius = 2.4
+    #float OuterRadius = 7.5
+    #float BroodTime = 1.0
+    #float FlockTime = 1.2
+    #float LaneWidth = 0.78
+    #float LaneLength = 13.0
+
+    vec3 Lane(vec3 aim, int lane)
+    {
+        float angle = (float)lane * 0.48
+        return aim * Math.Cos(angle) + vec3(-aim.Z, 0.0, aim.X) * Math.Sin(angle)
+    }
+
+    float Flight(float seconds) { return LaneLength * Math.Clamp(seconds / FlockTime, 0.0, 1.0) }
+
+    // The target's feet decide the hit, even at the inner safe edge.
+    bool InSweep(vec3 offset, vec3 aim)
+    {
+        float distance = Math.Hypot(offset.X, offset.Z)
+        return distance <= SweepRadius && offset.Dot(aim) >= distance * Math.Cos(SweepAngle)
+    }
+
+    bool InMoult(float distance) { return distance >= InnerRadius && distance <= OuterRadius }
+
+    // Sweep each row of birds across the entire distance covered this tick.
+    bool InFlock(vec3 offset, vec3 aim, float previous, float now)
+    {
+        for lane : -1; lane <= 1; lane++ {
+            vec3 along = Lane(aim, lane)
+            float progress = offset.Dot(along)
+            if progress < previous || progress > now { continue }
+            if Math.Abs(offset.X * along.Z - offset.Z * along.X) <= LaneWidth { return true }
+        }
+        return false
+    }
+}
+
+EnemyController
+{
+    bool FromBrood
+    bool Moulted
+}
+
+HellfeatherSim
+{
+    // The ring, birds and wing all commit to the target, never a pathfinding
+    // waypoint. Once raised the wing cannot turn to follow a sidestep.
+    -MardraCast(QuaxelWorld& world, int i, vec3 aim, int phase, string clip, HellfeatherSound cue)
+    {
+        NextPhase(i, phase)
+        Enemies[i].Aim = aim
+        Enemies[i].PeckLanded = false
+        FaceEnemy(world, i, aim)
+        EnemyAnimSpeed(world, i, 1.0)
+        EnemyRestart(world, i, clip)
+        ShowSoundAt(world, Enemies[i].Node, cue, 1.0)
+    }
+
+    -MardraBlow(QuaxelWorld& world, int i, int physical, float push)
+    {
+        vec3 at = Enemies[i].Place.Position
+        if ShieldBlocksAttack(world, at, physical) { return }
+        if HitPlayerAs(world, Enemies[i].Kind, physical) && push > 0.0 { Knock(world, at, push) }
+    }
+
+    // A broad wing can catch several summons. They only take the blow if
+    // inside the same shape that threatens their summoner.
+    -MardraBurst(QuaxelWorld& world, int i, bool ice)
+    {
+        vec3 at = Enemies[i].Place.Position
+        vec3 aim = Enemies[i].Aim
+        BreakVaultArc(world, at, aim, ice)
+        int damage = Enemies[i].Damage
+        for s : 0; s < Skeletons.Len; s++ {
+            if Skeletons[s].Health <= 0 { continue }
+            vec3 spot = Bodies.At(Skeletons[s].Body)
+            if ice ? HellfeatherMardra.InMoult(GroundDistance(at, spot)) | HellfeatherMardra.InSweep(spot - at, aim) {
+                DamageSkeleton(world, s, damage)
+            }
+        }
+        if ice {
+            if HellfeatherMardra.InMoult(PlayerGap(world, i)) { MardraBlow(world, i, damage, 0.6) }
+        } else if HellfeatherMardra.InSweep(PlayerPlace.Position - at, aim) {
+            MardraBlow(world, i, damage, 1.35)
+        }
+    }
+
+    // Summons and their grown drakes share a live cap. Even a long fight
+    // leaves gaps to move through. Hatch off the line of the incoming birds.
+    -CallBrood(QuaxelWorld& world, int i)
+    {
+        int alive = 0
+        for enemy : Enemies {
+            if enemy.FromBrood && enemy.Health > 0 { alive++ }
+        }
+        bool late = Enemies[i].Moulted
+        int count = late ? 3 | 2
+        vec3 at = Enemies[i].Place.Position
+        vec3 aim = Enemies[i].Aim
+        vec3 side = vec3(-aim.Z, 0.0, aim.X)
+        for n : 0; n < count && alive < 5; n++ {
+            vec3 spot = at + (n == 2 ? aim * -2.3 | side * (n == 0 ? 2.3 | -2.3))
+            int bird = AddScripted(world, "Duckling", spot.X, spot.Z)
+            if bird < 0 { continue }
+            Enemies[bird].GrowTimer = late ? 8.0 | 11.0
+            Enemies[bird].FromBrood = true
+            alive++
+        }
+    }
+
+    -StepMardra(QuaxelWorld& world, int i, vec3 direction, float distance, float deltaSeconds)
+    {
+        int phase = Enemies[i].Phase
+        float elapsed = Enemies[i].PhaseTime
+        vec3 at = Enemies[i].Place.Position
+        vec3 target = EnemyTargetPosition(world, i, PlayerPlace.Position)
+        vec3 aim = distance > 0.001 ? Math.Normalize(vec3(target.X - at.X, 0.0, target.Z - at.Z)) | Enemies[i].Facing
+        bool late = Enemies[i].Moulted
+        if late {
+            MardraEffectTimer -= deltaSeconds
+            if MardraEffectTimer <= 0.0 {
+                ShedFeathers(world, at, 4.0, 3.5, 2)
+                MardraEffectTimer = 0.35
+            }
+        }
+
+        if phase == HellfeatherMardra.Ring {
+            if elapsed < HellfeatherMardra.RingTime { return }
+            float gap = PlayerGap(world, i)
+            ShowSoundAt(world, Enemies[i].Node, HellfeatherSound.MardraPull, 1.0)
+            if gap <= HellfeatherMardra.RingRadius && !PlayerInvulnerable() {
+                Knock(world, at, -Math.Clamp(gap - 1.95, 0.0, 5.5))
+            }
+            // The ring tears a support loose only if the channel finished.
+            PullVaultPillar(world, at)
+            // Even after a successful pull the entire swing can be dodged.
+            MardraCast(world, i, aim, HellfeatherMardra.Sweep, "attack", HellfeatherSound.MardraWindup)
+            return
+        }
+        if phase == HellfeatherMardra.Brood {
+            if elapsed < HellfeatherMardra.BroodTime { return }
+            NextPhase(i, HellfeatherMardra.Flock)
+            ShowSoundAt(world, Enemies[i].Node, HellfeatherSound.MardraFlock, 1.0)
+            CallBrood(world, i)
+            return
+        }
+        if phase == HellfeatherMardra.Flock {
+            if !Enemies[i].PeckLanded && HellfeatherMardra.InFlock(PlayerPlace.Position - at, Enemies[i].Aim,
+                    HellfeatherMardra.Flight(elapsed - deltaSeconds), HellfeatherMardra.Flight(elapsed)) {
+                Enemies[i].PeckLanded = true
+                MardraBlow(world, i, Enemies[i].Damage / 2, 0.35)
+            }
+            if elapsed >= HellfeatherMardra.FlockTime { NextPhase(i, 0) }
+            return
+        }
+        if phase == HellfeatherMardra.Sweep || phase == HellfeatherMardra.Moult {
+            bool ice = phase == HellfeatherMardra.Moult
+            float contact = ice ? HellfeatherMardra.MoultTime | HellfeatherMardra.SweepTime
+            if !Enemies[i].PeckLanded && elapsed >= contact {
+                Enemies[i].PeckLanded = true
+                ShowSoundAt(world, Enemies[i].Node, ice ? HellfeatherSound.MardraMoult | HellfeatherSound.MardraSweep, 1.0)
+                MardraBurst(world, i, ice)
+            }
+            if elapsed >= (ice ? 1.95 | 1.4) { NextPhase(i, 0) }
+            return
+        }
+
+        // Finish a committed attack before changing form. The inner circle
+        // rewards running towards the first eruption to punish the recovery.
+        if !late && Enemies[i].Health * 2 < Enemies[i].MaxHealth {
+            Enemies[i].Moulted = true
+            Quests.MardraMoulted = true
+            Enemies[i].Strikes = 0
+            Enemies[i].Cooldown = 3.0
+            Banner.Show("The Moult", 2.0)
+            MardraCast(world, i, aim, HellfeatherMardra.Moult, "moult", HellfeatherSound.MardraRime)
+            return
+        }
+
+        // Strikes counts special moves. Cooldown runs through the animation
+        // so she can stalk and sweep between calls without starving the cycle.
+        bool ready = elapsed >= (late ? 0.32 | 0.52)
+        if ready && Enemies[i].Cooldown <= 0.0 && distance <= HellfeatherMardra.LaneLength - 0.5 {
+            int move = Enemies[i].Strikes % (late ? 3 | 2)
+            Enemies[i].Strikes++
+            Enemies[i].Cooldown = late ? 4.6 | 6.0
+            if move == 0 || distance > HellfeatherMardra.RingRadius {
+                MardraCast(world, i, aim, HellfeatherMardra.Brood, "broodcall", HellfeatherSound.MardraCall)
+            } else if move == 1 {
+                MardraCast(world, i, aim, HellfeatherMardra.Ring, "ringpull", HellfeatherSound.MardraChime)
+                Banner.Show("Strike the ring", 1.45)
+            } else {
+                MardraCast(world, i, aim, HellfeatherMardra.Moult, "moult", HellfeatherSound.MardraRime)
+            }
+            return
+        }
+        FaceEnemy(world, i, aim)
+        if distance > Enemies[i].Reach {
+            Stride(world, i, direction, Enemies[i].Speed * (late ? 1.35 | 1.0) * Pace(i), deltaSeconds)
+            EnemyPlay(world, i, "walk")
+        } else if ready {
+            MardraCast(world, i, aim, HellfeatherMardra.Sweep, "attack", HellfeatherSound.MardraWindup)
+        } else {
+            EnemyPlay(world, i, "idle")
+        }
+    }
+}
+T{
+    MardraLeavesSpaceToDodgeEveryShape()
+    {
+        vec3 aim = vec3(1.0, 0.0, 0.0)
+        T.IsTrue(HellfeatherMardra.InSweep(vec3(0.5, 1.0, 3.6), aim))
+        T.IsFalse(HellfeatherMardra.InSweep(vec3(-0.2, 0.0, 0.0), aim))
+        T.IsFalse(HellfeatherMardra.InSweep(vec3(4.0, 0.0, 0.0), aim))
+        T.IsFalse(HellfeatherMardra.InMoult(2.35))
+        T.IsTrue(HellfeatherMardra.InMoult(4.0))
+        T.IsFalse(HellfeatherMardra.InMoult(7.6))
+        for lane : -1; lane <= 1; lane++ {
+            vec3 spot = HellfeatherMardra.Lane(aim, lane) * 6.0
+            T.IsFalse(HellfeatherMardra.InFlock(spot, aim, 0.0, 5.0))
+            T.IsTrue(HellfeatherMardra.InFlock(spot, aim, 5.9, 6.1))
+            T.IsFalse(HellfeatherMardra.InFlock(spot, aim, 6.1, 7.0))
+        }
+        T.IsFalse(HellfeatherMardra.InFlock(vec3(6.0, 0.0, 1.5), aim, 0.0, 13.0))
+    }
+
+    MardraLocksHerWingAndOnlyTheRingBreaksOnHit()
+    {
+        QuaxelWorld world()
+        HellfeatherSim sim()
+        sim.GameNetRole = QuaxelNetRole.Server
+        sim.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(sim.Spawner.Load(world))
+        int kind = sim.Spawner.Table.KindNamed("Mardra")
+        T.IsTrue(sim.Spawner.Table.Kinds[kind].Cold > 0)
+        int group = sim.OpenEncounter(vec3(0.0, 0.0, 0.0), -1)
+        int i = sim.AddMember(group, sim.MakeEnemy(kind, 0.0, 0.0))
+        T.IsTrue(sim.ShowEnemyForTest(world, group))
+        sim.PlayerHealth = 100
+        sim.PlayerPlace.Position = vec3(2.0, 0.0, 0.0)
+        sim.Enemies[i].Cooldown = 2.0
+        sim.Enemies[i].PhaseTime = 0.6
+        vec3 aim = vec3(1.0, 0.0, 0.0)
+        sim.StepMardra(world, i, aim, 2.0, 0.01)
+        T.AreEqual(sim.Enemies[i].Phase, HellfeatherMardra.Sweep)
+        T.IsFalse(sim.EnemyPlay(world, i, "hit"))
+        sim.PlayerPlace.Position = vec3(-2.0, 0.0, 0.0)
+        sim.Enemies[i].PhaseTime = 0.84
+        sim.StepMardra(world, i, aim, 2.0, 0.01)
+        T.IsFalse(sim.Enemies[i].PeckLanded)
+        sim.Enemies[i].PhaseTime = 0.86
+        sim.StepMardra(world, i, aim, 2.0, 0.02)
+        T.IsTrue(sim.Enemies[i].PeckLanded)
+        T.AreEqual(sim.PlayerHealth, 100)
+        T.IsTrue(sim.Enemies[i].Aim.X > 0.99)
+        sim.Enemies[i].PhaseTime = 1.41
+        sim.StepMardra(world, i, aim, 2.0, 0.01)
+        sim.Enemies[i].Strikes = 1
+        sim.Enemies[i].Cooldown = 0.0
+        sim.Enemies[i].PhaseTime = 0.6
+        sim.StepMardra(world, i, aim, 2.0, 0.01)
+        T.AreEqual(sim.Enemies[i].Phase, HellfeatherMardra.Ring)
+        T.AreEqual(sim.Taken(world, i, sim.PlayerPlace.Position, 12), 24)
+        T.AreEqual(sim.Enemies[i].Phase, 0)
+        T.IsTrue(sim.Enemies[i].Stagger > 2.0)
+        T.AreEqual(sim.Taken(world, i, sim.PlayerPlace.Position, 12), 12)
+        sim.Enemies[i].Stagger = 0.0
+        sim.Enemies[i].Health = sim.Enemies[i].MaxHealth / 2 - 1
+        sim.StepMardra(world, i, aim, 2.0, 0.01)
+        T.AreEqual(sim.Enemies[i].Phase, HellfeatherMardra.Moult)
+        T.IsTrue(sim.Quests.MardraMoulted)
+    }
+}

@@ -4,7 +4,8 @@
 The attack clip lands its blow on the kind's StrikeFrame (EnemyData.dk). The
 game slows the clip so the frames before the strike last as long as the move's
 wind-up, assuming they add up to 0.27 s at full speed (EnemyMoves.WindUp), so
-keep the wind-up frames' milliseconds summing to 270.
+keep the wind-up frames' milliseconds summing to 270. Mardra's special moves
+play at native speed, with their own timings in mardra.py and Mardra.dk.
 
 VoxelSize in EnemyData.dk must match what this builds, and Height must be the
 model's box height, the middle number the build prints ("W x H x D"), not the
@@ -27,6 +28,7 @@ from kit import (BALD, BILL, BILL_DARK, BLOOD, BRASS, BURLAP, CLOTH_PALE, CLOTH_
                  FEATHER_BROWN, FEATHER_GREY, FEATHER_PALE, FEET, MALLARD, CHESTNUT, FLOUR, GLOW, HABIT, HAIR_DARK, HAIR_GREY,
                  GAMBESON, HONEY, IRON, LEATHER, LEECH_MOUTH, MUD, RAVEN, ROPE, SCARF, SHIELD, SILVER, SKIN,
                  SKIN_PALE, SMOCK, STRAW, TROUSERS, WIMPLE, WOOD, WOOD_DARK, WOOL, TIN, hash2, pick)
+from mardra import mardra  # noqa: E402
 from people import Body, dusted, flat, speckled  # noqa: E402
 
 
@@ -842,64 +844,6 @@ def black_honey_leech():
     return r, clips
 
 
-def mardra():
-    """Goodwife Mardra Hobb, Brood-Mother of the Millpond, the Act I boss:
-    half woman, half moulting fowl. A goodwife's dress and apron split at the
-    back by great grey wings shedding black feathers, scaled bird legs and
-    taloned feet, a long scaly neck, a woman's face going to beak under a cap,
-    a large grey ring fused round her right hand. A wing buffet."""
-    b = Body(shoulder=9.4, waist=7.6, depth=5.6, bust=1.2)
-    r = b.rig
-    dress = speckled([SMOCK[1], SMOCK[0], BURLAP[1]], 310, 2, 3)
-    scaly = lambda x, y, z, pose: np.where((np.floor(y) + np.floor(x + z)) % 3 == 0, BALD[1], pick(SKIN[1:], hash2(np.floor(x).astype(int), np.floor(y).astype(int), 311)))  # noqa: E731
-    for side, name in ((-3.6, 'r'), (3.6, 'l')):
-        r.bone(f'{name}_hip', (side, 30, 0), 'root')
-        r.bone(f'{name}_knee', (side, 14, -2), f'{name}_hip')
-        r.part(f'{name}_hip', capsule((side, 30, 0), (side, 14, -2), 2.6, 2.0), scaly)
-        r.part(f'{name}_knee', capsule((side, 14, -2), (side, 2.5, 0.5), 1.8, 1.4), scaly)
-        r.part(f'{name}_knee', union(*[capsule((side, 1.5, 0.5), (side + dx, 0.6, 0.5 + dz), 0.8, 0.4) for dx, dz in ((-3, 6), (0, 7), (3, 6), (0, -4))]), BILL_DARK[0])
-    body, rx, rz = b.skirt(dress, hem=22, flare=4.0, wave=0.0)
-    b.rig.parts.pop()
-    b.part('root', ragged(column(22, 39, rx, rz, flat(0.3)), 22, 312, 5.0, 0.04), dress)
-    b.torso(dress)
-
-    def stained(x, y, z, pose):
-        out = pick([CLOTH_PALE[1], STRAW[1]], hash2(np.floor(x / 2).astype(int), np.floor(y / 5).astype(int), 313))
-        return np.where(hash2(np.floor(x / 2.5).astype(int), np.floor(y / 2.5).astype(int), 314) < 0.12, BLOOD[0], out)
-    b.apron(stained, hem=20, low_half=7.6, bib_half=5.6, straps=LEATHER[2], flare=4.0)
-    b.belt(LEATHER[2], y=37.5, buckle=None, height=1.6)
-    b.arm(-1, (-9.4, 53, 0), (-11.2, 42, 2.0), (-10.8, 33, 6.0), dress, SKIN, SKIN[1], r=2.8, cuff=CLOTH_PALE[1])
-    b.arm(1, (9.4, 53, 0), (11.2, 42, 1.0), (11.0, 32, 3.0), dress, SKIN, SKIN[1], r=2.8, cuff=CLOTH_PALE[1])
-    b.part('r_elbow', minus(ellipsoid((-10.7, 31.5, 7.5), (3.2, 2.0, 3.2)), ellipsoid((-10.7, 31.5, 7.5), (2.0, 3, 2.0))),
-           lambda x, y, z, pose: np.full(np.shape(x), SILVER[2] if pose.get('ring') else SILVER[1]))
-    # The long scaly neck, the face going to beak, a goodwife's cap.
-    b.part('chest', capsule((0, 54, 0.5), (0, 66, 2.5), 3.2, 2.6), scaly)
-    b.part('head', ellipsoid((0, 70, 2.4), (4.2, 5.0, 4.6)), lambda x, y, z, pose: np.where((z > 5.0) & (np.abs(np.abs(x) - 1.7) < 0.7) & (np.abs(y - 70.6) < 0.6), EYE_WHITE[0], pick(SKIN[:2], hash2(np.floor(x).astype(int), np.floor(y).astype(int), 315))))
-    b.part('head', capsule((0, 68.8, 6.0), (0, 66.4, 11.5), 1.8, 0.4), BILL[1])
-    b.part('head', where(ellipsoid((0, 71.6, 1.6), (5.2, 4.6, 5.6)), lambda x, y, z: y > 71.0), CLOTH_PALE[1])
-    b.part('head', ellipsoid((0, 68.4, -2.8), (3.6, 4.2, 2.0)), speckled(HAIR_GREY, 316, 1, 1))
-    # The wings, folded down her back almost to the ground: flat, layered
-    # dark-grey feathers with ragged black tips, shedding.
-    def plumage(x, y, z, pose):
-        row = np.floor(y / 2.6).astype(int)
-        col = np.floor((z + (row % 2) * 1.6) / 3.2).astype(int)
-        out = pick([FEATHER_GREY[1], FEATHER_BROWN[0], FEATHER_GREY[0]], hash2(row, col, 318) ** 1.6)
-        out = np.where(((y / 2.6) % 1.0) < 0.3, FEATHER_BROWN[1], out)
-        return np.where(y < 26, RAVEN[1], out)
-    for side, name in ((-1, 'r'), (1, 'l')):
-        r.bone(f'{name}_wing', (side * 5, 54, -5), 'chest')
-        wing = union(ellipsoid((side * 8.5, 40, -9.5), (2.8, 20, 9)), ellipsoid((side * 7.5, 52, -7), (4.0, 6, 6)))
-        ragged_tips = lambda x, y, z: (y > 21 + hash2(np.floor(z / 2).astype(int), 0, 319) * 6) | (hash2(np.floor(z).astype(int), np.floor(y).astype(int), 320) < 0.5)  # noqa: E731
-        b.part(f'{name}_wing', where(wing, ragged_tips), plumage)
-    fit(r, 72)
-    attack = ({'l_wing': (0, 0, 50), 'r_wing': (0, 0, -50), 'chest': (-6, 0, 0), 'head': (-10, 0, 0)},
-              {'l_wing': (-20, 0, 110), 'r_wing': (-20, 0, -110), 'chest': (-12, 0, 0), 'head': (-16, 0, 0), 'ring': 1},
-              {'l_wing': (40, 70, 80), 'r_wing': (40, -70, -80), 'chest': (20, 0, 0), 'head': (10, 0, 0)},
-              {'l_wing': (40, 80, 50), 'r_wing': (40, -80, -50), 'chest': (24, 0, 0)}, {'l_wing': (0, 0, 10), 'r_wing': (0, 0, -10), 'chest': (6, 0, 0)})
-    idle = [{}, {'l_wing': (0, 0, 8), 'r_wing': (0, 0, -8), 'head': (4, 10, 0)}, {'head': (2, 4, 0), 'ring': 1}, {'l_wing': (0, 0, 4), 'r_wing': (0, 0, -4), 'head': (0, -8, 0)}]
-    return r, human_clips({}, attack, lean=6, stride=16, swing=8, idle=idle)
-
-
 # Act II: the Hospice Road and the Thornmere.
 
 def tithe_hanged():
@@ -1209,7 +1153,7 @@ ENEMIES = {
     'PondDrake': (pond_drake, (90, 84, 110)),
     'BroodDrake': (brood_drake, (90, 96, 100)),
     'BlackHoneyLeech': (black_honey_leech, (44, 40, 60)),
-    'Mardra': (mardra, (100, 90, 100)),
+    'Mardra': (mardra, (130, 110, 150)),
     # Act II.
     'TitheHanged': (tithe_hanged, (70, 100, 90)),
     'MoultingHound': (moulting_hound, (60, 70, 110)),

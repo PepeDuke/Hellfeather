@@ -69,6 +69,14 @@ HellfeatherPondTornadoScene
     int TornadoRoot
     int TornadoLightLow
     int TornadoLightHigh
+    int FishVolume = -1
+    int ReedVolume = -1
+    int FlyingFish
+    float FishPass
+    bool NoWind
+    int SavedMute
+    vec3 FishRelease
+    bool FishFree
     int DebrisVolume = -1
     HellfeatherPondDebris [] Debris
     int [] Effects
@@ -396,6 +404,50 @@ HellfeatherPondTornadoScene
     }
 
     // Small spinning gray storm debris / dark feather with cool light-blue highlight.
+    // A perch in profile, facing left. The split tail and eye read against spray.
+    int BuildPerch(QuaxelWorld& world)
+    {
+        int vol = world.CreateVolume(25, 13, 7)
+        if vol < 0 { return -1 }
+        for x : 0; x < 25; x++ {
+            for y : 0; y < 13; y++ {
+                float u = ((float)x - 9.0) / 9.5
+                float v = ((float)y - 6.0) / 4.65
+                for z : 0; z < 7; z++ {
+                    float w = ((float)z - 3.0) / 3.55
+                    int pigment = 0
+                    if u*u + v*v + w*w <= 1.0 {
+                        pigment = y < 5 ? 0xFFEAB1 | (y > 8 ? 0xD55717 | 0xFFAB27)
+                        if (x == 8 || x == 12 || x == 16) && y >= 6 { pigment = 0xA13F16 }
+                        if x == 6 && y < 9 { pigment = 0xFFF7D3 }
+                    }
+                    if z == 3 {
+                        if x >= 17 && Math.Abs(y - 6) <= x - 16 && Math.Abs(y - 6) >= x - 21 { pigment = 0xFF7025 }
+                        if x >= 7 && x <= 14 && y >= 9 && y <= 12 - (x - 7) / 3 { pigment = 0xFF8026 }
+                        if x >= 9 && x <= 12 && y <= 3 && y >= 1 { pigment = 0xFF7025 }
+                    }
+                    if (z == 0 || z == 6) && x >= 3 && x <= 5 && y >= 6 && y <= 8 {
+                        pigment = x == 3 && y == 8 ? 0xFFFFFF | 0x121B24
+                    }
+                    if pigment != 0 { world.SetVoxel(vol, x, y, z, HellfeatherArt.Rgb(pigment)) }
+                }
+            }
+        }
+        return vol
+    }
+
+    int BuildBrokenReed(QuaxelWorld& world)
+    {
+        int vol = world.CreateVolume(16, 6, 3)
+        if vol < 0 { return -1 }
+        for x : 0; x < 16; x++ {
+            world.SetVoxel(vol, x, 1, 1, HellfeatherArt.Rgb(0xBE914F))
+            if x < 12 { world.SetVoxel(vol, x, 2, 1, HellfeatherArt.Rgb(0xABC452)) }
+            if x > 6 { world.SetVoxel(vol, x, 2 + (x - 6) / 3, 1, HellfeatherArt.Rgb(0x91AB44)) }
+        }
+        return vol
+    }
+
     int BuildDebrisVolume(QuaxelWorld& world)
     {
         int vol = world.CreateVolume(5, 3, 7)
@@ -639,6 +691,9 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         }
         PondTornado.DebrisVolume = HellfeatherPondTornadoScene.BuildDebrisVolume(world)
         if PondTornado.DebrisVolume < 0 { return false }
+        PondTornado.FishVolume = HellfeatherPondTornadoScene.BuildPerch(world)
+        PondTornado.ReedVolume = HellfeatherPondTornadoScene.BuildBrokenReed(world)
+        if PondTornado.FishVolume < 0 || PondTornado.ReedVolume < 0 { return false }
         PondTornado.VolumesBuilt = true
         return true
     }
@@ -848,6 +903,27 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             PondTornado.Debris += piece
         }
 
+        if PondTornado.FishPass > 0.0 {
+            PondTornado.FishFree = false
+            PondTornado.FlyingFish = world.CreateNode()
+            world.AttachTransform(PondTornado.FlyingFish, QuaxelTransform.Make(vec3(0.0, -50.0, 0.0), vec3(0.05, 0.05, 0.05)))
+            world.AttachVoxels(PondTornado.FlyingFish, PondTornado.FishVolume)
+            world.SetCatchesEffects(PondTornado.FlyingFish, false)
+            for i : 0; i < 10; i++ {
+                HellfeatherPondDebris reed
+                reed.Node = world.CreateChild(PondTornado.TornadoRoot)
+                reed.Angle = (float)i * 2.4
+                reed.OrbitSpeed = 3.1 + (float)(i % 4) * 0.65
+                reed.Height = 0.8 + (float)i * 0.4
+                reed.Radius = 1.34 + reed.Height * 0.37
+                reed.SpinRate = 180.0 + (float)i * 21.0
+                world.AttachTransform(reed.Node, QuaxelTransform.Make(vec3(0.0, -10.0, 0.0), vec3(0.05, 0.05, 0.05)))
+                world.AttachVoxels(reed.Node, i == 3 || i == 8 ? PondTornado.FishVolume | PondTornado.ReedVolume)
+                world.SetCatchesEffects(reed.Node, false)
+                PondTornado.Debris += reed
+            }
+        }
+
         // Start calm Act II Shallows pond music immediately on its Verse.
         int shallowsIdx = MusicTable.Find(HellfeatherZone.Shallows.Value)
         if shallowsIdx >= 0 { MusicTable.Palettes[shallowsIdx].ApplyTo(world.Music) }
@@ -867,12 +943,16 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         MusicContext.Danger = 0.0
         MusicContext.Aftermath = 0.0
         world.Music.SetSurroundings(MusicContext)
+        if PondTornado.NoWind {
+            PondTornado.SavedMute = world.Music.Muted
+            world.Music.Muted = PondTornado.SavedMute | (1 << QuaxelMusicInstrument.Wind.Value)
+        }
         world.Music.Start((uint)4217)
         PondTornado.BossMusicStarted = false
 
         // Subtle outdoor ambience.
         PondTornado.AmbienceClip = world.LoadSound(HellfeatherOpeningScene.AmbiencePath)
-        if PondTornado.AmbienceClip > 0 {
+        if PondTornado.AmbienceClip > 0 && !PondTornado.NoWind {
             PondTornado.AmbienceVoice = CutsceneSound(world, PondTornado.AmbienceClip, 0.22, true)
         }
         PondTornado.WindClip = world.LoadSound("Assets/Sounds/Cutscene/flock_rush.wav")
@@ -904,6 +984,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         // --- 1. MUSIC PROGRESSION ---
         if !PondTornado.BossMusicStarted {
             if t >= HellfeatherPondTornadoScene.TornadoStart {
+                if PondTornado.NoWind { world.Music.Muted = PondTornado.SavedMute }
                 PondTornado.BossMusicStarted = true
                 int bossIdx = MusicTable.FindBoss("Mardra", 2)
                 if bossIdx >= 0 {
@@ -1087,6 +1168,9 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 vec3 dp = vec3(Math.Cos(piece.Angle) * piece.Radius, bobH, Math.Sin(piece.Angle) * piece.Radius)
                 QuaxelTransform dpose = QuaxelTransform.Make(dp, vec3(0.046, 0.046, 0.046))
                 dpose.Rotation = QuaxelRotation.FromDegrees(piece.Turned.X, piece.Turned.Y, piece.Turned.Z)
+                if d == 15 || d == 20 {
+                    dpose.Rotation = QuaxelRotation.FromDegrees(-piece.Angle * 57.29578 - 90.0, 20.0 * Math.Sin(piece.Angle), 18.0 * Math.Cos(piece.Angle))
+                }
                 world.SetTransform(piece.Node, dpose)
                 PondTornado.Debris[d] = piece
             }
@@ -1213,6 +1297,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             float fleeT = t - HellfeatherPondTornadoScene.DuckLandTime
             float speed = 4.6
             float dist = speed * fleeT + 0.45 * fleeT * fleeT
+            if PondTornado.FishPass > 0.0 { dist += 0.80 * Math.Max(0.0, t - PondTornado.FishPass) }
             duckPos = startFlee + fleeDir * Math.Min(dist, 16.0)
             duckPos.Y = BeachSurfaceY(duckPos)
             duckFacing = fleeDir
@@ -1220,6 +1305,46 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             duckPitch = 8.0
         }
 
+        if PondTornado.FlyingFish != 0 && t >= HellfeatherPondTornadoScene.TornadoStart {
+            float untilPass = PondTornado.FishPass - t
+            float flight = 0.26
+            float angle = 0.70 + (flight - untilPass) * 4.7
+            float size = Math.Max(0.001, tornadoGrow * 0.064)
+            vec3 fish = tornadoPos + (right * (2.65 * Math.Cos(angle)) - toPond * (2.65 * Math.Sin(angle)) + up * (2.15 + 0.25 * Math.Cos(angle))) * tornadoGrow
+            float yaw = 90.0 - angle * 57.29578
+            float tilt = Math.Sin(t * 15.0) * 16.0
+            if untilPass <= flight {
+                if !PondTornado.FishFree {
+                    PondTornado.FishRelease = fish
+                    PondTornado.FishFree = true
+                }
+                // Ballistic release toward the point just above the running duck.
+                float run = PondTornado.FishPass - HellfeatherPondTornadoScene.DuckLandTime
+                vec3 pass = home + right * 0.51 - toPond * 0.21 + Math.Normalize(right * -0.92 - toPond * 0.39) * (4.6 * run + 0.45 * run * run)
+                pass.Y = BeachSurfaceY(pass) + 2.39
+                pass = pass - right * 1.08 + toPond * 0.12
+                float u = (flight - untilPass) / flight
+                fish = PondTornado.FishRelease.Lerp(pass, u) + up * (4.905 * flight * flight * u * (1.0 - u))
+                yaw = 29.0 + 10.0 * Math.Sin(u * 7.0)
+                tilt = -14.0 + 19.0 * u
+                // Look up at the incoming perch, then bound forward as it clears the bill.
+                float reaction = t - PondTornado.FishPass
+                float glance = Math.Clamp((reaction + 0.20) / 0.15, 0.0, 1.0) * Math.Clamp(-reaction / 0.05, 0.0, 1.0)
+                float hop = Math.Clamp(reaction / 0.46, 0.0, 1.0)
+                float lift = 4.0 * hop * (1.0 - hop)
+                duckPos.Y += 1.17 * lift
+                duckPitch -= 24.0 * glance + (36.0 - 25.0 * hop) * lift
+                duckRoll = duckRoll * (1.0 - lift) - 13.0 * glance + 10.0 * lift
+                duckFacing = Math.Normalize(duckFacing + toPond * (1.25 * glance))
+                if reaction >= 0.0 {
+                    world.SetAnimationSpeed(PondTornado.DuckVisual, 3.34 - 2.7 * lift)
+                }
+                if u > 2.65 { fish.Y = -50.0 }
+            }
+            QuaxelTransform pose = QuaxelTransform.Make(fish, vec3(size, size, size))
+            pose.Rotation = QuaxelRotation.FromDegrees(yaw, 18.0 * Math.Sin(t * 13.0), tilt)
+            world.SetTransform(PondTornado.FlyingFish, pose)
+        }
         world.SetTransform(PondTornado.DuckNode, QuaxelTransform.Make(duckPos, vec3(1.0, 1.0, 1.0)))
         QuaxelTransform dVis = world.GetTransform(PondTornado.DuckVisual)
         dVis.FacingX = duckFacing.X
@@ -1314,6 +1439,10 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             PondTornado.TornadoLightHigh = 0
             for tier : 0; tier < 8; tier++ { PondTornado.RingNodes[tier] = 0 }
         }
+        if PondTornado.FlyingFish != 0 {
+            world.DestroyNode(PondTornado.FlyingFish)
+            PondTornado.FlyingFish = 0
+        }
         PondTornado.Debris.Clear()
 
         if PondTornado.AmbienceVoice != 0 {
@@ -1335,6 +1464,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         PondTornado.DuckJumped = false
         PondTornado.DuckFleeing = false
         PondTornado.SecondQuackPlayed = false
+        if PondTornado.NoWind && !PondTornado.BossMusicStarted { world.Music.Muted = PondTornado.SavedMute }
         PondTornado.BossMusicStarted = false
         PondTornado.SplashTimer = 0.0
         PondTornado.RipTimer = 0.0

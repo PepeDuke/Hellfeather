@@ -499,7 +499,7 @@ ACT1_ENEMIES = ('EvilDuck', 'RoadDrake', 'CarrionRook', 'TitheStray', 'ReedDuck'
                 'MoultedGander', 'BlackHoneyLeech', 'OldGreyneck', 'PilgrimPenitent', 'BlackHoneyFiend',
                 'GallowsRook', 'PondDrake', 'MillhandThrall', 'Cuffman', 'BladelockArbalist',
                 'SergeantOttar', 'HollowedBearer', 'BroodDrake', 'SilverSpark', 'RingKeeperWarden', 'Mardra')
-STRIKE_FRAMES = {'PilgrimPenitent': 4}
+STRIKE_FRAMES = {'PilgrimPenitent': 4, 'Mardra': 9}
 
 
 def enemy_calls(name, clip_names):

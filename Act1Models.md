@@ -121,7 +121,7 @@ All are 70–74 voxels tall unless noted.
 | `BroodDrake.qvox` | 76 | An oversized, always-wet duck with silver veins showing through thin feathers. | A short leap-peck. Add `emerge`, climbing out of a water channel. |
 | `SilverSpark.qvox` | 12 | A crackling mote of loose silver essence. Bright and small. `idle` loops a flicker. | A zap flare. |
 | `RingKeeperWarden.qvox` | 80 | **Elite.** Mardra's foreman: a big man in a leather apron with a grey ring on his thumb and a meat cleaver. | Two clips: `ringpull` (raises the ringed hand, ring glowing) and `attack` (a slow overhead chop). |
-| `Mardra.qvox` | 120 | **Act I boss: Goodwife Mardra Hobb, Brood-Mother of the Millpond.** Half woman, half moulting fowl. A goodwife's dress split at the back by grey wings shedding black feathers, bird-scaled legs, a long neck, a woman's face going to beak. Her right hand is fused around a large **grey ring** that glows. | `ringpull` (ringed hand out, glowing), `broodcall` (wings wide, head back), `attack` (wing buffet), `moult` (a feather storm burst, played below half health), `stagger` (hit on the ring), `death` (ring shatters). |
+| `Mardra.qvox` | 80 | **Act I boss, Goodwife Mardra Hobb, Brood-Mother of the Millpond.** A hooked beak, a split red dress and articulated black wings tipped with frost. The grey ring glows in her fused right hand. Built by `Tools/Models/mardra.py` through `enemies.py Mardra --preview`. | At normal speed, `attack` connects on frame 9 at 850 ms, `ringpull` at 1600 ms, `broodcall` at 1000 ms and `moult` at 1200 ms. `stagger` plays when the channel breaks. `death` shatters the ring. |
 
 ## 4. Buildings
 

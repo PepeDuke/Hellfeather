@@ -1,0 +1,265 @@
+// The amber rim marks the full impact radius from the first falling grit.
+// The inner ring closes on the keystone as its drop accelerates.
+HellfeatherMardraTell
+{
+    DrawVault(QuaxelUi& ui, float elapsed)
+    {
+        float charge = Math.Clamp(elapsed / HellfeatherMardra.VaultTime, 0.0, 1.0)
+        if charge >= 1.0 { return }
+        float radius = HellfeatherMardra.VaultRadius
+        float remaining = radius * (1.0 - charge * charge)
+        float turn = 6.2831853 / 32.0
+        uint edge = charge > 0.8 ? (uint)0xFFFFF1BC | (uint)0xFFFFC45B
+        Tint = (uint)((int)(43.0 + 51.0 * charge * charge) << 24) | (uint)0xFC5C18
+        for n : 0; n < 32; n++ {
+            float angle = (float)n * turn
+            Points[n] = Project(vec3(Math.Cos(angle), 0.0, Math.Sin(angle)) * radius)
+        }
+        Fill(ui, 32, 0)
+        for n : 0; n < 32; n++ {
+            float angle = (float)n * turn
+            vec3 dir = vec3(Math.Cos(angle), 0.0, Math.Sin(angle))
+            vec3 next = vec3(Math.Cos(angle + turn), 0.0, Math.Sin(angle + turn))
+            Stroke(ui, dir * radius, next * radius, edge)
+            if n % 4 != 3 { Stroke(ui, dir * remaining, next * remaining, 0xD5FF9138) }
+            if n % 8 == 0 {
+                vec3 across = vec3(-dir.Z, 0.0, dir.X) * 0.27
+                vec3 tip = dir * (radius - 0.49)
+                Stroke(ui, dir * radius - across, tip, edge)
+                Stroke(ui, tip, dir * radius + across, edge)
+            }
+        }
+    }
+}
+
+// One pool for the falling arch. The load-bearing column's actual fragments
+// belong to terrain physics. This stonework above it is only a view of the
+// hazard, evaluated directly from the simulation clock, also on clients.
+HellfeatherVaultArt
+{
+    int Root
+    int [7] Stones
+    int Grit
+    int Dust
+    int Splinters
+    bool Visible
+    bool Landed
+    vec3 Center
+
+    // A broad, tapered central voussoir with an iron-and-brass diamond
+    // under its cornice. The smaller blocks expose the pale broken faces.
+    -int BuildStone(QuaxelWorld& world, bool key)
+    {
+        int half = key ? 8 | 4
+        int height = key ? 12 | 6
+        int volume = world.CreateVolume(half * 2 + 1, height, half * 2 + 1)
+        if volume < 0 { return -1 }
+        for y : 0; y < height; y++ {
+            bool moulding = key && (y == 1 || y == 9 || y == 10)
+            int width = key ? 5 + y / 4 + (moulding ? 1 | 0) | 4
+            for x : -half; x <= half; x++ {
+                for z : -half; z <= half; z++ {
+                    int dx = Math.Abs(x)
+                    int dz = Math.Abs(z)
+                    int hash = HellfeatherArt.Hash(x, y, z)
+                    int reach = Math.Max(dx, dz)
+                    if reach > width || dx + dz > width + (key ? 4 | 2) { continue }
+                    if !key && x + z - y > 1 { continue }
+                    if reach == width && hash % 11 == 0 && !moulding { continue }
+                    int tone = moulding ? 0x988369 | 0x504840
+                    if y == height - 1 || (!key && x + z - y >= 0) { tone = 0x80766A }
+                    if key && reach == width {
+                        if y == 2 || y == 8 { tone = 0x251F1F }
+                        int diamond = Math.Min(dx, dz) + Math.Abs(y - 5)
+                        if diamond < 3 { tone = diamond == 2 ? 0xE2B567 | 0x29272C }
+                    }
+                    int rgb = HellfeatherArt.Shade(tone, 82 + hash % 35)
+                    world.SetVoxel(volume, half + x, y, half + z, HellfeatherArt.Rgb(rgb))
+                }
+            }
+        }
+        return volume
+    }
+
+    Start(QuaxelWorld& world, vec3 point)
+    {
+        Center = point
+        if !world.Exists(Root) {
+            Root = world.CreateNode()
+            world.SetCatchesEffects(Root, false)
+            world.AttachTransform(Root, QuaxelTransform.Make(point, vec3(1.0, 1.0, 1.0)))
+            int keystone = BuildStone(world, true)
+            int block = BuildStone(world, false)
+            for n : 0; n < 7; n++ {
+                int volume = n == 0 ? keystone | block
+                if volume < 0 { continue }
+                int node = world.CreateChild(Root)
+                world.SetCatchesEffects(node, false)
+                world.AttachTransform(node, Pose(n, 0.0))
+                world.AttachVoxels(node, volume)
+                Stones[n] = node
+            }
+        }
+        world.SetTransform(Root, QuaxelTransform.Make(point, vec3(1.0, 1.0, 1.0)))
+        world.SetAudioSource(Root, HellfeatherSounds.EnemySource())
+        world.SetHidden(Root, false)
+        Visible = true
+        Landed = false
+    }
+
+    Hide(QuaxelWorld& world)
+    {
+        if !Visible { return }
+        world.SetHidden(Root, true)
+        world.RemovePointLight(Root)
+        world.EndEffect(Grit)
+        world.EndEffect(Dust)
+        world.EndEffect(Splinters)
+        Visible = false
+    }
+
+    // The keystone lands exactly on the damaging step. Outlying stones
+    // arrive a few ticks later, bounce and skid away from the contact.
+    QuaxelTransform Pose(int n, float elapsed)
+    {
+        bool key = n == 0
+        float contact = HellfeatherMardra.VaultTime + (key ? 0.0 | (float)(n % 4) * 0.029)
+        float before = Math.Min(elapsed, contact)
+        float after = Math.Max(0.0, elapsed - contact)
+        float rise = 4.905 * (contact * contact - before * before)
+        float rebound = key ? 0.22 | 0.36 + (float)(n % 3) * 0.052
+        rise += 4.905 * after * Math.Max(0.0, rebound - after)
+        float skid = Math.Min(1.0, after / rebound)
+        skid *= 2.0 - skid
+        float size = key ? 0.077 | 0.052 + (float)(n % 3) * 0.012
+        float vanish = Math.Clamp((HellfeatherMardra.VaultTime + 1.0 - elapsed) * 3.5, 0.02, 1.0)
+        size *= vanish
+        float angle = (float)n * 1.04719755 + 0.3
+        float distance = key ? 0.0 | HellfeatherMardra.VaultRadius * (0.54 + 0.11 * before + 0.42 * skid)
+        float turn = (before - contact) * (key ? 1.1 | 3.4) + (key ? 0.24 | 1.0) * skid
+        float height = rise + size * (key ? 6.0 | 3.0)
+        vec3 p = vec3(Math.Cos(angle) * distance, height, Math.Sin(angle) * distance)
+        QuaxelTransform tr = QuaxelTransform.Make(p, vec3(size, size, size))
+        tr.Rotation = quat.FromEuler(turn * Math.Cos(angle), angle + turn, turn * Math.Sin(angle))
+        return tr
+    }
+
+    Step(QuaxelWorld& world, float elapsed, bool lights)
+    {
+        for n : 0; n < 7; n++ {
+            if Stones[n] != 0 { world.SetTransform(Stones[n], Pose(n, elapsed)) }
+        }
+        if lights {
+            float age = elapsed - HellfeatherMardra.VaultTime
+            float pulse = age < 0.0 ? elapsed / HellfeatherMardra.VaultTime | Math.Max(0.0, 1.0 - age * 3.1)
+            QuaxelPointLight flare
+            flare.Offset = vec3(0.35, 1.45, 0.35)
+            flare.Color = vec3(1.0, 0.48, 0.12)
+            flare.Radius = 3.6
+            flare.Intensity = 4.0 + 14.0 * pulse * pulse
+            world.SetPointLight(Root, flare)
+        }
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    -HellfeatherVaultArt VaultArt
+
+    StepVaultArt(QuaxelWorld& world)
+    {
+        if !VaultFall.Active || Terrain.Realm != HellfeatherRealm.UndercroftDeep {
+            VaultArt.Hide(world)
+            // Let the impact ring out after the dust settles, but never into
+            // another level. Start restores the source on the next visit.
+            if Terrain.Realm != HellfeatherRealm.UndercroftDeep && world.Has(VaultArt.Root, QuaxelComponents.AudioSource) {
+                world.RemoveAudioSource(VaultArt.Root)
+            }
+            return
+        }
+        float elapsed = VaultFall.Elapsed
+        vec3 center = VaultFall.Center
+        vec3 up = vec3(0.0, 1.0, 0.0)
+        if !VaultArt.Visible || (VaultArt.Center - center).Length() > 0.01 {
+            VaultArt.Hide(world)
+            VaultArt.Start(world, center)
+            if elapsed <= 0.15 { ShowSoundAt(world, VaultArt.Root, HellfeatherSound.VaultCrack, 1.0) }
+            // Fine mortar sifts down first, ahead of the heavy blocks.
+            if elapsed < HellfeatherMardra.VaultTime {
+                QuaxelEffectStyle grit = QuaxelEffectStyle.Dust()
+                grit.VoxelSize = 0.083
+                grit.Floor = 0.90
+                grit.Burst = 28
+                grit.EmitSeconds = 0.3
+                grit.Rate = 74.0
+                grit.SpawnRadius = HellfeatherMardra.VaultRadius * 0.65
+                grit.Spread = 12.0
+                grit.SpeedMax = 2.1
+                grit.Gravity = -9.8
+                grit.Drag = 0.08
+                grit.SizeStart = 0.7
+                grit.SizeEnd = 0.45
+                grit.DensityEnd = 0.78
+                grit.ColorStart = 0xDBBA8B
+                grit.Contact = QuaxelEffectContact.Die
+                VaultArt.Grit = ShowEffect(world, grit, center + up * 4.1, up * -1.0)
+            }
+        }
+        VaultArt.Step(world, elapsed, Fires.EmitPointLights)
+        if !VaultArt.Landed && elapsed >= HellfeatherMardra.VaultTime {
+            VaultArt.Landed = true
+            ShowSoundAt(world, VaultArt.Root, HellfeatherSound.VaultFall, 1.0)
+            QuaxelEffectStyle cloud = QuaxelEffectStyle.Dust()
+            cloud.VoxelSize = 0.09
+            cloud.Burst = 86
+            cloud.SpawnRadius = HellfeatherMardra.VaultRadius * 0.56
+            cloud.SpeedMin = 1.5
+            cloud.SpeedMax = 5.6
+            cloud.Drag = 3.4
+            cloud.SizeEnd = 3.9
+            cloud.LifeMax = 0.94
+            cloud.ColorStart = 0xDBC3A1
+            cloud.ColorMiddle = 0x8B7963
+            cloud.ColorEnd = 0x433B36
+            VaultArt.Dust = ShowEffect(world, cloud, center + up * 0.18, up)
+            QuaxelEffectStyle chips = QuaxelEffectStyle.Sparks()
+            chips.VoxelSize = 0.073
+            chips.SpawnRadius = 0.68
+            chips.SpawnFlat = true
+            chips.Burst = 58
+            chips.SpeedMax = 6.0
+            chips.Spread = 83.0
+            chips.Streak = 0.12
+            chips.ColorStart = 0xE7CEA1
+            chips.ColorMiddle = 0x917F65
+            chips.ColorEnd = 0x3D3830
+            VaultArt.Splinters = ShowEffect(world, chips, center + up * 0.22, up)
+        }
+    }
+}
+T{
+    MardraVaultLandsOnCueAndClearsItsEffects()
+    {
+        QuaxelWorld world()
+        HellfeatherVaultArt art
+        art.Start(world, vec3(2.0, 0.0, -3.0))
+        int node = art.Stones[0]
+        T.IsTrue(world.Exists(node))
+        T.IsTrue(world.Has(art.Root, QuaxelComponents.AudioSource))
+        art.Step(world, HellfeatherMardra.VaultTime - 0.1, true)
+        vec3 before = world.WorldPosition(node)
+        art.Step(world, HellfeatherMardra.VaultTime, true)
+        vec3 landed = world.WorldPosition(node)
+        QuaxelTransform pose = world.GetTransform(node)
+        ivec3 cells = world.VolumeCells(world.VolumeOf(node))
+        T.IsTrue(before.Y > landed.Y + 0.9)
+        T.IsTrue(Math.Abs(landed.Y - (float)cells.Y * pose.Scale.Y * 0.5) < 0.001)
+        T.IsTrue(world.Has(art.Root, QuaxelComponents.PointLight))
+        art.Hide(world)
+        T.IsTrue(world.IsHidden(node))
+        T.IsFalse(world.Has(art.Root, QuaxelComponents.PointLight))
+        art.Start(world, vec3(0.0, 0.0, 0.0))
+        T.AreEqual(art.Stones[0], node)
+        T.IsFalse(world.IsHidden(node))
+    }
+}

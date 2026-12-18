@@ -1,0 +1,210 @@
+// A collapse belongs to the lower Undercroft, even if the last blow killed
+// the boss. The nave, stairs and quest objects are never fracture targets.
+HellfeatherMardra
+#{
+    #float VaultTime = 1.15
+    #float VaultRadius = 1.7
+}
+
+HellfeatherVaultFall
+{
+    bool Active
+    vec3 Center
+    int Support
+    float Elapsed
+}
+
+HellfeatherVault
+{
+    // Stable layout order, independent of which chunks have streamed in.
+    // Eight shafts, four pews and six braziers. One bit per lost placement.
+    int [18] Pieces
+    int Count
+    int Lost
+    float NaveZ
+}
+
+HellfeatherSim
+{
+    HellfeatherVault Vault
+    HellfeatherVaultFall VaultFall
+
+    -SetUpVault()
+    {
+        int site = Terrain.DeepestSite()
+        vec3 hall = Deepest()
+        Vault.NaveZ = hall.Z
+        for i : 0; i < Terrain.Placements.Len; i++ {
+            if Terrain.Placements[i].Site != site { continue }
+            int volume = Terrain.Placements[i].Volume
+            if volume < 0 || (volume != Landmarks.GothicPillar && volume != Landmarks.ChurchPew && volume != Terrain.Throne.Props.Brazier) { continue }
+            if Vault.Count >= Vault.Pieces.Len { break }
+            Vault.Pieces[Vault.Count] = i
+            Vault.Count++
+        }
+    }
+
+    // Sever the base to release the unsupported courses as physics clumps.
+    // Throw them out towards the wall. The rubble has no walker collision.
+    -ShatterVaultPiece(QuaxelWorld& world, int placement)
+    {
+        if Terrain.Placements[placement].Destroyed { return }
+        vec3 at = Terrain.PlacementPosition(placement)
+        int volume = Terrain.Placements[placement].Volume
+        bool pillar = volume == Landmarks.GothicPillar
+        ivec3 cells = world.VolumeCells(volume)
+        float scale = Terrain.Placements[placement].VoxelSize
+        float height = pillar ? 0.72 | (float)cells.Y * scale
+        QuaxelBreakRequest request
+        request.Shape = QuaxelBreakShape.OrientedBox
+        request.Origin = at + vec3(0.0, height * 0.5, 0.0)
+        request.HalfExtents = vec3((float)cells.X * scale, height, (float)cells.Z * scale) * 0.5
+        request.TargetFlags = QuaxelVoxelMaterial.Stone | QuaxelVoxelMaterial.Wood
+        request.BreakPower = 26
+        request.ImpulseMode = QuaxelImpulseMode.Directional
+        request.ImpulseDirection = vec3(0.0, 0.0, at.Z < Vault.NaveZ ? -1.0 | 1.0)
+        request.ImpulseStrength = 1.85
+        request.UpwardLift = 1.05
+        request.AngularImpulse = 3.2
+        request.CarveNoise = 0.0
+        request.ClumpSize = 10
+        request.MaxClumpsPerHit = pillar ? 8 | 4
+        Terrain.ApplyBreak(world, request)
+    }
+
+    // A wing only breaks what its telegraphed fan reaches. The eye of the
+    // Moult protects the scenery in it too.
+    -BreakVaultArc(QuaxelWorld& world, vec3 at, vec3 aim, bool ice)
+    {
+        bool hit = false
+        for n : 0; n < Vault.Count; n++ {
+            if (Vault.Lost & (1 << n)) != 0 { continue }
+            int p = Vault.Pieces[n]
+            vec3 spot = Terrain.PlacementPosition(p)
+            bool inside = ice ? HellfeatherMardra.InMoult(GroundDistance(at, spot)) | HellfeatherMardra.InSweep(spot - at, aim)
+            if !inside { continue }
+            ShatterVaultPiece(world, p)
+            hit = true
+        }
+        if hit { CheckVaultSupports(world) }
+    }
+
+    -PullVaultPillar(QuaxelWorld& world, vec3 at)
+    {
+        int closest = -1
+        float reach = HellfeatherMardra.RingRadius
+        for n : 0; n < Vault.Count; n++ {
+            int p = Vault.Pieces[n]
+            if Terrain.Placements[p].Volume != Landmarks.GothicPillar || (Vault.Lost & (1 << n)) != 0 { continue }
+            float distance = GroundDistance(at, Terrain.PlacementPosition(p))
+            if distance > reach { continue }
+            reach = distance
+            closest = p
+        }
+        if closest < 0 { return }
+        ShatterVaultPiece(world, closest)
+        CheckVaultSupports(world)
+    }
+
+    // A nick is harmless. Only losing the capital drops the arch. Finish
+    // breaking the plinth so a short stump cannot block a dodge. Several
+    // pillars may give way at once, but only one patch of ceiling falls.
+    -CheckVaultSupports(QuaxelWorld& world)
+    {
+        int support = -1
+        float nearest = 1000000.0
+        for n : 0; n < Vault.Count; n++ {
+            if (Vault.Lost & (1 << n)) != 0 { continue }
+            int p = Vault.Pieces[n]
+            bool pillar = Terrain.Placements[p].Volume == Landmarks.GothicPillar
+            if !Terrain.Placements[p].Destroyed {
+                if !pillar || Terrain.ShownVolumeOf(p) == Terrain.Placements[p].Volume { continue }
+                QuaxelVolumeBounds remains = Terrain.TightOf(world, Terrain.ShownVolumeOf(p))
+                if remains.Occupied && remains.High.Y > 56 { continue }
+                ShatterVaultPiece(world, p)
+                if !Terrain.Placements[p].Destroyed { continue }
+            }
+            Vault.Lost |= 1 << n
+            if !pillar || VaultFall.Active { continue }
+            float distance = GroundDistance(PlayerPlace.Position, Terrain.PlacementPosition(p))
+            if distance >= nearest { continue }
+            nearest = distance
+            support = n
+        }
+        if support >= 0 { BeginVaultFall(support) }
+    }
+
+    -BeginVaultFall(int support)
+    {
+        vec3 foot = Terrain.PlacementPosition(Vault.Pieces[support])
+        // The inner spring of the arch is just inboard of the support.
+        // Even the closest strike leaves seven units of clear central aisle.
+        foot.Z += foot.Z < Vault.NaveZ ? 0.55 | -0.55
+        VaultFall.Center = foot
+        VaultFall.Support = support
+        VaultFall.Elapsed = 0.0
+        VaultFall.Active = true
+    }
+
+    -StepVaultFall(QuaxelWorld& world, float deltaSeconds)
+    {
+        float before = VaultFall.Elapsed
+        VaultFall.Elapsed += deltaSeconds
+        if VaultFall.Elapsed >= HellfeatherMardra.VaultTime + 1.0 { VaultFall.Active = false }
+        if before >= HellfeatherMardra.VaultTime || VaultFall.Elapsed < HellfeatherMardra.VaultTime { return }
+        vec3 at = VaultFall.Center
+        // Bait her under the arch. A fall can hurt either side exactly once.
+        if GroundDistance(at, PlayerPlace.Position) <= HellfeatherMardra.VaultRadius && !ShieldBlocksAttack(world, at, 22) {
+            HitPlayerAs(world, -1, 22)
+        }
+        for i : 0; i < Enemies.Len; i++ {
+            if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
+            if GroundDistance(at, Enemies[i].Place.Position) > HellfeatherMardra.VaultRadius { continue }
+            DamageEnemyDirect(world, i, at, 105, 0, 0, 0, false)
+        }
+    }
+}
+
+// Break events for shared hub ground do not cover private dungeon instances.
+// Repeat completed breaks in the actor stream so lost packets, late joins and
+// chunks not yet resident cannot leave an invisible pillar in a player's path.
+HellfeatherActorView
+#{
+    #int VaultBytes = 7
+    #int VaultTag = 1
+}
+
+HellfeatherSim
+{
+    -WriteVault(QuaxelPacketWriter& w)
+    {
+        w.WriteU8((uint8)HellfeatherActorView.VaultTag)
+        w.WriteU32((uint32)Vault.Lost)
+        w.WriteU8((uint8)(VaultFall.Active ? VaultFall.Support + 1 | 0))
+        w.WriteU8((uint8)(VaultFall.Active ? (int)Math.Round(VaultFall.Elapsed * 100.0) | 0))
+    }
+
+    -ReadVault(QuaxelWorld& world, QuaxelPacketReader& r, uint8 [1200]& data)
+    {
+        if (int)r.ReadU8(data) != HellfeatherActorView.VaultTag { return }
+        uint32 lost = r.ReadU32(data)
+        int support = (int)r.ReadU8(data) - 1
+        float age = (float)r.ReadU8(data) * 0.01
+        if r.Failed || lost >= (uint32)(1 << Vault.Count) || support >= Vault.Count { return }
+        int missing = (int)lost & ~Vault.Lost
+        if missing != 0 {
+            for n : 0; n < Vault.Count; n++ {
+                if (missing & (1 << n)) == 0 { continue }
+                int p = Vault.Pieces[n]
+                if !Terrain.IsReadyWithin(Terrain.PlacementPosition(p), 0) { continue }
+                ShatterVaultPiece(world, p)
+                if Terrain.Placements[p].Destroyed { Vault.Lost |= 1 << n }
+            }
+        }
+        VaultFall.Active = false
+        if support < 0 || (Vault.Lost & (1 << support)) == 0 { return }
+        if Terrain.Placements[Vault.Pieces[support]].Volume != Landmarks.GothicPillar { return }
+        BeginVaultFall(support)
+        VaultFall.Elapsed = age
+    }
+}

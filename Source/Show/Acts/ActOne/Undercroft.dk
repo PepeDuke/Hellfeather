@@ -76,4 +76,123 @@ T{
         }
         T.IsTrue(fliers >= 20 && fliers <= 25)
     }
+
+    MardraVaultBreaksOpenTheAislesAndHurtsTheBossOnlyAtImpact()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.StartAt = "mardra"
+        T.IsTrue(game.Prepare(world))
+        T.AreEqual(game.Vault.Count, 18)
+        vec3 hall = game.Deepest()
+        for step : 0; step < 4000 && !game.Terrain.IsReady(hall); step++ {
+            T.IsTrue(game.Terrain.Stream(world, hall, 1000000))
+        }
+        T.IsTrue(game.Terrain.IsReady(hall))
+        int pillar = game.PlacementOf(game.Landmarks.GothicPillar)
+        int pew = game.PlacementOf(game.Landmarks.ChurchPew)
+        int throne = game.PlacementOf(game.Landmarks.BirdThrone)
+        T.IsTrue(pillar >= 0 && pew >= 0 && throne >= 0)
+        vec3 foot = game.Terrain.PlacementPosition(pillar)
+        T.IsTrue(game.Terrain.IsBlocked(foot.X, foot.Z))
+        // Chipping stone, then cutting through the shaft at chest height.
+        QuaxelBreakRequest cut
+        cut.Shape = QuaxelBreakShape.Sphere
+        cut.Origin = foot + vec3(0.35, 1.0, 0.0)
+        cut.Radius = 0.15
+        cut.BreakPower = 32
+        cut.CarveNoise = 0.0
+        QuaxelBreakResult chip = game.ApplyWorldBreak(world, cut)
+        T.IsTrue(chip.VoxelsRemoved > 0)
+        T.IsFalse(game.VaultFall.Active)
+        cut.Origin = foot + vec3(0.0, 1.0, 0.0)
+        cut.Radius = 0.68
+        game.ApplyWorldBreak(world, cut)
+        T.IsTrue(game.VaultFall.Active)
+        T.IsTrue(game.Terrain.Placements[pillar].Destroyed)
+        T.IsFalse(game.Terrain.CircleBlocked(foot.X, foot.Z, game.PlayerRadius()))
+        T.IsTrue(game.Terrain.ActiveBodyCount() > 0)
+        vec3 at = game.VaultFall.Center
+        T.IsTrue(Math.Abs(at.Z - hall.Z) - HellfeatherMardra.VaultRadius >= 3.4)
+        int boss = game.AddScripted(world, "Mardra", at.X, at.Z)
+        T.IsTrue(boss >= 0 && game.Enemies[boss].Awake)
+        int hp = game.Enemies[boss].Health
+        int playerHp = game.PlayerHealth
+        game.StepVaultFall(world, 1.14)
+        T.AreEqual(game.Enemies[boss].Health, hp)
+        // Multiple concurrent support losses do not restart the warning.
+        game.PullVaultPillar(world, hall)
+        T.IsTrue(game.VaultFall.Elapsed > 1.1)
+        game.StepVaultFall(world, 0.02)
+        T.AreEqual(game.Enemies[boss].Health, hp - 105)
+        game.StepVaultFall(world, 1.0)
+        T.AreEqual(game.Enemies[boss].Health, hp - 105)
+        T.AreEqual(game.PlayerHealth, playerHp)
+        T.IsFalse(game.VaultFall.Active)
+        // Back of a wing is safe. A direct sweep splinters the pew.
+        vec3 oak = game.Terrain.PlacementPosition(pew)
+        vec3 along = vec3(1.0, 0.0, 0.0)
+        game.BreakVaultArc(world, oak - along * 2.0, along * -1.0, false)
+        T.IsFalse(game.Terrain.Placements[pew].Destroyed)
+        game.BreakVaultArc(world, oak - along * 2.0, along, false)
+        T.IsTrue(game.Terrain.Placements[pew].Destroyed)
+        game.BreakVaultArc(world, hall, along, true)
+        T.IsTrue(game.VaultFall.Active)
+        T.IsFalse(game.Terrain.Placements[throne].Destroyed)
+        for k : -10; k <= 22; k++ {
+            T.IsFalse(game.Terrain.CircleBlocked(hall.X + (float)k * 0.5, hall.Z, game.PlayerRadius()))
+        }
+        T.IsTrue(game.Travel(world, HellfeatherRealm.Undercroft, false))
+        T.IsFalse(game.VaultFall.Active)
+        T.AreEqual(game.Vault.Count, 0)
+    }
+
+    MardraVaultReplaysLostSupportsWithoutRepeatingTheBreak()
+    {
+        QuaxelWorld world()
+        HellfeatherGame client()
+        client.StartAt = "mardra"
+        client.PinWorldSeed = true
+        client.NewWorldEachRun = false
+        client.WorldSeed = (uint)7
+        T.IsTrue(client.Prepare(world))
+        vec3 hall = client.Deepest()
+        for step : 0; step < 4000 && !client.Terrain.IsReady(hall); step++ {
+            T.IsTrue(client.Terrain.Stream(world, hall, 1000000))
+        }
+        client.GameNetRole = QuaxelNetRole.Client
+
+        QuaxelWorld host()
+        HellfeatherSim server()
+        server.GameNetRole = QuaxelNetRole.Server
+        server.PinWorldSeed = true
+        server.NewWorldEachRun = false
+        server.WorldSeed = client.WorldSeed
+        T.IsTrue(server.PrepareSim(host))
+        T.IsTrue(server.Travel(host, HellfeatherRealm.UndercroftDeep, true))
+        T.AreEqual(server.Vault.Count, 18)
+        for step : 0; step < 4000 && !server.Terrain.IsReady(hall); step++ {
+            T.IsTrue(server.Terrain.Stream(host, hall, 1000000))
+        }
+        server.PullVaultPillar(host, hall)
+        T.IsTrue(server.VaultFall.Active)
+        server.StepVaultFall(host, 0.62)
+        int p = client.Vault.Pieces[server.VaultFall.Support]
+        T.IsFalse(client.Terrain.Placements[p].Destroyed)
+        QuaxelGameDatagram [] frame
+        T.AreEqual(server.WriteActorFrame((uint32)1, (uint32)42, hall, 0.0, (uint16)0, frame), 1)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 1)
+        T.IsTrue(client.Terrain.Placements[p].Destroyed)
+        T.AreEqual(client.Vault.Lost, server.Vault.Lost)
+        T.IsTrue(client.VaultFall.Active)
+        T.IsTrue(client.VaultFall.Elapsed (0.01)== 0.62)
+        T.IsTrue((client.VaultFall.Center - server.VaultFall.Center).Length() < 0.01)
+        int bodies = client.Terrain.ActiveBodyCount()
+        T.IsTrue(bodies > 0)
+        server.StepVaultFall(host, 1.6)
+        T.AreEqual(server.WriteActorFrame((uint32)1, (uint32)138, hall, 0.0, (uint16)0, frame), 1)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 1)
+        T.IsFalse(client.VaultFall.Active)
+        T.AreEqual(client.Terrain.ActiveBodyCount(), bodies)
+    }
 }

@@ -127,10 +127,12 @@ The quest tables below show, for each quest, the **Zone**, the **Building** and 
 | **The Window** (memory flash) | Seeing Lise on the stair | Hobb's Mill | Short cutscene of the inn two years ago. | I-6 |
 
 **Main boss: Goodwife Mardra Hobb, Brood-Mother of the Millpond.** A ring-keeper who drew essence from the bearers for twelve years and poured the excess into the pond. She is half woman, half moulting fowl, and her ring is fused to her hand.
-- *Ring Pull:* drags the player toward her; Wren's Tithe-mark answers the ring.
-- *Brood Call:* summons ducklings that grow into drakes if left alive.
-- *The Moult:* below 50% health, feathers storm the arena and visibility drops.
-- *Weakness:* striking her ringed hand while she channels Ring Pull staggers her. Shattering the ring ends the fight.
+- *Wing sweep* — Mardra draws back one wing and locks her facing. Slip behind her or leave the blue fan before the wing scatters ice across the floor.
+- *Ring Pull* — Wren's Tithe-mark answers the ring. A rising chime and inward violet barbs warn of the pull. A full wing sweep follows.
+- *Brood Call* — Twelve ravens descend in three lines. Step between them as they pass. The ducklings that hatch beside Mardra grow into drakes if left alive.
+- *The Moult* — Below half health she sheds black feathers and drives ice through the floor. The eye at her feet stays clear. She closes faster and repeats the eruption between calls.
+- *Falling arches* — Wren and Mardra can smash pews, braziers and pillars. A completed Ring Pull can tear out a nearby pillar. Listen for cracking stone and step out of the amber circle. Lure Mardra under the falling arch to turn it against her.
+- *Weakness* — Hit her during Ring Pull to deal double damage, break the channel and leave her staggered for 2.5 seconds. The ring shatters when she falls.
 
 **Quests**
 | # | Quest | Giver | Zone Â· Building Â· Event | Summary | Reward |

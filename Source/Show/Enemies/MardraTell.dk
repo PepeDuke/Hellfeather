@@ -1,0 +1,227 @@
+// The hazard stays readable through feathers, pillars and other bodies. Its
+// outer edge never moves during the wind-up. The travelling marks inside show
+// the direction of the blow and meet the edge on the damage frame.
+HellfeatherMardraTell
+{
+    mat4 Screen
+    int Width
+    int Height
+    vec3 Feet
+    -uint Ice
+    -uint Glint
+    -uint Tint
+
+    -vec2 Project(vec3 offset)
+    {
+        vec4 p = Screen * vec4(Feet + offset, 1.0)
+        return vec2((p.X + 1.0) * 0.5 * (float)Width, (p.Y + 1.0) * 0.5 * (float)Height)
+    }
+
+    -Stroke(QuaxelUi& ui, vec3 a, vec3 b, uint color)
+    {
+        vec2 start = Project(a)
+        vec2 step = Project(b) - start
+        int count = 1 + (int)Math.Max(Math.Abs(step.X), Math.Abs(step.Y))
+        step = step * (1.0 / (float)count)
+        for k : 0; k < count; k++ {
+            vec2 p = start + step * (float)k
+            if p.X >= 0.0 && p.X < (float)Width && p.Y >= 0.0 && p.Y < (float)Height {
+                ui.OverlayRect((int)p.X, (int)p.Y, 1, 1, color)
+            }
+        }
+    }
+
+    // One translucent span per row of the convex fan or lane. Two spans
+    // where the Moult leaves a clear island at her feet. Each contour has
+    // at most two crossings. The last 'hole' vertices form the inner one.
+    -vec2 [96] Points
+    -Fill(QuaxelUi& ui, int count, int hole)
+    {
+        float low = Points[0].Y
+        float high = low
+        for n : 1; n < count - hole; n++ {
+            low = Math.Min(low, Points[n].Y)
+            high = Math.Max(high, Points[n].Y)
+        }
+        int last = Math.Min(Height - 1, (int)high)
+        for y : Math.Max(0, (int)low); y <= last; y++ {
+            float row = (float)y + 0.5
+            int [4] cuts
+            int found = 0
+            for n : 0; n < count; n++ {
+                vec2 a = Points[n]
+                int next = n + 1
+                if next == count - hole { next = 0 }
+                else if next == count { next = count - hole }
+                vec2 b = Points[next]
+                if (a.Y <= row) == (b.Y <= row) { continue }
+                int x = (int)(a.X + (b.X - a.X) * ((row - a.Y) / (b.Y - a.Y)) + 0.5)
+                int at = found
+                while at > 0 && cuts[at - 1] > x {
+                    cuts[at] = cuts[at - 1]
+                    at--
+                }
+                cuts[at] = x
+                found++
+                if found == 4 { break }
+            }
+            for n : 0; n + 1 < found; n += 2 {
+                int left = Math.Max(0, cuts[n])
+                int right = Math.Min(Width, cuts[n + 1])
+                if right > left { ui.OverlayRect(left, y, right - left, 1, Tint) }
+            }
+        }
+    }
+
+    -Arc(QuaxelUi& ui, float heading, float halfAngle, float outer, float inner, float charge, bool pull)
+    {
+        bool fan = halfAngle < 3.14
+        int steps = fan ? 32 | 64
+        float turn = halfAngle * 2.0 / (float)steps
+        float start = heading - halfAngle
+        vec3 zero = vec3(0.0, 0.0, 0.0)
+        for k : 0; k < steps; k++ {
+            float a = start + turn * (float)k
+            vec3 dir = vec3(Math.Cos(a), 0.0, Math.Sin(a))
+            Points[k] = Project(dir * outer)
+            if inner > 0.0 && k % 2 == 0 { Points[steps + k / 2] = Project(dir * inner) }
+        }
+        if fan {
+            vec3 left = vec3(Math.Cos(start), 0.0, Math.Sin(start))
+            vec3 right = vec3(Math.Cos(start + halfAngle * 2.0), 0.0, Math.Sin(start + halfAngle * 2.0))
+            Points[steps] = Project(right * outer)
+            Points[steps + 1] = Project(zero)
+            Fill(ui, steps + 2, 0)
+            Stroke(ui, zero, left * outer, Ice)
+            Stroke(ui, zero, right * outer, Ice)
+        } else if inner > 0.0 { Fill(ui, steps + steps / 2, steps / 2) }
+        else { Fill(ui, steps, 0) }
+
+        float trace = pull ? outer - (outer - 1.0) * charge | inner + (outer - inner) * charge
+        for k : 0; k < steps; k++ {
+            float a = start + turn * (float)k
+            vec3 dir = vec3(Math.Cos(a), 0.0, Math.Sin(a))
+            vec3 next = vec3(Math.Cos(a + turn), 0.0, Math.Sin(a + turn))
+            uint color = (float)k < charge * (float)steps ? Glint | Ice
+            Stroke(ui, dir * outer, next * outer, color)
+            if inner > 0.0 { Stroke(ui, dir * inner, next * inner, Glint) }
+            if k % 4 != 3 { Stroke(ui, dir * trace, next * trace, Ice) }
+            if k % 4 == 0 {
+                // Inward barbs for the pull, outward ones for ice and wing.
+                vec3 across = vec3(-dir.Z, 0.0, dir.X) * 0.18
+                vec3 tip = dir * trace
+                vec3 root = dir * (trace + (pull ? 0.38 | -0.38))
+                Stroke(ui, root - across, tip, Glint)
+                Stroke(ui, tip, root + across, Glint)
+            }
+        }
+    }
+
+    -Lanes(QuaxelUi& ui, vec3 aim, float progress, bool flying)
+    {
+        float start = flying ? HellfeatherMardra.Flight(progress * HellfeatherMardra.FlockTime) | 0.0
+        float end = HellfeatherMardra.LaneLength
+        for lane : -1; lane <= 1; lane++ {
+            vec3 along = HellfeatherMardra.Lane(aim, lane)
+            vec3 side = vec3(-along.Z, 0.0, along.X) * HellfeatherMardra.LaneWidth
+            vec3 a = along * start
+            vec3 b = along * end
+            Points[0] = Project(a - side)
+            Points[1] = Project(a + side)
+            Points[2] = Project(b + side)
+            Points[3] = Project(b - side)
+            Fill(ui, 4, 0)
+            Stroke(ui, a - side, b - side, Ice)
+            Stroke(ui, a + side, b + side, Ice)
+            Stroke(ui, b - side, b + side, Ice)
+            if flying { Stroke(ui, a - side, a + side, Glint) }
+            for n : 0; n < 6; n++ {
+                float distance = ((float)n + progress) * end / 6.0
+                if distance < start + 0.55 { continue }
+                vec3 tip = along * distance
+                vec3 base = tip - along * 0.50
+                Stroke(ui, base - side * 0.58, tip, Glint)
+                Stroke(ui, tip, base + side * 0.58, Glint)
+            }
+        }
+    }
+
+    Draw(QuaxelUi& ui, int phase, float seconds, vec3 aim)
+    {
+        bool pull = phase == HellfeatherMardra.Ring
+        bool sweep = phase == HellfeatherMardra.Sweep
+        bool moult = phase == HellfeatherMardra.Moult
+        bool flying = phase == HellfeatherMardra.Flock
+        float duration = HellfeatherMardra.BroodTime
+        if pull { duration = HellfeatherMardra.RingTime }
+        if sweep { duration = HellfeatherMardra.SweepTime }
+        if moult { duration = HellfeatherMardra.MoultTime }
+        if flying { duration = HellfeatherMardra.FlockTime }
+        if seconds >= duration { return }
+        float charge = Math.Clamp(seconds / duration, 0.0, 1.0)
+        float heat = flying ? 0.5 | charge * charge
+        uint alpha = (uint)((int)(22.0 + heat * 42.0) << 24)
+        Tint = alpha | (pull ? (uint)0x9762F2 | (uint)0x198CE6)
+        Ice = pull ? (uint)0xC5C597FF | (uint)0xC547CFFF
+        Glint = heat > 0.58 ? (uint)0xFFF9FFFF | (uint)0xD6B7F5FF
+        if sweep {
+            Arc(ui, Math.Atan2(aim.Z, aim.X), HellfeatherMardra.SweepAngle, HellfeatherMardra.SweepRadius, 0.0, charge, false)
+        } else if moult {
+            Arc(ui, 0.0, 3.14159265, HellfeatherMardra.OuterRadius, HellfeatherMardra.InnerRadius, charge, false)
+        } else if pull {
+            Arc(ui, 0.0, 3.14159265, HellfeatherMardra.RingRadius, 0.0, charge, true)
+        } else if flying || phase == HellfeatherMardra.Brood {
+            Lanes(ui, aim, charge, flying)
+        }
+    }
+}
+T{
+    // At a straight-down ten pixels to the unit, neither the hollow eye nor
+    // the floor beyond the outer edge gets the wash, even as the ring grows.
+    MardraWarningLeavesTheEyeClear()
+    {
+        QuaxelCamera camera
+        camera.Direction = vec3(0.0, -1.0, 0.0)
+        camera.Up = vec3(0.0, 0.0, -1.0)
+        camera.FrameHalfWidth = 16.0
+        camera.FrameHalfHeight = 9.0
+        camera.Near = 0.01
+        camera.Far = 50.0
+        camera.UpdateBounds(320, 180)
+        HellfeatherMardraTell tell
+        tell.Screen = camera.ViewProjection(vec3(0.0, 12.0, 0.0))
+        tell.Width = 320
+        tell.Height = 180
+        QuaxelUi ui()
+        vec3 aim = vec3(1.0, 0.0, 0.0)
+        tell.Draw(ui, HellfeatherMardra.Moult, 0.45, aim)
+        ui.Layout(320, 180, 0, 0, false)
+        bool touched = false
+        for n : 0; n < ui.CommandCount; n++ {
+            QuaxelUiCommand cmd = ui.GetCommand(n)
+            if cmd.Y != 90 { continue }
+            T.IsTrue(cmd.X + cmd.Width <= 139 || cmd.X >= 181)
+            T.IsTrue(cmd.X >= 83 && cmd.X + cmd.Width <= 237)
+            if cmd.X <= 200 && cmd.X + cmd.Width > 200 { touched = true }
+        }
+        T.IsTrue(touched)
+        ui.ClearOverlay()
+        tell.Draw(ui, HellfeatherMardra.Moult, HellfeatherMardra.MoultTime, aim)
+        ui.Layout(320, 180, 0, 0, false)
+        T.AreEqual(ui.CommandCount, 0)
+    }
+
+    MardraLeadRavensFollowTheHitFront()
+    {
+        HellfeatherMardraStorm storm
+        vec3 aim = vec3(0.6, 0.0, 0.8)
+        for lane : -1; lane <= 1; lane++ {
+            vec3 along = HellfeatherMardra.Lane(aim, lane)
+            for k : 0; k <= 10; k++ {
+                float t = (float)k * 0.1 * HellfeatherMardra.FlockTime
+                vec3 lead = storm.BirdPath((lane + 1) * 4, aim, t)
+                T.IsTrue(Math.Abs(lead.Dot(along) - HellfeatherMardra.Flight(t)) < 0.001)
+            }
+        }
+    }
+}
