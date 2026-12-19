@@ -7,9 +7,9 @@ Launches:
 
 Verifies:
   - Both clients connect over real Winsock UDP to HellfeatherServer
-  - Server simulates both players with HellfeatherMoveStep and broadcasts remote poses
-  - Each client spawns the other player's dressed HellfeatherRemoteAvatar rig
-  - Each remote avatar moves smoothly across Ravenford and animates via StepRemoteAnimation
+  - Server runs both players' private Fenmarch areas at once
+  - Neither client receives another character's poses, names, emotes or hub chat
+  - Client 1 breaks terrain privately while client 2 fights her own enemies
   - QuaxelNetOverlay renders telemetry commands cleanly
   - Clean disconnect & server shutdown with peakPeers == 2
 """
@@ -124,9 +124,8 @@ def main() -> None:
             assert "NET_SMOKE_OK" in c2_out, f"Client 2 missing NET_SMOKE_OK:\n{c2_out}\nServer:\n{srv_out}"
             assert "peakPeers=2" in srv_out, f"Server did not reach peakPeers=2:\n{srv_out}"
             assert "serverDebris=0" in srv_out, f"Server spawned debris bodies:\n{srv_out}"
-            assert "breaks=0" not in srv_out, f"Server broadcast zero BreakEvents:\n{srv_out}"
+            assert "breaks=0" not in srv_out, f"Server sent no BreakEvents:\n{srv_out}"
             # Client 1 chose one reply in a talk: the server received and checked it.
-            import re
             talks = re.search(r"questTalks=(\d+) questTalksRefused=(\d+)", srv_out)
             assert talks and int(talks.group(1)) + int(talks.group(2)) == 1, f"Server did not check the QuestTalk:\n{srv_out}"
             # Client 2 asked for a trip away from any fire: the server refused it.
@@ -166,7 +165,7 @@ def main() -> None:
             assert srv_out.count("HellfeatherServer: character made: ") == 2, f"Characters were not made:\n{srv_out}"
             assert "character refused (BadName)" in srv_out, f"The bad nickname was not refused:\n{srv_out}"
             assert 'playing: Wren "SmokeOne"' in srv_out and 'playing: Wren "SmokeTwo"' in srv_out, f"Nobody played a character:\n{srv_out}"
-            assert 'hero=Wren "SmokeOne" names=1' in c1_out and 'hero=Wren "SmokeTwo" names=1' in c2_out, f"Nicknames did not reach the clients:\n{c1_out}\n{c2_out}"
+            assert 'hero=Wren "SmokeOne" names=0' in c1_out and 'hero=Wren "SmokeTwo" names=0' in c2_out, f"Expected just each client's own nickname:\n{c1_out}\n{c2_out}"
             # Operator --audit CLI confirms the SQLite ledger is clean after shutdown.
             audit_proc = subprocess.run([str(SERVER_EXE), "--db", f"sqlite:{db_path}", "--audit"], cwd=str(ROOT), capture_output=True, text=True, timeout=30)
             assert audit_proc.returncode == 0 and "audit clean=1" in audit_proc.stdout, f"Ledger --audit failed:\n{audit_proc.stdout}\n{audit_proc.stderr}"
@@ -174,9 +173,14 @@ def main() -> None:
             c1_line = next(l for l in c1_out.splitlines() if "NET_SMOKE_OK" in l)
             c2_line = next(l for l in c2_out.splitlines() if "NET_SMOKE_OK" in l)
             srv_line = next(l for l in srv_out.splitlines() if "stopped cleanly" in l)
-            # Each client's ground was checked against the server's, and agreed.
+            # Distinguish an empty scene from a private instance. Even an
+            # invisible player must not appear in the server's snapshots.
             for name, line in (("Client 1", c1_line), ("Client 2", c2_line)):
+                for metric in ("remotes", "snapshotRemotes", "hubSpawns", "hubChats", "hubEmotes"):
+                    assert f" {metric}=0 " in line, f"{name} saw {metric} in solo play:\n{line}"
                 assert "groundsMatched=0" not in line and "groundsMatched=" in line, f"{name}'s ground was never checked against the server's:\n{line}"
+            assert re.search(r" hashMatches=[1-9]", c1_line), f"Client 1's fireball was never confirmed:\n{c1_line}"
+            assert " breaksApplied=0 breaksDeduped=0 hashMatches=0 " in c2_line, f"Client 1's terrain change reached client 2:\n{c2_line}"
             assert "groundMismatches=0" in srv_line, f"A client's ground differed from the server's:\n{srv_out}"
             # Her enemies are the server's alone: both clients mirrored the test
             # enemies the server put by them, and added none of their own.

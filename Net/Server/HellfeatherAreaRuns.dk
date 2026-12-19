@@ -592,42 +592,6 @@ HellfeatherAreaRuns
         return false
     }
 
-    // On leaving a party the returning players can all reach the town
-    // spawn in the same tick. Reserve the first free, level spot nearby.
-    SeparateTownReturn(HellfeatherAreaRuns& areas, int slot, QuaxelHubServer& hub, vec3& landing)
-    {
-        if RealmAt(areas, slot) != HellfeatherRealm.Fenmarch.Value { return }
-        int player = hub.FindPlayerByClient(areas.Runs[slot].ClientId)
-        if player < 0 { return }
-        float radius = areas.Runs[slot].Game.PlayerRadius()
-        float spacing = radius * 2.0 + 0.25
-        if !LandingOccupied(hub, player, landing, spacing) { return }
-        for ring : 1; ring <= 2; ring++ {
-            float distance = ring == 1 ? 1.65 | 2.95
-            for step : 0; step < 8; step++ {
-                float angle = (float)step * 0.78539816
-                float x = landing.X + Math.Cos(angle) * distance
-                float z = landing.Z + Math.Sin(angle) * distance
-                if areas.Runs[slot].Game.Terrain.CircleBlocked(x, z, radius + 0.1) { continue }
-                float ground = areas.Runs[slot].Game.Terrain.GroundY(x, z)
-                if Math.Abs(ground + radius - landing.Y) > 0.25 { continue }
-                bool supported = true
-                for side : 0; side < 8; side++ {
-                    float a = (float)side * 0.78539816
-                    float y = areas.Runs[slot].Game.Terrain.GroundY(x + radius * Math.Cos(a), z + radius * Math.Sin(a))
-                    if Math.Abs(y - ground) > 0.25 { supported = false }
-                }
-                if !supported { continue }
-                vec3 candidate = vec3(x, ground + radius, z)
-                if LandingOccupied(hub, player, candidate, spacing) { continue }
-                landing = candidate
-                areas.Runs[slot].Game.PlayerPlace.Position = candidate
-                hub.Players[player].Position = candidate
-                return
-            }
-        }
-    }
-
     // At the Crossing keep the normal
     // distance to the fire, and leave the original safe landing as fallback.
     SeparateCrossingArrival(HellfeatherAreaRuns& areas, int slot, QuaxelHubServer& hub, vec3& landing)
@@ -749,7 +713,7 @@ HellfeatherAreaRuns
         return hash
     }
 
-    // Exports a chunk delta from a player's area (for ChunkSync outside the shared hub window).
+    // ChunkSync must read this player's own carves, including in Ravenford.
     bool ExportChunkDeltaAt(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, int slot, int chunkX, int chunkZ, uint8 []& outDelta)
     {
         if !IsActive(areas, slot) { return false }
@@ -761,23 +725,6 @@ HellfeatherAreaRuns
         areas.Runs[slot] :: run
         NoteMove(areas, at)
         return ok
-    }
-
-    // Mirrors a shared-realm break into active areas on that realm whose chunk is resident,
-    // keeping area walkability and chunk hashes aligned with the shared hub ground.
-    ApplyBreakOnRealm(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, int realm, QuaxelBreakRequest req)
-    {
-        for s : 0; s < areas.Runs.Len; s++ {
-            if !areas.Runs[s].Active || areas.Runs[s].Game.Terrain.Realm.Value != realm { continue }
-            if !areas.Runs[s].Game.Terrain.IsReadyWithin(req.Origin, 0) { continue }
-            long at = QuaxelNet.NowTicks()
-            run :: areas.Runs[s]
-            NoteMove(areas, at)
-            run.Game.Terrain.ApplyBreak(sharedWorld, req)
-            at = QuaxelNet.NowTicks()
-            areas.Runs[s] :: run
-            NoteMove(areas, at)
-        }
     }
 
     // Ensures every chunk touched by a circle at `target` of radius `r` is resident
@@ -992,6 +939,88 @@ T{
     }
 }
 T{
+    SoloBreakChangesOnlyTheOwnersGroundAndOnlySendsToThatPeer()
+    {
+        HellfeatherSim proto()
+        QuaxelModelLibrary* library()
+        QuaxelWorld world()
+        world.Library = library
+        proto.GameNetRole = QuaxelNetRole.Server
+        proto.PinWorldSeed = true
+        T.IsTrue(proto.PrepareSim(world))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(world, proto)
+        HellfeatherAreaRuns areas
+        QuaxelLedgerService ledger
+        QuaxelNetServer server
+        QuaxelPacketOutbox outbox
+        for i : 0; i < 2; i++ {
+            QuaxelPacketWriter request
+            QuaxelPacketHeader header
+            header.Protocol = QuaxelNetConstants.ProtocolVersion
+            header.Kind = QuaxelPacketKind.ConnectRequest
+            header.Channel = QuaxelNetChannel.ReliableOrdered
+            header.Sequence = (uint32)1
+            request.WriteHeader(header)
+            request.WriteU32((uint32)(10 + i))
+            T.IsTrue(server.OnDatagram(QuaxelNetEndpoint.LoopbackV4((uint16)(21100 + i)), request.Data, request.Length, 1.0, outbox))
+            T.AreEqual(HellfeatherAreaRuns.Open(areas, world, tpl, (uint32)(10 + i), (uint64)(100 + i), ledger), i)
+        }
+
+        // Find open topsoil in the loaded area. Ravenford's roads and
+        // flagstones intentionally ignore blasts.
+        bool found = false
+        vec3 hit = vec3(0.0, 0.0, 0.0)
+        for z : -24; z <= 24 && !found; z++ | x : -24; x <= 24 && !found; x++ {
+            vec3 at = vec3((float)x, 0.0, (float)z)
+            if !proto.Terrain.IsReadyWithin(at, 0) || proto.Terrain.IsBlocked(at.X, at.Z) { continue }
+            int surface = proto.Terrain.SurfaceAt(at.X, at.Z)
+            QuaxelDestructibleMaterial mat = proto.Terrain.MaterialOfTerrain(surface, QuaxelTerrainKind.Open)
+            if mat.Indestructible || mat.MaxTopsoilDepth <= 0 { continue }
+            hit = vec3(at.X, proto.Terrain.TerrainHeightAt(at.X, at.Z), at.Z)
+            found = true
+        }
+        T.IsTrue(found)
+        int cx = proto.Terrain.ChunkCoordOf(hit.X)
+        int cz = proto.Terrain.ChunkCoordOf(hit.Z)
+        uint64 before = proto.Terrain.HashChunk(world, cx, cz)
+        QuaxelBreakRequest blast = HellfeatherBreakTable.MakeFireballImpact(hit, 100, false)
+        uint32 nextId = (uint32)1
+        int sent = 0
+        uint32 source = server.PeerNetIdAt(1)
+        T.IsFalse(HellfeatherServerHelpers.ApplyAndSendBreak(world, proto, areas, -1, false, server, nextId, sent, (uint32)2, source, (uint8)1, blast))
+        T.IsTrue(HellfeatherServerHelpers.ApplyAndSendBreak(world, proto, areas, 1, false, server, nextId, sent, (uint32)2, source, (uint8)1, blast))
+        uint64 after = HellfeatherAreaRuns.HashChunkAt(areas, world, 1, cx, cz)
+        T.IsTrue(after != (uint64)0 && after != before)
+        T.AreEqual(proto.Terrain.HashChunk(world, cx, cz), before)
+        T.AreEqual(HellfeatherAreaRuns.HashChunkAt(areas, world, 0, cx, cz), before)
+        int late = HellfeatherAreaRuns.Open(areas, world, tpl, (uint32)12, (uint64)102, ledger)
+        T.AreEqual(HellfeatherAreaRuns.HashChunkAt(areas, world, late, cx, cz), before)
+
+        server.FlushReliableUdp(1.1, outbox)
+        QuaxelNetEndpoint to
+        uint8 [1200] data
+        int len = 0
+        int events = 0
+        while outbox.Pop(to, data, len) {
+            QuaxelPacketReader reader
+            reader.Begin(len)
+            QuaxelPacketHeader h = reader.ReadHeader(data)
+            if h.Kind != QuaxelPacketKind.ReliableFrame { continue }
+            uint32 ackId = (uint32)0
+            uint32 ackBits = (uint32)0
+            uint32 through = (uint32)0
+            QuaxelReliableMessage msg = reader.ReadReliableFrame(data, ackId, ackBits, through)
+            if msg.Kind != QuaxelPacketKind.BreakEvent { continue }
+            QuaxelBreakEvent ev
+            T.IsTrue(QuaxelBreakEventCodec.Decode(msg.Data, msg.Length, ev))
+            T.AreEqual((int)to.Port, 21101)
+            T.AreEqual(ev.ChunkHashAfter, after)
+            events++
+        }
+        T.AreEqual(events, 1)
+    }
+
     // Sixteen areas open on demand sharing one QuaxelWorld, reuse the
     // prototype's shared ground shapes, enforce Limit, and keep zero nodes
     // in the shared world.

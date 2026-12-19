@@ -1,4 +1,4 @@
-"""Play two Windows clients through Ravenford, Orra's Crossing and a chalk party.
+"""Prove private online play, a shared Crossing, and an explicit chalk party.
 
 Run with python Tests/hub_visibility_udp.py [--release]. Uses temporary accounts,
 the normal menu and waypoint UI, a local encrypted server and real-time input.
@@ -14,10 +14,39 @@ import time
 from multiplayer_udp import ROOT, SERVER_EXE, wait_for_port
 
 
+def to_crossing():
+    return """walk to fire ravenford within 2.5 max 40s
+click on fire ravenford until open waypoints max 15s
+mouse free
+click on ui waypoint orra's crossing until travelling max 10s
+wait until not travelling max 90s
+wait until playing max 30s
+expect realm OrrasCrossing
+wait until net avatars above 0 max 30s
+wait 1s
+"""
+
+
+def waypoint_roundtrip():
+    # Meet again without making a party. Returning via a normal waypoint
+    # must restore the private worlds just as leaving co-op did.
+    return f"""{to_crossing()}net report reunion
+wait 2s
+click on fire orra's crossing until open waypoints max 15s
+mouse free
+click on ui waypoint ravenford until travelling max 10s
+wait until not travelling max 90s
+wait until playing max 30s
+expect realm Fenmarch
+wait 3s
+net report waypoint
+wait 2s
+"""
+
+
 def script(nick, direction):
-    # Keep one player in the instance until the server confirms the other
-    # left. Their Fenmarch coordinates overlap, but they must no longer see
-    # each other until the second player returns to the same public layer.
+    # Leave one player inside the instance until the other's departure has
+    # propagated. When both are back, each should have a private Ravenford.
     departure = "" if direction == "a" else """wait until net coop below 2 max 20s
 wait until net avatars below 1 max 5s
 net report remaining
@@ -25,18 +54,9 @@ net report remaining
     return f"""login register
 enter {nick}
 wait until playing max 90s
-wait until net avatars above 0 max 30s
+wait 3s
 net report town
-walk to fire ravenford within 2.5 max 40s
-click on fire ravenford until open waypoints max 15s
-mouse free
-click on ui waypoint orra's crossing until travelling max 10s
-wait until not travelling max 90s
-wait until playing max 30s
-expect realm OrrasCrossing
-wait 1s
-net report arrived
-wait until net avatars above 0 max 15s
+{to_crossing()}net report arrived
 hold {direction} for 0.8s
 wait 2s
 net report plaza
@@ -60,11 +80,10 @@ wait 3s
 {departure}press f7
 wait until net coop below 1 max 15s
 wait until playing max 30s
-wait until net avatars above 0 max 15s
-wait 2s
+wait 3s
 net report returned
 wait 2s
-check net connected above 0
+{waypoint_roundtrip()}check net connected above 0
 end
 """
 
@@ -77,27 +96,32 @@ def verify(logs):
             if line.startswith("NET_REPORT "):
                 _, label, *fields = line.split()
                 sections[label] = dict(field.split("=", 1) for field in fields)
-        for label in ("town", "plaza", "circle", "instance", "road", "returned"):
+        for label, state in sections.items():
+            assert state["connected"] == "1", f"{nick} disconnected at {label}"
+        for label in ("town", "returned", "waypoint"):
+            state = sections[label]
+            assert state["realm"] == "Fenmarch" and state["intown"] == "1", f"{nick} outside town at {label}"
+            assert state["party"] == state["coop"] == "0", f"{nick} still in a party at {label}"
+            assert state["peers"] == state["models"] == state["avatars"] == "0", (
+                f"{nick} received or rendered other players in solo play at {label}"
+            )
+        for label in ("arrived", "plaza", "circle", "instance", "road", "reunion"):
             assert sections[label]["avatars"] == "1", f"{nick} lost the other model at {label}"
-        assert sections["plaza"]["realm"] == "OrrasCrossing"
+        for label in ("arrived", "plaza", "reunion"):
+            assert sections[label]["realm"] == "OrrasCrossing"
+            assert sections[label]["party"] == sections[label]["coop"] == "0"
         assert sections["circle"]["party"] == "2"
         assert sections["instance"]["coop"] == "2"
         assert sections["instance"]["realm"] == "Fenmarch"
         assert sections["road"]["coop"] == "2"
         if nick == "Ashen":
             assert sections["remaining"]["coop"] == "1"
-            assert sections["remaining"]["avatars"] == "0"
-        assert sections["returned"]["coop"] == "0"
-        assert sections["returned"]["party"] == "0"
-        assert sections["returned"]["intown"] == "1"
+            assert sections["remaining"]["models"] == sections["remaining"]["avatars"] == "0"
         reports.append(sections)
-    first, second = (report["returned"] for report in reports)
-    separation = math.hypot(*(int(first[k]) - int(second[k]) for k in ("xcm", "zcm")))
-    assert separation > 100, f"Players stacked on returning to town ({separation:.0f} cm apart)"
     for a, b in (reports, reports[::-1]):
         # Check each actual rendered root against the other player's local
         # position after stopping, not just the presence of a network track.
-        for label in ("plaza", "circle", "road", "returned"):
+        for label in ("plaza", "circle", "road", "reunion"):
             error = math.hypot(*(int(a[label]["remote" + k]) - int(b[label][k]) for k in ("xcm", "zcm")))
             assert error < 20, f"Remote position off by {error:.0f} cm at {label}"
         distance = math.hypot(*(int(a["circle"][k]) - int(a["plaza"][k]) for k in ("remotexcm", "remotezcm")))
