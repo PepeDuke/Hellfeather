@@ -16,6 +16,15 @@ HellfeatherSim
     // Shatters a standalone voxel node (e.g. a broken Shield Wall) into physical clumps.
     ShatterNodeVolume(QuaxelWorld& world, int node, vec3 impactOrigin, float impulseStrength)
     {
+        QuaxelDestructibleMaterial mat = QuaxelDestructibleMaterial.Stone()
+        mat.Density = 550.0
+        FractureNode(world, node, impactOrigin, impulseStrength, mat, 2, 1)
+    }
+
+    // Thin shields need only one layer. Longer fallen pieces break across
+    // their length and depth, with their own weight, friction and bounce.
+    FractureNode(QuaxelWorld& world, int node, vec3 impactOrigin, float impulseStrength, QuaxelDestructibleMaterial mat, int rows, int layers)
+    {
         if node <= 0 || !world.Exists(node) || !world.Has(node, QuaxelComponents.Voxels) { return }
         int vol = world.VolumeOf(node)
         ivec3 dims = world.VolumeCells(vol)
@@ -23,39 +32,44 @@ HellfeatherSim
         QuaxelTransform tr = world.GetTransform(node)
         float vox = tr.Scale.X
         vec3 origin = tr.Position - tr.Rotation.Rotate(vec3((float)dims.X * vox * 0.5, (float)dims.Y * vox * 0.5, (float)dims.Z * vox * 0.5))
-        int midX = dims.X / 2
-        int midY = dims.Y / 2
-        QuaxelDestructibleMaterial mat = QuaxelDestructibleMaterial.Stone()
-        mat.Density = 550.0
         for qx : 0; qx < 2; qx++ {
-            for qy : 0; qy < 2; qy++ {
-                int x0 = qx == 0 ? 0 | midX
-                int x1 = qx == 0 ? midX | dims.X
-                int y0 = qy == 0 ? 0 | midY
-                int y1 = qy == 0 ? midY | dims.Y
+            for qy : 0; qy < rows; qy++ | qz : 0; qz < layers; qz++ {
+                int x0 = qx * dims.X / 2
+                int x1 = (qx + 1) * dims.X / 2
+                int y0 = qy * dims.Y / rows
+                int y1 = (qy + 1) * dims.Y / rows
+                int z0 = qz * dims.Z / layers
+                int z1 = (qz + 1) * dims.Z / layers
                 int cw = Math.Max(1, x1 - x0)
                 int ch = Math.Max(1, y1 - y0)
-                int cVol = Terrain.AcquireDebrisVolume(world, cw, ch, dims.Z)
+                int cd = Math.Max(1, z1 - z0)
+                int cVol = Terrain.AcquireDebrisVolume(world, cw, ch, cd)
                 if cVol < 0 { return }
                 int count = 0
-                for z : 0; z < dims.Z; z++ | y : y0; y < y1; y++ | x : x0; x < x1; x++ {
+                for z : z0; z < z1; z++ | y : y0; y < y1; y++ | x : x0; x < x1; x++ {
+                    // Skip a whole empty brick around a thin trunk or shaft.
+                    if (x & 7) == 0 && world.VolumeBlockOccupancy(vol, x, y, z, 8) == 0 {
+                        x += 7
+                        continue
+                    }
                     int color = world.GetVoxel(vol, x, y, z)
                     if color < 0 { continue }
-                    world.SetVoxel(cVol, x - x0, y - y0, z, color)
+                    world.SetVoxel(cVol, x - x0, y - y0, z - z0, color)
                     count++
                 }
                 if count < 4 {
                     Terrain.ReleaseDebrisVolume(world, cVol)
                     continue
                 }
-                vec3 localC = vec3(((float)x0 + (float)cw * 0.5) * vox, ((float)y0 + (float)ch * 0.5) * vox, (float)dims.Z * vox * 0.5)
+                vec3 localC = vec3(((float)x0 + (float)cw * 0.5) * vox, ((float)y0 + (float)ch * 0.5) * vox, ((float)z0 + (float)cd * 0.5) * vox)
                 vec3 worldC = origin + tr.Rotation.Rotate(localC)
                 vec3 away = worldC - impactOrigin
                 vec3 flat = vec3(away.X, 0.0, away.Z)
                 if flat.Length() > 0.02 { flat = Math.Normalize(flat) } else { flat = vec3(1.0, 0.0, 0.0) }
-                vec3 vel = flat * impulseStrength + vec3(0.0, 2.6 + (float)qy * 1.4, 0.0)
+                float t = (float)qy / (float)Math.Max(1, rows - 1)
+                vec3 vel = flat * impulseStrength + vec3(0.0, 2.6 + t * 1.4, 0.0)
                 vec3 spin = vec3((float)(qx == 0 ? -4 | 4), 2.0, (float)(qy == 0 ? 3 | -5))
-                vec3 half = vec3((float)cw * vox * 0.5, (float)ch * vox * 0.5, (float)dims.Z * vox * 0.5)
+                vec3 half = vec3((float)cw * vox * 0.5, (float)ch * vox * 0.5, (float)cd * vox * 0.5)
                 Terrain.SpawnDebrisBody(world, cVol, worldC, tr.Rotation, vox, count, half, mat, vel, spin)
             }
         }
@@ -123,15 +137,31 @@ HellfeatherSim
             req = ev.Request
         }
         QuaxelBreakResult res = Terrain.ApplyBreak(world, req)
+        if shared && Royale.Active && res.VoxelsRemoved > 0 { CheckSupports(world, req, source) }
         if res.VoxelsRemoved > 0 { RefreshRavenPerches(world) }
-        if EnemiesRunHere() && Terrain.FirstBreaks.Len > 0 { OpenSupplies(world) }
+        if EnemiesRunHere() && Terrain.FirstBreaks.Len > 0 {
+            if Terrain.Realm == HellfeatherRealm.BattleRoyale {
+                for p : Terrain.FirstBreaks {
+                    int chest = Terrain.ChestIndex(p)
+                    if chest < 0 || BattleIsland.Rare(chest) { continue }
+                    HellfeatherChestBreak opened
+                    opened.Index = chest
+                    opened.Source = source
+                    BrokenChests += opened
+                }
+            } else { OpenSupplies(world) }
+        }
         if shared && (res.VoxelsRemoved > 0 || res.TerrainColumnsCarved > 0) {
             NextPartyBreak++
             ev.BreakId = NextPartyBreak
             ev.SourceNetId = source
             ev.ActionSeq = seq
             ev.Tick = CurrentTick
+        // The public chunk checks continue on their own clock. Avoid
+        // rescanning an entire island chunk per strike during a melee.
+        if !Royale.Active {
             ev.ChunkHashAfter = Terrain.HashChunk(world, Terrain.ChunkCoordOf(req.Origin.X), Terrain.ChunkCoordOf(req.Origin.Z))
+        }
             PartyBreaks += ev
         }
         if Vault.Count > 0 && res.VoxelsRemoved > 0 && EnemiesRunHere() { CheckVaultSupports(world) }
@@ -212,6 +242,20 @@ HellfeatherSim
         // trees, reeds, banners, quest objects and architectures independent.
         QuaxelDestructibleMaterial lightWood = QuaxelDestructibleMaterial.Wood()
         lightWood.Hardness = 3
+        RegisterBreakable(Terrain.Island.Strongbox, lightWood)
+        RegisterBreakable(Terrain.Island.Fir, QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(Terrain.Island.FirTall, QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(Terrain.Island.Stele, QuaxelDestructibleMaterial.Stone())
+        Terrain.RegisterDestructibleVolume(Terrain.Island.Reliquary, QuaxelDestructibleMaterial.Indestructible())
+        // The tall pieces fall intact before breaking up on impact. Leave
+        // the crown attached during cutting, using the ordinary carve masks.
+        QuaxelDestructibleMaterial spire = QuaxelDestructibleMaterial.Stone()
+        spire.Hardness = lightWood.Hardness
+        spire.StructuralCollapse = false
+        RegisterBreakable(Terrain.Island.Sunspire, spire)
+        QuaxelDestructibleMaterial fir = lightWood
+        fir.StructuralCollapse = false
+        RegisterBreakable(Terrain.Island.GreatFir, fir)
         for volume : props.Supplies {
             RegisterBreakable(volume, lightWood)
             Terrain.RegisterStaticProp(volume)

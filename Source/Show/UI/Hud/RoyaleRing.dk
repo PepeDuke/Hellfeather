@@ -1,0 +1,136 @@
+// The camera and the automap both look along a diagonal. A circle in the
+// ground plane projects to a horizontal ellipse in either view. Keep the
+// boundary in UI pixels so that it stays legible behind scenery, like a tell.
+HellfeatherRingView
+{
+    int Left
+    int Top
+    int Right
+    int Bottom
+    float Across
+    float Down
+
+    SetAxes(vec2 axisX, vec2 axisZ)
+    {
+        Across = Math.Hypot(axisX.X, axisZ.X)
+        Down = Math.Hypot(axisX.Y, axisZ.Y)
+    }
+
+    -Span(QuaxelUi& ui, int start, int end, int y, uint color)
+    {
+        int x = Math.Max(Left, start)
+        int stop = Math.Min(Right, end)
+        if stop > x { ui.OverlayRect(x, y, stop - x, 1, color) }
+    }
+
+    // One wash outside the safe area, a bright rim and a moving violet
+    // penumbra on its storm side. Clip each span before submitting it.
+    Draw(QuaxelUi& ui, vec2 center, float radius, float clock, bool chart)
+    {
+        float rx = radius * Across
+        float ry = radius * Down
+        uint wash = chart ? 0x84411B63 | 0x53461B80
+        int mid = (int)Math.Round(center.X)
+        // Most of a match the boundary is entirely off camera. Check the
+        // farthest corner and the nearest point before walking any rows.
+        float farY = Math.Max(Math.Abs(center.Y - (float)Top), Math.Abs(center.Y - (float)Bottom))
+        if HalfSpan(rx, ry, farY + 1.0) > Math.Max(Math.Abs(mid - Left), Math.Abs(mid - Right)) + 1 { return }
+        float nearY = Math.Max(0.0, Math.Max((float)Top - center.Y, center.Y - (float)Bottom))
+        int nearX = Math.Max(0, Math.Max(Left - mid, mid - Right))
+        if ry <= 0.0 || rx <= 0.0 || nearY >= ry + 4.0 || nearX > HalfSpan(rx + 4.0, ry + 4.0, nearY) {
+            ui.OverlayRect(Left, Top, Right - Left, Bottom - Top, wash)
+            return
+        }
+        if chart {
+            rx = Math.Max(2.0, rx)
+            ry = Math.Max(1.5, ry)
+        }
+        float pulse = 0.5 + 0.5 * Math.Sin(clock * 4.0)
+        uint glow = HellfeatherInventoryScreen.Glow(0xFFB660FF, 0.36 + pulse * 0.25)
+        float haze = chart ? 1.0 | 2.0 + pulse * 2.0
+        int first = Math.Clamp((int)Math.Floor(center.Y - ry - haze), Top, Bottom)
+        int last = Math.Clamp((int)Math.Ceil(center.Y + ry + haze), Top, Bottom)
+        if first > Top { ui.OverlayRect(Left, Top, Right - Left, first - Top, wash) }
+        if last < Bottom { ui.OverlayRect(Left, last, Right - Left, Bottom - last, wash) }
+        for y : first; y < last; y++ {
+            float dy = Math.Abs((float)y + 0.5 - center.Y)
+            int half = HalfSpan(rx, ry, dy)
+            int lo = mid - half
+            int hi = mid + half
+            Span(ui, Left, lo, y, wash)
+            Span(ui, hi, Right, y, wash)
+            int outer = HalfSpan(rx + haze, ry + haze, dy)
+            Span(ui, mid - outer, lo, y, glow)
+            Span(ui, hi, mid + outer, y, glow)
+            if half == 0 { continue }
+            // The adjacent row can be much shorter near the poles. Join
+            // the two rows there so the contour has no gaps.
+            int inner = Math.Min(half - 1, HalfSpan(rx, ry, dy + 1.0))
+            Span(ui, lo, mid - inner, y, Rim)
+            Span(ui, mid + inner, hi, y, Rim)
+        }
+    }
+
+    -int HalfSpan(float rx, float ry, float dy)
+    {
+        if dy >= ry { return 0 }
+        float t = dy / ry
+        return (int)Math.Round(rx * Math.Sqrt(1.0 - t * t))
+    }
+
+    // Dashes on the map distinguish the next refuge from the solid rim.
+    Forecast(QuaxelUi& ui, vec2 center, float radius)
+    {
+        if radius <= 0.0 { return }
+        float rx = Math.Max(2.0, radius * Across)
+        float ry = Math.Max(1.5, radius * Down)
+        int count = Math.Max(16, (int)Math.Ceil(6.2831853 * Math.Max(rx, ry)))
+        for i : 0; i < count; i++ {
+            if count > 24 && i % 8 >= 5 { continue }
+            float angle = 6.2831853 * (float)i / (float)count
+            int x = (int)(center.X + Math.Cos(angle) * rx)
+            int y = (int)(center.Y + Math.Sin(angle) * ry)
+            if y >= Top && y < Bottom { Span(ui, x, x + 1, y, Next) }
+        }
+    }
+}
+#{
+    #uint Rim = 0xFFF9DAFF
+    #uint Next = 0xFFFFDB65
+}
+T{
+    ProjectedStormLeavesSafeGroundClearAndClipsToMap()
+    {
+        HellfeatherRingView ring
+        ring.Left = 10
+        ring.Right = 100
+        ring.Top = 20
+        ring.Bottom = 70
+        ring.SetAxes(vec2(2.0, 0.0), vec2(0.0, 1.0))
+        QuaxelUi ui()
+        ring.Draw(ui, vec2(55.0, 45.0), 15.0, 0.0, true)
+        ui.Layout(110, 90, 0, 0, false)
+        bool outside = false
+        bool edge = false
+        for i : 0; i < ui.CommandCount; i++ {
+            QuaxelUiCommand cmd = ui.GetCommand(i)
+            T.IsTrue(cmd.X >= ring.Left && cmd.X + cmd.Width <= ring.Right)
+            T.IsTrue(cmd.Y >= ring.Top && cmd.Y + cmd.Height <= ring.Bottom)
+            if cmd.Y != 45 { continue }
+            T.IsTrue(cmd.X + cmd.Width <= 26 || cmd.X >= 84)
+            if cmd.X == 10 { outside = true }
+            if cmd.Color == HellfeatherRingView.Rim && cmd.X + cmd.Width == 85 { edge = true }
+        }
+        T.IsTrue(outside && edge)
+        ui.ClearOverlay()
+        ring.Draw(ui, vec2(55.0, 45.0), 100.0, 1.0, false)
+        ui.Layout(110, 90, 0, 0, false)
+        T.AreEqual(ui.CommandCount, 0)
+        ring.Draw(ui, vec2(-120.0, 45.0), 20.0, 1.0, false)
+        ui.Layout(110, 90, 0, 0, false)
+        T.AreEqual(ui.CommandCount, 1)
+        QuaxelUiCommand covered = ui.GetCommand(0)
+        T.AreEqual(covered.Width, ring.Right - ring.Left)
+        T.AreEqual(covered.Height, ring.Bottom - ring.Top)
+    }
+}

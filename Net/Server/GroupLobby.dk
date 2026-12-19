@@ -1,0 +1,114 @@
+// A leader takes the whole group to one circle, even on different copies
+// of the Crossing. Everyone must actually be present, alive and available.
+HellfeatherSocialService
+{
+    bool Ready(int group, QuaxelHubServer& hub, QuaxelNetServer& server, HellfeatherAreaRuns& areas, int []& slots, bool []& travelling)
+    {
+        if group < 0 { return false }
+        party : Groups.Parties[group]
+        for m : 0; m < party.MemberCount; m++ {
+            int h = hub.FindPlayerByCharacter(party.Members[m].CharacterId)
+            if h < 0 || !HellfeatherSocialService.ReadySeat(h, hub, server, areas, slots, travelling) { return false }
+        }
+        return true
+    }
+
+    bool WholeParty(QuaxelHubParty party, QuaxelHubServer& hub)
+    {
+        for m : 0; m < party.MemberCount; m++ {
+            int g = Group(party.Members[m].CharacterId)
+            if g < 0 { continue }
+            for n : 0; n < Groups.Parties[g].MemberCount; n++ {
+                if hub.Parties.PartyOf(Groups.Parties[g].Members[n].CharacterId) != party.PartyId { return false }
+            }
+        }
+        return true
+    }
+
+    // Count only seats not already held by this group. A full circle must
+    // never annex a partial group or strand its leader in a half-full lobby.
+    bool Room(QuaxelHubParty& group, QuaxelHubPartyService& lobbies, uint32 lobby)
+    {
+        int i = lobbies.FindPartyIndex(lobby)
+        if i < 0 { return lobby == (uint32)0 }
+        if lobbies.Parties[i].Launching { return false }
+        int count = lobbies.Parties[i].MemberCount
+        for m : 0; m < group.MemberCount; m++ {
+            if lobbies.PartyOf(group.Members[m].CharacterId) != lobby { count++ }
+        }
+        return count <= lobbies.Parties[i].MaxMembers
+    }
+
+    // The existing menu commands operate on the same roster as the chalk.
+    // Only the leader selects an activity. Everyone still receives their
+    // own quest eligibility and the ordinary co-op party state.
+    BringGroup(int g, uint32 lobby, QuaxelHubServer& hub, QuaxelNetServer& server, QuaxelLedgerService& ledger, string []& names)
+    {
+        if g < 0 || lobby == (uint32)0 { return }
+        QuaxelHubParty group = Groups.Parties[g]
+        for i : 1; i < group.MemberCount; i++ {
+            uint64 who = group.Members[i].CharacterId
+            uint32 prior = hub.Parties.PartyOf(who)
+            if prior == lobby { continue }
+            if hub.Parties.JoinParty(lobby, who, group.Members[i].NetId, ledger) {
+                HellfeatherServerHelpers.ExchangeNames(hub, server, Find(who), names, lobby)
+                if prior != (uint32)0 { hub.SendPartyState(prior, server) }
+            }
+        }
+    }
+
+    UpdateCircles(QuaxelHubServer& hub, QuaxelNetServer& server, QuaxelLedgerService& ledger, HellfeatherAreaRuns& areas, int []& slots, bool []& travelling, string []& names, double now)
+    {
+        for g : 0; g < Groups.Parties.Len; g++ {
+            if !Groups.Parties[g].Active { continue }
+            QuaxelHubParty group = Groups.Parties[g]
+            uint64 lead = group.Members[0].CharacterId
+            int leader = hub.FindPlayerByCharacter(lead)
+            int circle = -1
+            uint32 layer = (uint32)0
+            if leader >= 0 {
+                layer = hub.Players[leader].LayerId
+                circle = hub.Parties.CircleAt(hub.Players[leader].Position)
+            }
+            if circle >= 0 {
+                QuaxelGroupCircleView lobby
+                hub.Parties.GetCircleViewInLayer(hub.Parties.Circles[circle].CircleId, layer, lobby)
+                if !Ready((int)g, hub, server, areas, slots, travelling) {
+                    Hint(server, lead, "Bring everyone to Orra's Crossing first.", now)
+                    circle = -1
+                } else if !Room(group, hub.Parties, lobby.PartyId) {
+                    Hint(server, lead, "Waiting for room for the whole group.", now)
+                    circle = -1
+                }
+            }
+            uint32 changed = (uint32)0
+            for m : 0; m < group.MemberCount; m++ {
+                uint64 who = group.Members[m].CharacterId
+                int h = hub.FindPlayerByCharacter(who)
+                if h < 0 { continue }
+                uint32 old = hub.Parties.PartyOf(who)
+                uint32 current = hub.Parties.UpdateAtCircle(who, group.Members[m].NetId, circle, layer, ledger)
+                if old == current { continue }
+                if old != (uint32)0 { hub.SendPartyState(old, server) }
+                if current == (uint32)0 {
+                    hub.SendEmptyPartyState(hub.Players[h].ClientId, server)
+                } else {
+                    changed = current
+                    HellfeatherServerHelpers.ExchangeNames(hub, server, Find(who), names, current)
+                }
+            }
+            if changed != (uint32)0 { hub.SendPartyState(changed, server) }
+        }
+    }
+}
+#{
+    bool ReadySeat(int h, QuaxelHubServer& hub, QuaxelNetServer& server, HellfeatherAreaRuns& areas, int []& slots, bool []& travelling)
+    {
+        uint32 client = hub.Players[h].ClientId
+        int p = server.FindPeerSlot(client)
+        if p < 0 || p >= slots.Len || slots[p] >= 0 || travelling[p] || !server.IsPeerConnectedAt(p) { return false }
+        int a = HellfeatherAreaRuns.Find(areas, client)
+        if a < 0 || HellfeatherAreaRuns.RealmAt(areas, a) != HellfeatherRealm.OrrasCrossing.Value { return false }
+        return areas.Runs[a].Game.PlayerHealth > 0 && !areas.Runs[a].Game.TripPending && areas.Runs[a].CharacterId == hub.Players[h].CharacterId
+    }
+}

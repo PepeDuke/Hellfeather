@@ -22,7 +22,7 @@ import act1  # noqa: E402
 import player  # noqa: E402
 from figure import Rig, capsule, ellipsoid, fit, minus, where  # noqa: E402
 from kit import (BLOOD, BRASS, CLOTH_PALE, CLOTH_RED, DYE_YELLOW, EMBER, FACE_DARK, FEATHER_BROWN, FEATHER_PALE, HAIR_DARK, WATER, GLOW, IRON, IVY, LEATHER, RAVEN, SILVER, SPIRIT,  # noqa: E402
-                 STONE, WOOD, WOOD_DARK, WOOD_LIT, compact, hash2, pick)
+                 STONE, WOOD, WOOD_DARK, WOOD_LIT, color, compact, hash2, pick)
 from people import speckled  # noqa: E402
 
 
@@ -40,7 +40,7 @@ def new_rig(grip, yaw=0.0, pitch=0.0, roll=0.0):
     return r
 
 
-def write(name, rig, size=(80, 144, 80)):
+def write(name, rig, size=(80, 152, 80)):
     """Renders the rig, cuts it to its voxels on every side and writes it with
     its grip socket."""
     # Lifted so parts below the grip, such as a pommel, are not cut off at
@@ -81,6 +81,59 @@ def miners_helmet():
     r.part('root', ellipsoid((0, hy + 4.42, hz + 6.35), (1.16, 1.2, 0.85)), GLOW[0])
     for sign in (-1, 1):
         r.part('root', ellipsoid((sign * 4.3, hy + 2.92, hz + 3.18), (0.77, 0.66, 0.75)), player.GILT[0])
+    return r
+
+
+def roasted_duck():
+    """Orra's prize banquet. The bird has slipped over the winner's whole
+    head, with two splayed drumsticks and its garnish still firmly in place."""
+    _, hy, hz = player.HEAD
+    r = new_rig(player.HEAD)
+    roast = color('crown roast', (104, 35, 18), (155, 55, 20), (196, 81, 26),
+                  (230, 120, 35), (255, 166, 54), (255, 212, 108))
+    bone = color('roast bone', (226, 195, 141), (255, 243, 204))
+    sprig = color('roast herbs', (57, 82, 25), (104, 158, 36), (178, 209, 66))
+    berry = color('roast berries', (176, 21, 33), (255, 66, 42))
+
+    def glaze(x, y, z, pose):
+        flecks = hash2(np.floor(x + z * 2).astype(int), np.floor(y).astype(int), 562)
+        light = (y - hy) * 0.26 - x * 0.047 + (z - hz) * 0.051
+        shade = np.clip(np.floor(1.7 + light + 0.69 * flecks), 0, 4).astype(int)
+        # Shallow diamond scoring across the crisp breast.
+        score = np.minimum((x + y * 0.84) % 4.6, (x - y * 0.84) % 4.6)
+        shade -= ((score < 0.63) & (y > hy + 2.0) & (z > hz + 1.0)).astype(int)
+        return np.where((light > 2.6) & (flecks > 0.78), roast[5], np.take(roast, shade))
+
+    body = ellipsoid((0, hy + 2.7, hz - 0.7), (8.85, 9.2, 9.5))
+    r.part('root', where(body, lambda x, y, z: y > hy - 4.6), glaze)
+    for sign in (-1, 1):
+        # Tucked wings wrap forwards under the breast.
+        wing = (sign * 8.0, hy + 1.1, hz - 3.1)
+        joint = (sign * 8.8, hy - 1.2, hz + 2.1)
+        r.part('root', capsule(wing, joint, 2.65, 1.88), roast[2])
+        r.part('root', capsule(joint, (sign * 5.2, hy + 0.4, hz + 6.7), 2.0, 0.91), roast[3])
+        # Broad haunch, caramelised tip and a forked white bone at the end.
+        tip = (sign * 11.8, hy + 15.4, hz - 3.6)
+        r.part('root', capsule((sign * 7.2, hy + 7.7, hz - 4.0), tip, 5.15, 2.52), roast[1])
+        r.part('root', capsule((sign * 7.4, hy + 8.6, hz - 3.8), tip, 5.0, 2.45), roast[3])
+        r.part('root', capsule((sign * 7.1, hy + 9.4, hz - 0.5),
+                               (sign * 10.6, hy + 14.6, hz - 1.9), 2.05, 0.97), roast[4])
+        r.part('root', capsule((sign * 7.4, hy + 12.5, hz - 4.4),
+                               (sign * 10.6, hy + 15.3, hz - 4.2), 1.38, 0.9), roast[4])
+        end = (sign * 15.2, hy + 20.7, hz - 3.3)
+        r.part('root', capsule(tip, end, 1.78, 1.58), bone[0])
+        for side in (-1, 1):
+            r.part('root', ellipsoid((end[0] + 1.46 * side, end[1] - 0.82 * side * sign, end[2]),
+                                     (2.05, 2.36, 2.24)), bone[1])
+    # A wreath of rosemary and berries makes the lower edge read against hair.
+    for i, a in enumerate(np.linspace(0, 2 * np.pi, 16, endpoint=False)):
+        base = (6.6 * np.sin(a), hy - 4.1, hz - 0.8 + 7.5 * np.cos(a))
+        end = (9.0 * np.sin(a + 0.26), hy - 2.4, hz - 0.8 + 9.5 * np.cos(a + 0.26))
+        r.part('root', capsule(base, end, 1.38, 0.65), sprig[i % 3])
+        if i % 4 == 0:
+            for dx in (-0.12, 0.12):
+                fruit = (8.1 * np.sin(a + dx), hy - 3.8, hz - 0.8 + 8.4 * np.cos(a + dx))
+                r.part('root', ellipsoid(fruit, (1.28, 1.3, 1.28)), berry[1 if dx > 0 else 0])
     return r
 
 
@@ -820,6 +873,7 @@ def plate_boots():
 
 GEAR = {
     'MinersHelmet': miners_helmet,
+    'RoastedDuck': roasted_duck,
     'IronHelm': iron_helm,
     'RoundShield': round_shield,
     'ShortSword': short_sword,

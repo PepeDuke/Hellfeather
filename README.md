@@ -101,6 +101,58 @@ Duck markup. The game opens on a main menu drawn over a voxel scene of its own (
 
 Act II, Rooms Remember, opens once Act I's last scene is over: the road past Saint Orra's Hospice on Orra's Hill leads to the Thornmere, a second overland level laid out like the Fenmarch (`Source/Acts/ActTwo/ActTwoTerrain.dk`) whose hub is the Pilgrims' Encampment. Her tent there becomes her residence, the Feather Fire before the shrine is its waypoint, raven portals open home to it, and Hesk, Tolly and later Corvin trade there; Edda's raven in its cage keeps the hoard. Around it lie the Hospice Road, the Thornmere Shallows, the heath and the weaving town of Thornwick with the Tithe-House, the Guildhall, the Inscription Loom and the Cloister of Looms. Below are the Cloister, Saint Orra's Records Cellar (by the hospice) and the three levels of its South Wing, ending in the Relay Chapel and Sister Carmine. Its six quests, people and dialogue are in `Source/Acts/ActTwo/ActTwo.dk`, its enemies' moves and the slows, roots, bleeding and marks they leave in `Source/Acts/ActTwo/ActTwoMoves.dk`, its items and merchants in `Source/Acts/ActTwo/ActTwoItems.dk`, and its tests in `Source/Acts/ActTwo/ActTwoTests.dk`. The quest log shows the act the story is in. `--start camp`, `thornwick`, `shallows`, `cloister`, `cellar`, `wing`, `chapel` and `in-tent` start there with the act open.
 
+### Friends and groups
+
+Press **G** while exploring online. Pick a player or enter a character
+nickname to send a friend request. Open **Requests** to accept or reject.
+Friendships and pending requests follow the character across logins.
+
+Invite up to four online players to your group. Invitations expire after
+one minute. Gather at Orra's Crossing, where only the leader needs to step
+into the chalk. Choose a small circle and press **F6** for co-op, or use
+the big circle for The Last Crown. The group stays together between runs.
+Leaving a group keeps your friendships. If the leader leaves, the next
+member takes over.
+
+### The Last Crown
+
+In online play, stand in the large chalk circle at Orra's Crossing. Step
+off to cancel. Solos and groups share the same 50 seats. The match begins
+after 12 seconds or when the queue fills. Bots fill vacant seats. Combat
+and drops use only the equipment issued for this match.
+
+* **Space** jumps from the raven. Steer with **WASD** and press **Space**
+  again to brake with wings. The raven releases anyone still aboard at
+  the end of the route. Wings open automatically close to the ground.
+* **Tab** shows the five districts, your position, the raven route, the
+  current ring and its next destination. The last small rings move.
+* Start with an axe, **Q** for Cleave, **Shift** to dash, and **R** to
+  rearrange your runes. Smash wooden chests or stand close and hold the
+  left mouse button on a gilded chest. The first reward sockets Fireball
+  on the right mouse button. Loot restores health and can add power or
+  guard. Sever a pine or pillar at its base and dodge the falling trunk
+  or stone. The impact can hit the person who cut it.
+* Look for the occasional golden duck. Each hit pays out. Watch for
+  raven deliveries and break a landed supply crate for two rare rolls.
+* Mint arrows mark allies in the world. The map keeps player positions
+  private. Allies share victory and cannot hurt each other. When you
+  fall, watch a surviving teammate until the team wins or is eliminated.
+  **F7** leaves early and forfeits the prize.
+* The winners dance under floating crowns. Each winning player receives
+  one **Roasted Duck** on their campaign character. Equip a stack of up
+  to 100 in your head slot to wear the duck and display its count.
+  Wins top up a worn stack first, then go to your bag, personal storage,
+  or Bram at the Dry Feather if both are full. All match loot is discarded.
+
+For staging, build the debug Windows client and use
+`python Tests/royale_udp.py` with the staging test account in
+`testuser.env`. This runs a hidden client on port 7778 and saves a film in
+`.duck/agent`. For two hidden clients on local UDP, build the Windows
+server and run `python Tests/royale_pair_udp.py`. Use
+`python Tests/group_udp.py` to test friend requests, invites, co-op
+and a shared drop with only the leader in the circle. The optional server
+soak test runs a full match with `--define ROYALE_SOAK=true`.
+
 ### Rune board and weaving
 
 Press **R** after receiving the Tithe-mark. The board has 10 columns and 13 rows. Four slots start open. Spend a point on a plus sign to open a neighboring slot. Runes sharing an edge can empower one another. A support affects each connected group of matching skills it touches once. Try **Added Cold** beside Fireball to give it the Cold tag, then put **Cold Snap** beside the same group. Removing Added Cold turns the snow effect off.

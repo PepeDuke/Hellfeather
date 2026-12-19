@@ -1,6 +1,6 @@
 HellfeatherWindow : int
 #@{
-    None, Talk, QuayBoard, Reward, Shop, Stash, Stats, Passives, Quests, Runes, Inventory, Waypoint, Console
+    None, Talk, QuayBoard, Reward, Shop, Stash, Stats, Passives, Quests, Runes, Inventory, Waypoint, Console, Friends
 }
 
 HellfeatherGame : QuaxelGameInstance, HellfeatherSim
@@ -19,6 +19,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     bool ShiftHeld
     HellfeatherStatsScreen StatsScreen
     HellfeatherQuestLog QuestLog
+    HellfeatherFriends* Friends()
     HellfeatherFpsCounter Fps
     HellfeatherGlobes Globes
     HellfeatherHudVoxels HudVoxels
@@ -231,7 +232,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             controller.UpperVisualNode = Wardrobe.UpperNode
         }
         // A close-up conversation takes the keys and holds her still.
-        bool talking = InCloseUp()
+        if GameNetRole == QuaxelNetRole.Client { StepPartyKeys(input) }
+        bool talking = InCloseUp() || Friends.Open
         // Before the step, which a reply chosen with a digit may end.
         bool conversing = Talk.Open
         StepTalk(input, deltaSeconds)
@@ -258,7 +260,6 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         ShiftHeld = input.IsDown(QuaxelKey.Shift)
         if !talking { StepMapKey(input) }
         StepQuayBoardKeys(input, PlayerPlace.Position)
-        if GameNetRole == QuaxelNetRole.Client { StepPartyKeys(input) }
         HellfeatherIntent intent = ReadIntent(world, input, talking, talking || conversing || Talk.Open)
         // Online she comes to a stop before a scene takes her.
         if SceneAhead {
@@ -289,6 +290,12 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if camera == 0 { return }
         QuaxelCamera view = world.GetCamera(camera)
         vec3 focus = Cutscene.Playing ? Cutscene.Aim | PlayerPlace.Position
+        bool high = Royale.Active && Royale.Flight > 0 && Terrain.Realm == HellfeatherRealm.BattleRoyale
+        Terrain.SetHighView(world, high)
+        if high {
+            if !Terrain.DrawDistant(world, focus) { Print("Distant terrain failed") }
+            return
+        }
         if !Terrain.ViewFrom(world, view.Forward(), focus) { Print("Terrain view failed") }
     }
 
@@ -367,6 +374,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     -HellfeatherWindow WindowAt(int x, int y)
     {
         if Console.Open { return HellfeatherWindow.Console }
+        if Friends.Captures(x, y) { return HellfeatherWindow.Friends }
         if WaypointWindow.Captures(x, y) { return HellfeatherWindow.Waypoint }
         if Inventory.OverPanel(x, y) { return HellfeatherWindow.Inventory }
         if Runes.Captures(x, y) { return HellfeatherWindow.Runes }
@@ -389,6 +397,12 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     ClickWorld(QuaxelWorld& world, int mouseX, int mouseY, bool held)
     {
         bool pressed = held && !MouseHeld
+        if Royale.Active {
+            if pressed && GildedHover >= 0 { GildedTarget = GildedHover }
+            if RoyaleMouseBusy() { MouseHeld = held }
+            else { SampleAttack(mouseX, mouseY, held) }
+            return
+        }
         if pressed && ClickTaken(mouseX, mouseY) { ShowSound(world, HellfeatherSound.UiClick) }
         // An item in reach takes the click. One out of reach does not, so the
         // click still swings rather than being lost.
@@ -426,6 +440,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 
     ToggleHudPanel(HellfeatherHudPanel panel)
     {
+        if Royale.Active && panel != HellfeatherHudPanel.Runes { return }
         Sfx.Queue(HellfeatherSound.UiPanel)
         if panel == HellfeatherHudPanel.Inventory {
             Inventory.Toggle()
@@ -461,7 +476,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 StatsScreen.Open = false
                 Passives.Open = false
                 QuestLog.Open = false
-                if !Inventory.Open { Inventory.Toggle() }
+                if Royale.Active { AutoMap.Open = false }
+                else if !Inventory.Open { Inventory.Toggle() }
             }
         }
         if panel == HellfeatherHudPanel.Quests {
@@ -534,6 +550,10 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if Benchmark.Enabled { Benchmark.Frame(StepsSimulated, PlayerPlace.Position, windowWidth, windowHeight) }
         ui.ClearOverlay()
         if hasWindow { ShotUiScaleSeen = ui.ScaleFor(windowWidth, windowHeight) }
+        if ScoreShown && (!hasWindow || !ScoreVisible()) {
+            ScoreFrame.Stow(world)
+            ScoreShown = false
+        }
         // A menu has the screen and every click to itself.
         if Screen != HellfeatherScreen.Playing {
             UpdateMenuUi(ui, world, windowWidth, windowHeight, hasWindow, mouseX, mouseY, mouseDown, rightDown)
@@ -557,7 +577,19 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             return
         }
         // So it has while she is brought back to town after a fall.
-        if hasWindow && UpdateResurrection(ui, world, windowWidth, windowHeight) {
+        if hasWindow && !Royale.Active && UpdateResurrection(ui, world, windowWidth, windowHeight) {
+            MouseHeld = mouseDown
+            RightMouseHeld = rightDown
+            return
+        }
+        // The winner's portrait uses a close lens. As in the story close-ups,
+        // put the 3D HUD away and leave the result ribbon in screen space.
+        if hasWindow && VictorySeconds > 0.0 {
+            Globes.Stow(world)
+            HudVoxels.Stow(world)
+            ui.SetVisible("fps", false)
+            int grid = ui.ScaleFor(windowWidth, windowHeight)
+            DrawRoyaleHud(ui, windowWidth / grid, windowHeight / grid)
             MouseHeld = mouseDown
             RightMouseHeld = rightDown
             return
@@ -569,12 +601,14 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if hasWindow {
             scale = ui.ScaleFor(windowWidth, windowHeight)
             Globes.Anchor(world, windowWidth, windowHeight)
+            Actions.FixedKit = Royale.Active
             Actions.RunesLocked = !RunesUnlocked()
             Actions.HealthRight = Globes.HealthRight
             Actions.CoveredLeft = StatsScreen.Open || Passives.Open || Runes.Open || QuestLog.Open || Shop.Open || Stash.Open ? (HellfeatherInventoryScreen.Margin + HellfeatherInventoryArt.PanelWidth) * scale | 0
             int clearWidth = Inventory.Open ? HellfeatherInventoryArt.PanelLeft(windowWidth, scale, true) * scale | windowWidth
             Actions.Place(ui, windowWidth, windowHeight, clearWidth)
             PlaceWindows(windowWidth, windowHeight, scale)
+            if GameNetRole == QuaxelNetRole.Client { Friends.PlacePanel(windowWidth, windowHeight, scale) }
             owner = WindowAt(mouseX, mouseY)
             bool panelsFree = owner == HellfeatherWindow.None && !Inventory.Captures(mouseX, mouseY) && !Actions.Captures(mouseX, mouseY)
             HellfeatherHudMask mask = HudMask(ui, windowWidth, windowHeight)
@@ -584,31 +618,34 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             DrawChalkYardUi(ui, world, windowWidth, windowHeight)
             Ground.DrawLabels(ui, world, CameraNode, PlayerPlace.Position, windowWidth, windowHeight, mouseX, mouseY, panelsFree)
             // Other players' names above the world labels, under every panel.
-            if GameNetRole == QuaxelNetRole.Client { OnlineClientDrawNamePlates(ui, world, windowWidth, windowHeight) }
+        if GameNetRole == QuaxelNetRole.Client { OnlineClientDrawNamePlates(ui, world, windowWidth, windowHeight) }
+        if PlayerPlaced && PlayerHealth > 0 { RoastTally(ui, world, PlayerNode, Inventory.Items.RoastCount(), windowWidth, windowHeight) }
             // An item's title wins over the person behind it.
             if Ground.Hovered >= 0 { People.Hovered = -1 }
             DrawAimLines(ui, world, windowWidth, windowHeight)
+            if Royale.Active { DrawRoyaleTreasure(ui, world, windowWidth, windowHeight, mouseX, mouseY, panelsFree) }
             DrawAutoMap(ui, world, windowWidth, windowHeight)
-            DrawEnemyPlate(ui, world, windowWidth, windowHeight, mouseX, mouseY, panelsFree && Ground.Hovered < 0 && People.Hovered < 0)
+            DrawEnemyPlate(ui, world, windowWidth, windowHeight, mouseX, mouseY, panelsFree && Ground.Hovered < 0 && People.Hovered < 0 && !(Royale.Active && AutoMap.Open))
         }
-        if owner == HellfeatherWindow.Talk || owner == HellfeatherWindow.Waypoint || owner == HellfeatherWindow.Reward || owner == HellfeatherWindow.QuayBoard || owner == HellfeatherWindow.Console {
+        if owner == HellfeatherWindow.Talk || owner == HellfeatherWindow.Waypoint || owner == HellfeatherWindow.Reward || owner == HellfeatherWindow.QuayBoard || owner == HellfeatherWindow.Console || owner == HellfeatherWindow.Friends {
             MouseHeld = mouseDown
             RightMouseHeld = rightDown
         } else {
             ClickWorld(world, mouseX, mouseY, mouseDown)
-            SampleRightClick(mouseX, mouseY, rightDown)
+            if RoyaleMouseBusy() { RightMouseHeld = rightDown }
+            else { SampleRightClick(mouseX, mouseY, rightDown) }
         }
         if hasWindow {
             // Only the front window sees the pointer. All windows still see
             // button releases so a held press can't start again underneath.
-            int [13] pointerX
+            int [14] pointerX
             for layer : HellfeatherWindow { pointerX[layer] = owner == layer ? mouseX | -windowWidth }
             Globes.DrawValues(ui, windowWidth, windowHeight, PlayerHealth, PlayerMana)
             int hudMouseX = Actions.Captures(mouseX, mouseY) ? -windowWidth | pointerX[HellfeatherWindow.None]
             DrawStatusColumn(ui, world, windowWidth, windowHeight, hudMouseX, mouseY)
             DrawSummonColumn(ui, windowWidth, windowHeight, hudMouseX, mouseY)
             Actions.ExperienceShare = Passives.Level.Share()
-            Actions.UnspentPoints = Passives.Open ? 0 | Passives.Points()
+            Actions.UnspentPoints = Passives.Open || Royale.Active ? 0 | Passives.Points()
             Actions.Clock = (float)((double)StepsSimulated * Quaxel.FixedDeltaSeconds())
             Actions.ComboState = Combo
             Actions.Basic = HellfeatherBasic.Of(Inventory.Items.Equipped[HellfeatherSlot.MainHand])
@@ -626,7 +663,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 QuayBoard.Update(ui, windowWidth, windowHeight, pointerX[HellfeatherWindow.QuayBoard], mouseY, mouseDown)
                 if QuayBoard.ChosenAct >= 0 { JoinActCircleFromBoard(world, QuayBoard.ChosenAct) }
             }
-            DrawTutorial(ui, world, windowWidth, windowHeight)
+            if !Royale.Active { DrawTutorial(ui, world, windowWidth, windowHeight) }
             Banner.Draw(ui, windowWidth, windowHeight)
             Fanfare.Draw(ui, windowWidth, windowHeight)
             // A copy, since the game's own fields cannot be lent by reference.
@@ -636,7 +673,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             if !StatsScreen.Open && !Passives.Open && !Runes.Open && !QuestLog.Open && !Shop.Open && !Stash.Open { HellfeatherZoneNames.Draw(ui, ZoneName()) }
             if Actions.PortalRequest {
                 Actions.PortalRequest = false
-                OpenPortal(world)
+                if !Royale.Active { OpenPortal(world) }
             }
             // Before the inventory, which draws the item on the cursor over every panel.
             HellfeatherTooltip.Begin(windowWidth / scale, windowHeight / scale)
@@ -657,6 +694,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             HellfeatherQuests progress = Quests
             QuestLog.Update(ui, windowWidth, windowHeight, pointerX[HellfeatherWindow.Quests], mouseY, mouseDown, progress)
             // The board and the bag share the cursor's item.
+            Runes.MatchBoard = Royale.Active
             Runes.Level = Passives.Level.Level
             Runes.Held = Inventory.Items.Held
             Runes.HeldStone = Inventory.Items.HeldMods.Rune
@@ -679,6 +717,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             // The held item follows the physical cursor across windows.
             Inventory.PointerBlocked = owner != HellfeatherWindow.Inventory
             Inventory.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown)
+            if Runes.MatchBoard && Runes.Open { Inventory.DrawHeld(ui, mouseX / scale, mouseY / scale) }
             HellfeatherTooltip.Finish(ui)
             TakePanelItemLogs()
             if Inventory.IdentifiedRequest {
@@ -691,22 +730,25 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 ToggleHudPanel((HellfeatherHudPanel)Actions.PanelRequest)
                 Actions.PanelRequest = -1
             }
-            // Without the bag beside it the board has nowhere to put a lifted rune.
-            if !Inventory.Open { Runes.Open = false }
+            // The island board can stow a lifted rune in its own sockets.
+            if !Inventory.Open && !Runes.MatchBoard { Runes.Open = false }
             SyncShop(world)
             SyncChest(world)
             // An item the bag had no room for when the panel closed goes on the ground.
-            if !Inventory.Open { DropHeld(world) }
+            if !Inventory.Open && !Royale.Active { DropHeld(world) }
             // Last of the windows, so the action bar and the panels never draw over it.
             WaypointWindow.Update(ui, windowWidth, windowHeight, pointerX[HellfeatherWindow.Waypoint], mouseY, mouseDown)
             ApplyWaypointChoice(world)
             CursorSound()
             HudVoxels.Anchor(world, windowWidth, windowHeight, Actions.BarLeft, Actions.BarTop, Actions.BarScale)
-            if PlayerHealth <= 0 { HellfeatherDeathScreen.Draw(ui, windowWidth, windowHeight, FallenSeconds, RevivesInTown() ? ReviveTownName() | "") }
+            if ScoreVisible() { AnchorScore(world, windowWidth, windowHeight, scale) }
+            if Royale.Active { DrawRoyaleHud(ui, windowWidth / scale, windowHeight / scale) }
+            if PlayerHealth <= 0 && !Royale.Active { HellfeatherDeathScreen.Draw(ui, windowWidth, windowHeight, FallenSeconds, RevivesInTown() ? ReviveTownName() | "") }
             Console.Draw(ui, windowWidth, windowHeight)
             // The chat and party roster are gameplay HUD. F10 only toggles diagnostics.
             if GameNetRole == QuaxelNetRole.Client || (ShowNetOverlay && ForceShowNetOverlay) {
                 OnlineClientDrawOverlay(ui, windowWidth, windowHeight)
+                OnlineFriends(ui, windowWidth, windowHeight, pointerX[HellfeatherWindow.Friends], mouseY, mouseDown)
             }
         }
         // The open panel or command line covers the corner the counter sits in.

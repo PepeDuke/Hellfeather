@@ -1,0 +1,166 @@
+BattleIsland
+#{
+    // Distance to another combatant while laying out the opening seats.
+    -float Apart(vec3 a, vec3 b) { return Math.Hypot(a.X - b.X, a.Z - b.Z) }
+}
+T{
+    BattleIslandHasOneFairStartPerSeat()
+    {
+        T.AreEqual((int)BattleIsland.Starts.Len, HellfeatherRoyale.Contestants)
+        T.AreEqual((int)(BattleIsland.Starts.Len + BattleIsland.Stores.Len), BattleIsland.ChestCount)
+        T.AreEqual((int)BattleIsland.Sites.Len, BattleIsland.LandmarkCount)
+        for i : 0; i < HellfeatherRoyale.Contestants; i++ {
+            vec3 p = BattleIsland.Spawn(i)
+            T.IsTrue(BattleIsland.OnLand(p.X, p.Z))
+            T.IsFalse(BattleIsland.Rare(i))
+            T.IsTrue(BattleIsland.Apart(p, BattleIsland.Chest(i)) < 4.0)
+            for j : 0; j < i; j++ {
+                T.IsTrue(BattleIsland.Apart(p, BattleIsland.Spawn(j)) > 12.0)
+            }
+        }
+        int [5] rare
+        for i : 0; i < BattleIsland.ChestCount; i++ {
+            vec3 p = BattleIsland.Chest(i)
+            T.IsTrue(BattleIsland.OnLand(p.X, p.Z))
+            if BattleIsland.Rare(i) { rare[BattleIsland.ZoneAt(p.X, p.Z)]++ }
+            for j : 0; j < i; j++ {
+                T.IsTrue(BattleIsland.Apart(p, BattleIsland.Chest(j)) > 3.0)
+            }
+        }
+        for i : 0; i < BattleIsland.ZoneCount; i++ {
+            vec3 p = BattleIsland.ZoneCenter(i)
+            T.AreEqual(BattleIsland.ZoneAt(p.X, p.Z), i)
+            T.AreEqual(rare[i], 4)
+        }
+    }
+
+    BattleIslandStreamsAllSeatsAndKeepsChestEdits()
+    {
+        QuaxelWorld world()
+        HellfeatherSim game()
+        game.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(game.PrepareSim(world))
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.BattleRoyale, BattleIsland.Center(), false))
+        T.AreEqual((int)game.Enemies.Len, 40)
+        int unique = 0
+        for enemy : game.Enemies {
+            if game.Spawner.Table.Kinds[enemy.Kind].Rank == HellfeatherEnemyRank.Unique { unique++ }
+        }
+        T.AreEqual(unique, BattleIsland.ZoneCount)
+        for i : 0; i < HellfeatherRoyale.Contestants; i++ {
+            game.Terrain.AddServerView(BattleIsland.Spawn(i))
+        }
+        game.Terrain.ForceRadius = 1
+        for i : 0; i < HellfeatherRoyale.Contestants; i++ {
+            vec3 p = BattleIsland.Spawn(i)
+            T.IsTrue(game.Terrain.Stream(world, p, 0))
+        }
+        float radius = game.PlayerRadius()
+        for enemy : game.Enemies { T.IsFalse(game.Terrain.CircleBlocked(enemy.Home.X, enemy.Home.Z, enemy.Radius)) }
+        for i : 0; i < HellfeatherRoyale.Contestants; i++ {
+            vec3 p = BattleIsland.Spawn(i)
+            T.IsTrue(game.Terrain.IsReady(p))
+            T.IsFalse(game.Terrain.CircleBlocked(p.X, p.Z, radius))
+            vec3 box = BattleIsland.Chest(i)
+            vec3 at = box + Math.Normalize(p - box) * 1.6
+            T.IsTrue(game.LineOpen(p, at, radius))
+            for enemy : game.Enemies {
+                T.IsTrue(BattleIsland.Apart(p, enemy.Home) > enemy.Notice)
+            }
+        }
+        for i : 0; i < BattleIsland.ChestCount; i++ {
+            vec3 p = BattleIsland.Chest(i)
+            T.AreEqual(game.Terrain.ChestIndex(game.Terrain.ChestPlacement(i)), i)
+            T.IsTrue(game.Terrain.CircleBlocked(p.X, p.Z, radius))
+            int approaches = 0
+            for n : 0...7 {
+                float a = (float)n * 0.785398
+                vec3 at = p + vec3(Math.Cos(a) * 1.6, 0.0, Math.Sin(a) * 1.6)
+                if game.Terrain.CircleBlocked(at.X, at.Z, radius) { continue }
+                if !BattleIsland.Rare(i) || game.ReachableGilded(at) == i { approaches++ }
+            }
+            T.IsTrue(approaches >= 3)
+        }
+        // The major sites that the map advertises must actually be present.
+        for i : 0; i < BattleIsland.LandmarkCount; i++ {
+            vec3 point = BattleIsland.Landmark(i)
+            bool placed = false
+            for j : BattleIsland.ChestCount; j < game.Terrain.Placements.Len; j++ {
+                if BattleIsland.Apart(point, game.Terrain.PlacementPosition(j)) <= 0.125 { placed = true }
+            }
+            T.IsTrue(placed)
+        }
+        // Swing through both kinds of box with the same weapon. Only the
+        // common box reports the first break, with the original caster.
+        int rare = BattleIsland.FirstRare
+        HellfeatherInventory items
+        HellfeatherActionSlots slots
+        HellfeatherRuneBoard board
+        HellfeatherRoyale.Equip(items, slots, board)
+        int power = items.Stats().BreakPower()
+        vec3 aim = vec3(0.0, 0.0, 1.0)
+        for i : 0...1 {
+            vec3 box = game.Terrain.ChestPosition(i == 0 ? rare | 3)
+            vec3 from = box - aim * 1.6
+            from.Y = game.Terrain.GroundY(from.X, from.Z) + radius
+            QuaxelBreakRequest req = HellfeatherBreakTable.MakeBasicSwing(HellfeatherWeaponCategory.Axe, power, from, aim, 2.2)
+            game.ApplyCasterBreak(world, req, (uint32)27, (uint8)1)
+            T.AreEqual((int)game.BrokenChests.Len, i)
+        }
+        T.AreEqual(game.BrokenChests[0].Index, 3)
+        T.AreEqual((int)game.BrokenChests[0].Source, 27)
+        T.IsTrue(game.Terrain.OpenIslandChest(world, 3))
+        T.IsFalse(game.Terrain.Placements[game.Terrain.ChestPlacement(rare)].Chipped)
+        // A strike above the brass bands can chip the model without
+        // releasing the load. A blow to the bearing section tips it.
+        game.InCoopInstance = true
+        game.Royale.Active = true
+        for i : 0; i < BattleIsland.FallCount; i++ {
+            int post = game.Terrain.FallPlacement(i)
+            T.IsTrue(post >= 0)
+            T.IsFalse(game.Terrain.FallReady(world, i))
+            vec3 anchor = game.Terrain.PlacementPosition(post)
+            vec3 from = anchor - aim * 1.8
+            from.Y = game.Terrain.GroundY(from.X, from.Z) + radius
+            T.IsFalse(game.Terrain.CircleBlocked(from.X, from.Z, radius))
+            QuaxelBreakRequest high = HellfeatherBreakTable.MakeBasicSwing(HellfeatherWeaponCategory.Axe, power, from + vec3(0.0, 1.65, 0.0), aim, 2.2)
+            game.ApplyCasterBreak(world, high, (uint32)33, (uint8)1)
+            T.IsTrue(game.Terrain.Placements[post].Chipped)
+            T.AreEqual((int)game.Royale.FallAge[i], 0)
+            QuaxelBreakRequest low = HellfeatherBreakTable.MakeBasicSwing(HellfeatherWeaponCategory.Axe, power, from, aim, 2.2)
+            game.ApplyCasterBreak(world, low, (uint32)33, (uint8)2)
+            T.AreEqual((int)game.Royale.FallAge[i], 1)
+            T.IsTrue(game.Terrain.Placements[post].Destroyed)
+            T.IsTrue(game.Royale.FallDirection(i).Dot(aim) > 0.99)
+        }
+        game.InCoopInstance = false
+        game.Royale.Active = false
+        game.Terrain.ClearServerViews()
+        vec3 home = BattleIsland.Center()
+        T.IsTrue(game.Terrain.Stream(world, BattleIsland.Spawn(22), 0))
+        vec3 far = BattleIsland.Spawn(0)
+        T.IsFalse(game.Terrain.PlacementResident(game.Terrain.ChestPlacement(0)))
+        T.IsTrue(game.Terrain.OpenIslandChest(world, 0))
+        T.IsTrue(game.Terrain.OpenIslandChest(world, rare))
+        T.IsTrue(game.Terrain.Stream(world, far, 0))
+        vec3 broken = BattleIsland.Chest(0)
+        T.IsFalse(game.Terrain.CircleBlocked(broken.X, broken.Z, radius))
+        T.IsTrue(game.Terrain.Stream(world, home, 0))
+        T.IsTrue(game.Terrain.OpenIslandChest(world, rare))
+        int p = game.Terrain.ChestPlacement(rare)
+        T.IsTrue(game.Terrain.Placements[p].Chipped)
+        int opened = game.Terrain.ShownVolumeOf(p)
+        int sealed = game.Terrain.ShownVolumeOf(game.Terrain.ChestPlacement(rare + 1))
+        T.AreEqual(game.Terrain.VoxelOf(world, opened, 11, 17, 7), -1)
+        T.IsTrue(game.Terrain.VoxelOf(world, sealed, 11, 17, 7) >= 0)
+        T.IsTrue(game.Terrain.VoxelOf(world, opened, 11, 0, 7) >= 0)
+        // A subsequent contest has neither the previous loot state nor a
+        // second set of old, sleeping encounters.
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.OrrasCrossing, HellfeatherRealm.CrossingCenter(), false))
+        T.AreEqual(game.Terrain.ChestIndex(0), -1)
+        T.IsFalse(game.Terrain.OpenIslandChest(world, 0))
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.BattleRoyale, far, false))
+        T.IsTrue(game.Terrain.CircleBlocked(broken.X, broken.Z, radius))
+        T.AreEqual((int)game.Enemies.Len, 40)
+    }
+}

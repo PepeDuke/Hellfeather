@@ -1,0 +1,263 @@
+// A complete arena view fits in one GameState datagram even when all
+// 49 opponents are nearby. Repeating the chest mask heals packet loss.
+HellfeatherActorView
+#{
+    #int Arena = 2
+    #int Queue = 3
+
+    bool WriteQueue(int count, float left, QuaxelGameDatagram& packet)
+    {
+        QuaxelPacketWriter w
+        w.WriteU8((uint8)Version)
+        w.WriteU8((uint8)Queue)
+        w.WriteU8((uint8)count)
+        w.WriteU16(Centis(left))
+        packet.Kind = QuaxelPacketKind.GameState
+        return packet.Put(w.Data, w.Length)
+    }
+
+    bool ReadQueue(QuaxelGameDatagram& packet, HellfeatherRoyale& view)
+    {
+        if packet.Length != 5 { return false }
+        QuaxelPacketReader r
+        r.Begin(packet.Length)
+        if r.ReadU8(packet.Data) != (uint8)Version || r.ReadU8(packet.Data) != (uint8)Queue { return false }
+        view.Queued = (int)r.ReadU8(packet.Data)
+        view.QueueSeconds = Uncentis(r.ReadU16(packet.Data))
+        return true
+    }
+
+    bool WriteArena(uint32 stream, HellfeatherRoyale& view, HellfeatherRivals& others, QuaxelGameDatagram& packet)
+    {
+        if others.Nearby < 0 || others.Nearby >= HellfeatherRoyale.Contestants { return false }
+        QuaxelPacketWriter w
+        w.WriteU8((uint8)Version)
+        w.WriteU8((uint8)Arena)
+        w.WriteU32(stream)
+        w.WriteU32(view.Tick)
+        w.WriteU8((uint8)view.Alive)
+        w.WriteU8((uint8)view.Phase)
+        w.WriteU8((uint8)view.Flight)
+        w.WriteU16(Centis(view.FlightHeight))
+        w.WriteU16(Centis(view.RavenSeconds))
+        w.WriteU16(QuaxelPlayerCommand.QuantizeYaw(Math.Atan2(view.RavenForward.X, view.RavenForward.Z)))
+        w.WriteU16(Centis(view.Seconds))
+        w.WriteU8((uint8)((view.Closing ? 1 | 0) + (view.Finished ? 2 | 0) + (view.RareLoot ? 4 | 0) + (view.HasFireball ? 8 | 0) + (view.Grouped ? 16 | 0) + (view.Spectating != (uint32)0 ? 32 | 0)))
+        if view.Spectating != (uint32)0 { w.WriteU32(view.Spectating) }
+        WriteSpot(w, view.Center)
+        WriteSpot(w, view.NextCenter)
+        w.WriteU16(Centis(view.Radius))
+        w.WriteU16(Centis(view.NextRadius))
+        w.WriteU8((uint8)view.Place)
+        w.WriteU8((uint8)view.Kills)
+        w.WriteU8((uint8)view.Power)
+        w.WriteU8((uint8)view.Guard)
+        w.WriteU8((uint8)view.MaxHealth)
+        w.WriteU8((uint8)view.Mana)
+        w.WriteU8((uint8)Centis(view.Unlock))
+        w.WriteU16(Centis(view.LootSeconds))
+        w.WriteU8((uint8)view.LootPower)
+        w.WriteU8((uint8)view.LootGuard)
+        w.WriteU8((uint8)view.LootHeal)
+        w.WriteU8((uint8)view.LootSource)
+        w.WriteU8((uint8)view.DuckHealth)
+        WriteSpot(w, view.DuckAt)
+        w.WriteU8((uint8)view.Drop)
+        w.WriteU8((uint8)view.DropHealth)
+        w.WriteU16(Centis(view.DropSeconds))
+        WriteSpot(w, view.DropAt)
+        w.WriteU16(view.RuneSeq)
+        w.WriteU8((uint8)(view.CleaveCell + 1))
+        w.WriteU8((uint8)(view.FireCell + 1))
+        // A whole tree or pillar only falls once. Repeat the angle and
+        // elapsed ticks, including settled objects, so loss heals itself.
+        for i : 0; i < view.FallAge.Len; i++ {
+            w.WriteU8(view.FallAge[i])
+            w.WriteU8(view.FallYaw[i])
+        }
+        for start : 0; start < view.Chests.Len; start += 8 {
+            int bits = 0
+            for b : 0; b < 8 && start + b < view.Chests.Len; b++ {
+                if view.Chests[start + b] { bits |= 1 << b }
+            }
+            w.WriteU8((uint8)bits)
+        }
+        w.WriteU8((uint8)others.Nearby)
+        for i : 0; i < others.Nearby; i++ {
+            rival : others.Rivals[i]
+            w.WriteU32(rival.NetId)
+            // Centimetres relative to the island, not the distant world origin.
+            vec3 p = rival.Pose.Position - BattleIsland.Center()
+            w.WriteI16((int16)(int)Math.Round(p.X * 100.0))
+            w.WriteI16((int16)(int)Math.Round(p.Y * 100.0))
+            w.WriteI16((int16)(int)Math.Round(p.Z * 100.0))
+            w.WriteI16(Millis(rival.Pose.Velocity.X))
+            w.WriteI16(Millis(rival.Pose.Velocity.Z))
+            w.WriteU16(rival.Pose.Yaw)
+            // Health is capped at 100. Use the high bit for this viewer's alliance.
+            w.WriteU8((uint8)(rival.Health | (rival.Ally ? 128 | 0)))
+            // Every seat uses the same base kit and health cap. Guard
+            // and power never change that cap, so it travels once above.
+            w.WriteU8(rival.Buttons)
+            w.WriteU8((uint8)((int)rival.Age | (rival.Flight << 6)))
+        }
+        packet.Kind = QuaxelPacketKind.GameState
+        return !w.Overflow && packet.Put(w.Data, w.Length)
+    }
+
+    bool ReadArena(QuaxelGameDatagram& packet, uint32 stream, HellfeatherRoyale& view, HellfeatherRivals& others)
+    {
+        QuaxelPacketReader r
+        r.Begin(packet.Length)
+        if r.ReadU8(packet.Data) != (uint8)Version || r.ReadU8(packet.Data) != (uint8)Arena { return false }
+        if r.ReadU32(packet.Data) != stream { return false }
+        HellfeatherRoyale next
+        next.Tick = r.ReadU32(packet.Data)
+        if next.Tick <= view.Tick { return false }
+        next.Active = true
+        next.Alive = (int)r.ReadU8(packet.Data)
+        next.Phase = (int)r.ReadU8(packet.Data)
+        next.Flight = (int)r.ReadU8(packet.Data)
+        next.FlightHeight = Uncentis(r.ReadU16(packet.Data))
+        next.RavenSeconds = Uncentis(r.ReadU16(packet.Data))
+        if next.Flight > 3 || next.RavenSeconds > HellfeatherRoyale.RavenDuration { return false }
+        float heading = QuaxelPlayerCommand.UnquantizeYaw(r.ReadU16(packet.Data))
+        next.RavenForward = vec3(Math.Sin(heading), 0.0, Math.Cos(heading))
+        next.Seconds = Uncentis(r.ReadU16(packet.Data))
+        int flags = (int)r.ReadU8(packet.Data)
+        next.Closing = (flags & 1) != 0
+        next.Finished = (flags & 2) != 0
+        next.RareLoot = (flags & 4) != 0
+        next.HasFireball = (flags & 8) != 0
+        next.Grouped = (flags & 16) != 0
+        if (flags & 32) != 0 { next.Spectating = r.ReadU32(packet.Data) }
+        next.Center = ReadSpot(r, packet.Data)
+        next.NextCenter = ReadSpot(r, packet.Data)
+        next.Radius = Uncentis(r.ReadU16(packet.Data))
+        next.NextRadius = Uncentis(r.ReadU16(packet.Data))
+        next.Place = (int)r.ReadU8(packet.Data)
+        next.Kills = (int)r.ReadU8(packet.Data)
+        next.Power = (int)r.ReadU8(packet.Data)
+        next.Guard = (int)r.ReadU8(packet.Data)
+        next.MaxHealth = (int)r.ReadU8(packet.Data)
+        next.Mana = (int)r.ReadU8(packet.Data)
+        next.Unlock = Uncentis((uint16)r.ReadU8(packet.Data))
+        next.LootSeconds = Uncentis(r.ReadU16(packet.Data))
+        next.LootPower = (int)r.ReadU8(packet.Data)
+        next.LootGuard = (int)r.ReadU8(packet.Data)
+        next.LootHeal = (int)r.ReadU8(packet.Data)
+        next.LootSource = (int)r.ReadU8(packet.Data)
+        next.DuckHealth = (int)r.ReadU8(packet.Data)
+        next.DuckAt = ReadSpot(r, packet.Data)
+        next.Drop = (int)r.ReadU8(packet.Data)
+        next.DropHealth = (int)r.ReadU8(packet.Data)
+        next.DropSeconds = Uncentis(r.ReadU16(packet.Data))
+        next.DropAt = ReadSpot(r, packet.Data)
+        next.RuneSeq = r.ReadU16(packet.Data)
+        next.CleaveCell = (int)r.ReadU8(packet.Data) - 1
+        next.FireCell = (int)r.ReadU8(packet.Data) - 1
+        for i : 0; i < next.FallAge.Len; i++ {
+            next.FallAge[i] = r.ReadU8(packet.Data)
+            next.FallYaw[i] = r.ReadU8(packet.Data)
+        }
+        for start : 0; start < next.Chests.Len; start += 8 {
+            int bits = (int)r.ReadU8(packet.Data)
+            for b : 0; b < 8 && start + b < next.Chests.Len; b++ {
+                next.Chests[start + b] = (bits & (1 << b)) != 0
+            }
+        }
+        HellfeatherRivals peers
+        peers.Nearby = (int)r.ReadU8(packet.Data)
+        if peers.Nearby >= HellfeatherRoyale.Contestants || next.Alive > HellfeatherRoyale.Contestants { return false }
+        for i : 0; i < peers.Nearby; i++ {
+            HellfeatherRival rival
+            rival.NetId = r.ReadU32(packet.Data)
+            float x = (float)r.ReadI16(packet.Data) * 0.01
+            float y = (float)r.ReadI16(packet.Data) * 0.01
+            float z = (float)r.ReadI16(packet.Data) * 0.01
+            rival.Pose.Position = BattleIsland.Center() + vec3(x, y, z)
+            rival.Pose.Velocity.X = (float)r.ReadI16(packet.Data) * 0.001
+            rival.Pose.Velocity.Z = (float)r.ReadI16(packet.Data) * 0.001
+            rival.Pose.Yaw = r.ReadU16(packet.Data)
+            int hp = (int)r.ReadU8(packet.Data)
+            rival.Health = hp & 127
+            rival.Ally = (hp & 128) != 0
+            rival.MaxHealth = next.MaxHealth
+            rival.Buttons = r.ReadU8(packet.Data)
+            int pose = (int)r.ReadU8(packet.Data)
+            rival.Age = (uint8)(pose & 63)
+            rival.Flight = pose >> 6
+            peers.Rivals[i] = rival
+        }
+        if next.Spectating != (uint32)0 {
+            int watched = peers.Find(next.Spectating)
+            if !next.Grouped || watched < 0 || !peers.Rivals[watched].Ally { return false }
+            next.SpectatorAt = peers.Rivals[watched].Pose.Position
+        }
+        if r.Failed || r.Cursor != packet.Length { return false }
+        view = next
+        others = peers
+        return true
+    }
+}
+T{
+    RoyaleViewFitsFullLobbyAndRejectsLateOrTruncatedPackets()
+    {
+        HellfeatherRoyale view
+        view.Tick = (uint32)30
+        HellfeatherRivals others
+        others.Nearby = HellfeatherRoyale.Contestants - 1
+        view.Chests[99] = true
+        view.FallAge[15] = (uint8)255
+        view.FallYaw[15] = (uint8)167
+        view.Flight = 2
+        view.FlightHeight = 17.3
+        view.RavenSeconds = 13.2
+        view.RavenForward = vec3(-1.0, 0.0, 0.0)
+        view.HasFireball = true
+        view.Grouped = true
+        view.Spectating = (uint32)49
+        others.Rivals[48].Ally = true
+        view.DuckAt = BattleIsland.Center() + vec3(4.0, 1.0, 0.0)
+        view.DuckHealth = HellfeatherRoyale.DuckLife
+        view.Drop = 1
+        view.DropSeconds = 6.85
+        view.DropAt = BattleIsland.Center() + vec3(20.0, 2.0, 12.0)
+        view.NextRadius = 11.32
+        view.NextCenter = BattleIsland.Center() + vec3(5.5, 0.0, -12.0)
+        for i : 0; i < others.Nearby; i++ {
+            others.Rivals[i].NetId = (uint32)(i + 1)
+            others.Rivals[i].Pose.Position = view.NextCenter
+            others.Rivals[i].Health = 17 + i
+        }
+        QuaxelGameDatagram packet
+        T.IsTrue(HellfeatherActorView.WriteArena((uint32)7, view, others, packet))
+        T.IsTrue(packet.Length <= QuaxelGameDatagram.MaxPayload)
+        HellfeatherRoyale heard
+        HellfeatherRivals peers
+        T.IsFalse(HellfeatherActorView.ReadArena(packet, (uint32)8, heard, peers))
+        packet.Length--
+        T.IsFalse(HellfeatherActorView.ReadArena(packet, (uint32)7, heard, peers))
+        packet.Length++
+        T.IsTrue(HellfeatherActorView.ReadArena(packet, (uint32)7, heard, peers))
+        T.AreEqual(peers.RivalHealth((uint32)49), 65)
+        T.IsTrue(heard.Grouped && peers.Rivals[48].Ally && !peers.Rivals[0].Ally)
+        T.AreEqual(heard.Spectating, (uint32)49)
+        T.AreEqual(peers.Rivals[0].MaxHealth, view.MaxHealth)
+        T.IsTrue(heard.NextRadius (0.01)== 11.32)
+        T.IsTrue(peers.Rivals[0].Pose.Position.X (0.02)== view.NextCenter.X)
+        T.IsTrue(heard.Chests[99])
+        T.AreEqual(heard.Flight, 2)
+        T.IsTrue(heard.FlightHeight (0.01)== 17.3)
+        T.IsTrue(heard.RavenAt() (0.02)== view.RavenAt())
+        T.IsTrue(heard.HasFireball)
+        T.AreEqual(heard.DuckHealth, HellfeatherRoyale.DuckLife)
+        T.IsTrue(heard.DuckAt (0.01)== view.DuckAt)
+        T.AreEqual(heard.Drop, 1)
+        T.IsTrue(heard.DropSeconds (0.01)== 6.85)
+        T.IsTrue(heard.DropAt (0.01)== view.DropAt)
+        T.AreEqual((int)heard.FallAge[15], 255)
+        T.AreEqual((int)heard.FallYaw[15], 167)
+        T.IsFalse(HellfeatherActorView.ReadArena(packet, (uint32)7, heard, peers))
+    }
+}

@@ -1,0 +1,154 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    // A hold begins only on a press on the model or its caption. Once caught,
+    // the pointer may move off the box. Recheck reach and cover every tick.
+    -int GildedHover = -1
+    -int GildedTarget = -1
+    -double RivalClaimUntil
+
+    -bool RoyaleMouseBusy() { return Royale.Active && (AutoMap.Open || Inventory.Items.Held != HellfeatherItems.None || GildedTarget >= 0 || !Royale.Playing()) }
+
+    -StepRoyaleHold(bool held)
+    {
+        if GildedTarget >= 0 && held && RoyaleHolding && Royale.Chests[GildedTarget] && !(Royale.RareLoot && Royale.LootSeconds > 0.0) {
+            RivalClaimUntil = (double)StepsSimulated * Quaxel.FixedDeltaSeconds() + 1.8
+        }
+        RoyaleHolding = held && GildedTarget >= 0 && Royale.Playing() && !PlayerHeld() && !AutoMap.Open && !Console.Open && ReachableGilded(PlayerPlace.Position) == GildedTarget
+        if !RoyaleHolding { GildedTarget = -1 }
+    }
+
+    -DrawRoyaleTreasure(QuaxelUi& ui, QuaxelWorld& world, int width, int height, int mouseX, int mouseY, bool panelsFree)
+    {
+        GildedHover = -1
+        if !Royale.Playing() || AutoMap.Open { return }
+        int index = ReachableGilded(PlayerPlace.Position)
+        if index < 0 { return }
+        vec3 p = Terrain.ChestPosition(index) + vec3(0.0, 0.5, 0.0)
+        int x = 0
+        int y = 0
+        if !ShotWorldToScreen(world, p, width, height, x, y) { return }
+        int scale = ui.ScaleFor(width, height)
+        int mx = mouseX / scale
+        int my = mouseY / scale
+        int sx = x / scale
+        int sy = y / scale
+        // At different viewport shapes the model can span a different number
+        // of UI pixels. Project its long diagonal rather than the label's width.
+        QuaxelCamera camera = world.GetCamera(CameraNode)
+        camera.UpdateBounds(width, height)
+        int half = Math.Max(5, (int)Math.Ceil(0.9 * (float)width / (2.0 * (float)scale * camera.BoundsHalfWidth)))
+        string label = RoyaleHolding ? "Unlocking..." | "Gilded chest  -  Hold LMB"
+        int w = QuaxelCompactFont.Width(label) + 10
+        int left = sx - w / 2
+        int top = sy - half - 15
+        bool model = Math.Abs(sx - mx) <= half && Math.Abs(sy - my) <= half
+        bool caption = mx >= left && mx < left + w && my >= top && my < top + 13
+        if panelsFree && (model || caption) { GildedHover = index }
+        bool lit = GildedHover >= 0 || RoyaleHolding
+        ui.OverlayRect(left, top, w, 13, 0xEC20141A)
+        ui.OverlayCompactText(left + 5, top + 2, label, lit ? 0xFFFFEEB8 | 0xFFEAB95D)
+        ui.OverlayRect(left + 2, top + 10, w - 4, 1, lit ? 0xFFB36C36 | 0xFF70513B)
+        // The server alone fills the bar and grants the contents.
+        if RoyaleHolding {
+            int fill = (int)Math.Round((float)(w - 4) * Math.Clamp(Royale.Unlock, 0.0, 1.0))
+            ui.OverlayRect(left + 2, top + 9, fill, 2, 0xFFFFDE77)
+        }
+    }
+}
+T{
+    RoyaleKitAllowsRuneMovesAndBlocksBagSkillChangesAndSaves()
+    {
+        HellfeatherGame game()
+        game.Royale.Active = true
+        T.IsTrue(game.RunesUnlocked())
+        T.IsFalse(game.SaveCharacter())
+        game.Runes.Stock()
+        game.ToggleHudPanel(HellfeatherHudPanel.Inventory)
+        game.ToggleHudPanel(HellfeatherHudPanel.Runes)
+        T.IsFalse(game.Inventory.Open)
+        T.IsTrue(game.Runes.Open)
+        game.Actions.FixedKit = true
+        QuaxelUi ui()
+        game.ConfigureUi(ui)
+        game.Runes.MatchBoard = true
+        game.Runes.Update(ui, 960, 540, 0, 0, false)
+        int cx = (game.Runes.PanelLeft + HellfeatherRuneArt.BoardX + 4 * HellfeatherInventoryArt.Cell + 4) * 2
+        int cy = (game.Runes.PanelTop + HellfeatherRuneArt.BoardY + 4 * HellfeatherInventoryArt.Cell + 4) * 2
+        game.Runes.Update(ui, 960, 540, cx, cy, true)
+        T.AreEqual(game.Runes.Held, HellfeatherItems.RuneCleave)
+        int nextX = cx + HellfeatherInventoryArt.Cell
+        int nextY = cy + HellfeatherInventoryArt.Cell * 2
+        game.Runes.Update(ui, 960, 540, nextX, nextY, false)
+        game.Runes.Update(ui, 960, 540, nextX, nextY, true)
+        T.AreEqual(game.Runes.Held, HellfeatherItems.None)
+        T.AreEqual((int)game.Runes.Board.Sockets.Len, 1)
+        T.AreEqual(game.Runes.Board.Sockets[0].Y, 5)
+        T.AreEqual((int)game.Runes.ItemLog.Len, 2)
+        game.Runes.Update(ui, 960, 540, nextX, nextY, false)
+        game.Runes.Update(ui, 960, 540, nextX, nextY, true)
+        T.AreEqual(game.Runes.Held, HellfeatherItems.RuneCleave)
+        QuaxelInputState input
+        input.Down[HellfeatherKeys.Tab] = true
+        game.StepMapKey(input)
+        T.IsTrue(game.AutoMap.Open && !game.Runes.Open)
+        game.Runes.Update(ui, 960, 540, nextX, nextY, false)
+        T.AreEqual(game.Runes.Held, HellfeatherItems.None)
+        T.AreEqual(game.Runes.Board.Sockets[0].Y, 5)
+        T.AreEqual((int)game.Runes.ItemLog.Len, 4)
+        game.Actions.Place(ui, 960, 540, 960)
+        int x = 0
+        int y = 0
+        int w = 0
+        int h = 0
+        HellfeatherActionArt.SlotRect(HellfeatherActionSlot.Q, x, y, w, h)
+        int mx = (game.Actions.BarLeft + x + w / 2) * 2
+        int my = (game.Actions.BarTop + y + h / 2) * 2
+        game.Actions.UpdatePlaced(ui, mx, my, true, false, game.Means())
+        T.AreEqual(game.Actions.Picking, -1)
+        game.Actions.FixedKit = false
+        game.Actions.UpdatePlaced(ui, mx, my, false, false, game.Means())
+        game.Actions.UpdatePlaced(ui, mx, my, true, false, game.Means())
+        T.AreEqual(game.Actions.Picking, HellfeatherActionSlot.Q.Value)
+    }
+
+    GildedPressConsumesTheSwingAndReleasesOnTabOrDistance()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Royale.Active = true
+        game.Royale.Phase = 1
+        int index = BattleIsland.FirstRare
+        vec3 box = BattleIsland.Chest(index)
+        game.PlayerPlace.Position = box
+        game.GildedHover = index
+        game.ClickWorld(world, 0, 0, true)
+        game.StepRoyaleHold(true)
+        T.IsTrue(game.RoyaleHolding)
+        T.AreEqual(game.RequestedAction, HellfeatherAction.None)
+        game.AutoMap.Open = true
+        game.StepRoyaleHold(true)
+        T.IsFalse(game.RoyaleHolding)
+        game.AutoMap.Open = false
+        game.StepRoyaleHold(true)
+        T.IsFalse(game.RoyaleHolding)
+        game.ClickWorld(world, 0, 0, false)
+        game.ClickWorld(world, 0, 0, true)
+        game.StepRoyaleHold(true)
+        T.IsTrue(game.RoyaleHolding)
+        game.PlayerPlace.Position = box + vec3(HellfeatherRoyale.UnlockRange + 0.1, 0.0, 0.0)
+        game.StepRoyaleHold(true)
+        T.IsFalse(game.RoyaleHolding)
+        game.Royale.Chests[index] = true
+        T.AreEqual(game.Royale.NearGilded(box), -1)
+        T.AreEqual(game.RivalClaimUntil, 0.0)
+        game.Royale.Chests[index] = false
+        game.PlayerPlace.Position = box
+        game.ClickWorld(world, 0, 0, false)
+        game.ClickWorld(world, 0, 0, true)
+        game.StepRoyaleHold(true)
+        game.Royale.Chests[index] = true
+        game.StepRoyaleHold(true)
+        T.IsFalse(game.RoyaleHolding)
+        T.IsTrue(game.RivalClaimUntil > 0.0)
+    }
+}

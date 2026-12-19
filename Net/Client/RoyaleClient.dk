@@ -1,0 +1,173 @@
+// Keep the campaign loadout intact during the island visit. Like the
+// server's parked area, this snapshot is never a source of match stats.
+HellfeatherHomeKit
+{
+    HellfeatherInventory Items
+    HellfeatherRuneBoard Board
+    HellfeatherPassiveTree Tree
+    HellfeatherLevel Level
+    bool Mark
+    HellfeatherActionSlots Slots
+    int Health
+    int Mana
+}
+
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    -HellfeatherHomeKit HomeKit
+    -int SpectatorAnchor
+
+    // Keep the camera off the watched avatar's node tree. Remote slots
+    // are reclaimed on death, even while the next ally is being selected.
+    -WatchSquad(QuaxelWorld& world)
+    {
+        if CameraNode == 0 || !world.Exists(CameraNode) { return }
+        int i = Royale.Spectating == (uint32)0 ? -1 | ArenaPeers.Find(Royale.Spectating)
+        if !Royale.Active || i < 0 || !ArenaPeers.Rivals[i].Ally {
+            if SpectatorAnchor != 0 {
+                if world.ParentOf(CameraNode) == SpectatorAnchor { world.SetParent(CameraNode, CameraParent()) }
+                if world.Exists(SpectatorAnchor) { world.DestroyNode(SpectatorAnchor) }
+                SpectatorAnchor = 0
+            }
+            return
+        }
+        int root = ArenaPeers.Rivals[i].Avatar
+        vec3 focus = root > 0 && world.Exists(root) ? world.WorldPosition(root) | Royale.SpectatorAt
+        QuaxelTransform eye = QuaxelTransform.Make(focus, vec3(1.0, 1.0, 1.0))
+        if SpectatorAnchor == 0 {
+            SpectatorAnchor = world.CreateNode()
+            world.AttachTransform(SpectatorAnchor, eye)
+            world.SetParent(CameraNode, SpectatorAnchor)
+        } else { world.SetTransform(SpectatorAnchor, eye) }
+    }
+
+    -BeginRoyale()
+    {
+        HomeKit.Items = Inventory.Items.Snapshot()
+        HomeKit.Board = Runes.Board.Snapshot()
+        HomeKit.Tree = Passives.Tree
+        HomeKit.Level = Passives.Level
+        HomeKit.Mark = Quests.TitheMark
+        Inventory.Open = false
+        CloseAllPanels()
+        HomeKit.Slots = Actions.Slots
+        HomeKit.Health = PlayerHealth
+        HomeKit.Mana = PlayerMana
+        Royale = HellfeatherRoyale()
+        Royale.Active = true
+        ArenaRuneSeq = (uint16)0
+    Royale.Flight = 1
+    Royale.FlightHeight = HellfeatherRoyale.RavenHeight
+    ArenaPeers = HellfeatherRivals()
+        Royale.Alive = HellfeatherRoyale.Contestants
+        Royale.Center = BattleIsland.Center()
+        Royale.NextCenter = Royale.Center
+        Royale.Radius = BattleIsland.Radius
+        Royale.NextRadius = Royale.Radius
+        Quests.TitheMark = true
+        Passives.Tree = HellfeatherPassiveTree()
+        Passives.Level = HellfeatherLevel()
+        HellfeatherInventory items
+        HellfeatherRuneBoard board
+        HellfeatherActionSlots slots
+        HellfeatherRoyale.Equip(items, slots, board)
+        Inventory.Items = items.Snapshot()
+        Runes.Board = board.Snapshot()
+        Actions.Slots = slots
+        PlayerHealth = PlayerMaxHealth()
+        PlayerMana = PlayerMaxMana()
+        Combo.Clear()
+        RequestedAction = HellfeatherAction.None
+    }
+
+    -EndRoyale(QuaxelWorld& world)
+    {
+        if !Royale.Active { return }
+        Terrain.SetHighView(world, false)
+        CloseAllPanels()
+        TakeServerTeleport(world)
+        Inventory.Items = HomeKit.Items.Snapshot()
+        Runes.Board = HomeKit.Board.Snapshot()
+        Passives.Tree = HomeKit.Tree
+        Passives.Level = HomeKit.Level
+        Quests.TitheMark = HomeKit.Mark
+        Actions.Slots = HomeKit.Slots
+        PlayerHealth = HomeKit.Health
+        PlayerMana = HomeKit.Mana
+        HomeKit = HellfeatherHomeKit()
+        Combo.Clear()
+        RequestedAction = HellfeatherAction.None
+        PlayerAfflictions.Clear(world)
+        DazedSeconds = 0.0
+        Hindrance.Clear()
+        RoyaleHolding = false
+    FlightPressed = false
+    ArenaPeers = HellfeatherRivals()
+        Royale = HellfeatherRoyale()
+        WatchSquad(world)
+    }
+
+    -HearGameState(QuaxelWorld& world, QuaxelGameDatagram& packet, double now)
+    {
+        if packet.Length < 2 { return }
+        int tag = (int)packet.Data[1]
+        if tag == HellfeatherActorView.Queue {
+            if !InCoopInstance && Terrain.Realm == HellfeatherRealm.OrrasCrossing {
+                HellfeatherRoyale queue
+                if HellfeatherActorView.ReadQueue(packet, queue) {
+                    Royale.Queued = queue.Queued
+                    Royale.QueueSeconds = queue.QueueSeconds
+                }
+            }
+            return
+        }
+        if tag != HellfeatherActorView.Arena {
+            ApplyActorDatagram(world, packet)
+            return
+        }
+        if !Royale.Active || !OnBreakGround() || Terrain.Realm != HellfeatherRealm.BattleRoyale { return }
+        before : Royale.Chests
+        HellfeatherRoyale next
+        next.Tick = Royale.Tick
+        HellfeatherRivals others
+        if !HellfeatherActorView.ReadArena(packet, HellfeatherActorView.PartyStream(OnlineNet.CoopInstanceId), next, others) { return }
+        ArenaPeers = others
+        for i : 0; i < next.FallAge.Len; i++ {
+            if next.FallAge[i] != (uint8)0 && Royale.FallAge[i] == (uint8)0 && !Terrain.Fell(world, i) {
+                next.FallAge[i] = (uint8)0
+            }
+        }
+        if next.RuneSeq == ArenaRuneSeq { SyncMatchRunes(next) }
+        Royale = next
+        for i : 0; i < BattleIsland.ChestCount; i++ {
+            if Royale.Chests[i] && !before[i] && !Terrain.OpenIslandChest(world, i) { Royale.Chests[i] = false }
+        }
+        PlayerMana = Royale.Mana
+        if Royale.Place > 1 || Royale.Spectating != (uint32)0 { TakeServerHealth(world, 0, false) }
+        for i : 0; i < others.Nearby; i++ {
+            rival : others.Rivals[i]
+            OnlineNet.Client.RemoteEntities.PushRemoteMoveState(rival.NetId, Royale.Tick, now, rival.Pose)
+            if rival.Buttons != (uint8)0 { OnlineNet.Client.RemoteEntities.PushRemoteAction(rival.NetId, Royale.Tick, now, rival.Buttons, rival.Age) }
+        }
+    }
+
+    -SyncMatchRunes(HellfeatherRoyale view)
+    {
+        int axe = view.CleaveCell
+        int fire = view.HasFireball ? view.FireCell | -1
+        HellfeatherItems held = HellfeatherItems.None
+        if axe < 0 { held = HellfeatherItems.RuneCleave }
+        if fire < 0 && view.HasFireball { held = HellfeatherItems.RuneFireball }
+        if held == Inventory.Items.Held && axe == Runes.Board.RuneCell(HellfeatherItems.RuneCleave) && fire == Runes.Board.RuneCell(HellfeatherItems.RuneFireball) { return }
+        // The entire kit uses unmodified runes. Reconcile from the two
+        // authoritative sockets after this client's last acknowledged edit.
+        Runes.Board.Sockets.Clear()
+        Runes.Board.Version++
+        int width = HellfeatherRuneBoard.Columns
+        if axe >= 0 { Runes.Board.Place(HellfeatherItems.RuneCleave, axe % width, axe / width) }
+        if fire >= 0 { Runes.Board.Place(HellfeatherItems.RuneFireball, fire % width, fire / width) }
+        Inventory.Items.ReplaceHeld(held)
+        Inventory.Items.HeldMods.Rune = HellfeatherRuneStone()
+        SyncRuneSkills()
+    }
+}

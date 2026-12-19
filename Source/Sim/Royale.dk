@@ -1,0 +1,197 @@
+// The same rules, equipment and inputs apply to every seat. Only the server
+// chooses the next safe circle and settles damage and chest claims.
+HellfeatherRoyale
+{
+    bool Active
+// The party's shared view is grounded. Each observer receives their
+// own flight stage (ground, rider, free fall, wings) in the same frame.
+int Flight
+float FlightHeight
+float RavenSeconds
+vec3 RavenForward
+    int Queued
+    float QueueSeconds
+    int Alive
+    int Phase
+    float Seconds
+    bool Closing
+    bool Finished
+    bool Grouped
+    uint32 Spectating
+    vec3 SpectatorAt
+    vec3 Center
+    vec3 NextCenter
+    float Radius
+    float NextRadius
+    int Place
+    int Kills
+    int Guard
+    int Power
+    int Mana
+    float Unlock
+    int MaxHealth = HellfeatherStats.BaseHealth
+    float LootSeconds
+    bool RareLoot
+    int LootSource
+    bool HasFireball
+    uint16 RuneSeq
+    int CleaveCell = 44
+    int FireCell = 46
+    int LootPower
+    int LootGuard
+    int LootHeal
+    bool [100] Chests
+
+    uint32 Tick
+
+    bool Playing() { return Active && Phase > 0 && !Finished && Place == 0 && Flight == 0 && Spectating == (uint32)0 }
+
+vec3 RavenAt()
+{
+    return BattleIsland.Center() + RavenForward * (RavenDistance * (2.0 * RavenSeconds / RavenDuration - 1.0)) + vec3(0.0, RavenHeight, 0.0)
+}
+
+    int NearGilded(vec3 player) { return NearestChest(player, true, HellfeatherRoyale.UnlockRange) }
+
+    int NearestChest(vec3 player, bool gilded, float reach)
+    {
+        int nearest = -1
+        int first = gilded ? BattleIsland.FirstRare | 0
+        int last = gilded ? BattleIsland.ChestCount | BattleIsland.FirstRare
+        for i : first; i < last; i++ {
+            if Chests[i] { continue }
+            vec3 p = BattleIsland.Chest(i)
+            float distance = Math.Hypot(p.X - player.X, p.Z - player.Z)
+            if distance <= reach {
+                nearest = i
+                reach = distance
+            }
+        }
+        return nearest
+    }
+
+    string LootText()
+    {
+        string text = RareLoot ? "Gilded chest" | "Chest"
+        if LootSource == 1 { text = "Golden duck" }
+        if LootSource == 2 { text = "Raven cache" }
+        if LootPower > 0 { text += "   +" + QuaxelUi.FormatInt(LootPower) + "% power" }
+        if LootGuard > 0 { text += "   +" + QuaxelUi.FormatInt(LootGuard) + " guard" }
+        if LootHeal > 0 { text += "   +" + QuaxelUi.FormatInt(LootHeal) + " health" }
+        return text
+    }
+}
+#{
+    #int Contestants = 50
+#float RavenHeight = 24.0
+#float RavenDistance = 84.0
+#float RavenDuration = 18.0
+#float AutoWings = 5.0
+#float GlideFall = 1.8
+#float DiveFall = 6.0
+#float GlideSpeed = 9.5
+#float DiveSpeed = 7.0
+    #float SwingDelay = 0.6
+    #float SightRadius = 0.16
+    #float UnlockRange = 2.4
+    #float UnlockSeconds = 1.65
+    #float ReturnSeconds = 8.0
+
+    Equip(HellfeatherInventory& items, HellfeatherActionSlots& slots, HellfeatherRuneBoard& board)
+    {
+        items = HellfeatherInventory()
+        items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.HandAxe
+        board = HellfeatherRuneBoard()
+        board.Stock()
+        board.Expand(6, 4, 2)
+        board.Expand(6, 5, 2)
+        board.Expand(3, 4, 2)
+        board.Expand(3, 5, 2)
+        board.Place(HellfeatherItems.RuneCleave, 4, 4)
+        slots = HellfeatherActionSlots()
+        slots.Known[HellfeatherAction.Attack] = true
+        slots.Known[HellfeatherAction.Cleave] = true
+        slots.Known[HellfeatherAction.Dash] = true
+        slots.Assign(HellfeatherActionSlot.Left, HellfeatherAction.Attack)
+        slots.Assign(HellfeatherActionSlot.Q, HellfeatherAction.Cleave)
+    }
+
+    bool InQueue(vec3 at)
+    {
+        vec3 p = OrrasCrossing.CircleWorldPos(OrrasCrossing.ArenaCircle)
+        return Math.Hypot(p.X - at.X, p.Z - at.Z) <= OrrasCrossing.ArenaCircleRadius + 0.18
+    }
+}
+
+// Only a client's current view and a packet being assembled need these
+// poses. Keep the table out of every parked character's simulation.
+HellfeatherRivals
+{
+    int Nearby
+    HellfeatherRival [50] Rivals
+
+    int Find(uint32 id)
+    {
+        for i : 0; i < Nearby; i++ { if Rivals[i].NetId == id { return i } }
+        return -1
+    }
+
+    int RivalHealth(uint32 id)
+    {
+        int i = Find(id)
+        return i >= 0 ? Rivals[i].Health | -1
+    }
+}
+
+HellfeatherRival
+{
+    bool Ally
+    int Flight
+    uint32 NetId
+    QuaxelNetMoveState Pose
+    int Avatar
+    int Health
+    int MaxHealth
+    uint8 Buttons
+    uint8 Age
+}
+
+HellfeatherChestBreak
+{
+    int Index
+    uint32 Source
+}
+
+HellfeatherSim
+{
+    HellfeatherRoyale Royale
+    bool RoyaleHolding
+    bool FlightPressed
+    uint16 ArenaRuneSeq
+    HellfeatherChestBreak [] BrokenChests
+
+    TakeRivalHit(QuaxelWorld& world, int damage)
+    {
+        DamagePlayer(world, Hindrance.Worsen(PlayerAfflictions.Worsened(damage)))
+    }
+
+    // Both the prompt and the authority stop the sight check at the box's
+    // near face. The box itself is solid, and walls must block the channel.
+    int ReachableGilded(vec3 player)
+    {
+        int index = Royale.NearGilded(player)
+        if index < 0 { return -1 }
+        vec3 delta = BattleIsland.Chest(index) - player
+        float distance = Math.Hypot(delta.X, delta.Z)
+        if distance <= 1.0 { return index }
+        vec3 nearFace = player + delta * ((distance - 1.0) / distance)
+        return LineOpen(player, nearFace, HellfeatherRoyale.SightRadius) ? index | -1
+    }
+
+    uint16 CommandButtons()
+    {
+        if Royale.Active && Royale.Flight > 0 { return FlightPressed ? (uint16)QuaxelCommandButtons.Interact | (uint16)0 }
+        if Royale.Active && RoyaleHolding && Royale.Playing() && !PlayerHeld() { return (uint16)QuaxelCommandButtons.Interact }
+        return HellfeatherCommandBuilder.ArmedButtons(RequestedAction, Inventory.Items.Equipped[HellfeatherSlot.MainHand])
+    }
+}

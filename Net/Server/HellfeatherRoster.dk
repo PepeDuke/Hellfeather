@@ -65,10 +65,15 @@ HellfeatherRoster
 
     bool NicknameTaken(string nick)
     {
+        return Named(nick) != (uint64)0
+    }
+
+    uint64 Named(string nick)
+    {
         for c : Characters {
-            if !c.Deleted && HellfeatherNames.SameNickname(c.Nickname, nick) { return true }
+            if !c.Deleted && HellfeatherNames.SameNickname(c.Nickname, nick) { return c.CharacterId }
         }
-        return false
+        return (uint64)0
     }
 
     // Makes her a new character. CharacterId gets its id.
@@ -171,7 +176,7 @@ HellfeatherRoster
         this.Db = null
     }
 
-    -bool SaveToDb()
+    -bool SaveToDb(bool importing)
     {
         if !EnsureDbOpen() { return false }
         db : Db
@@ -191,6 +196,14 @@ HellfeatherRoster
             if stmt.Execute() < 0 {
                 ok = false
                 break
+            }
+        }
+        if ok && importing {
+            for link : Friends {
+                if !StoreFriend(link, false) {
+                    ok = false
+                    break
+                }
             }
         }
         if ok && db.Execute("COMMIT") >= 0 { return true }
@@ -217,13 +230,14 @@ HellfeatherRoster
         }
         if rows.Failed() { return false }
 
+        if !LoadFriends() { return false }
         // One-time migration from legacy roster.a/b.bin when DB is empty.
         if Characters.Len == 0 && Length(Folder) > 0 {
             int which = NewestFile()
             if which >= 0 {
                 uint8 [] bytes
                 if QuaxelFiles.ReadBytes(FilePath(which), bytes) && Restore(bytes) {
-                    SaveToDb()
+                    if !SaveToDb(true) { return false }
                 }
             }
         }
@@ -232,7 +246,7 @@ HellfeatherRoster
 
     bool Save()
     {
-        if Length(DbUrl) > 0 { return SaveToDb() }
+        if Length(DbUrl) > 0 { return SaveToDb(false) }
         if Length(Folder) == 0 { return true }
         Generation = Generation + (uint64)1
         uint8 [] bytes
@@ -249,6 +263,12 @@ HellfeatherRoster
             int n = Math.Min((int)Length(c.Nickname), HellfeatherNames.MaxNickname)
             bytes += (uint8)n
             for i : 0; i < n; i++ { bytes += (uint8)(int)CodeUnitAt(c.Nickname, (long)i) }
+        }
+        QuaxelLedgerRecordFormat.PutU32(bytes, (uint32)Friends.Len)
+        for link : Friends {
+            QuaxelLedgerRecordFormat.PutU64(bytes, link.Sender)
+            QuaxelLedgerRecordFormat.PutU64(bytes, link.Receiver)
+            bytes += link.Accepted ? (uint8)1 | (uint8)0
         }
         QuaxelFiles.MakeFolders(Folder)
         int newest = NewestFile()
@@ -291,7 +311,8 @@ HellfeatherRoster
         int at = 0
         if bytes.Len < 28 { return false }
         if QuaxelLedgerRecordFormat.GetU32(bytes, at) != HellfeatherRoster.Magic { return false }
-        if QuaxelLedgerRecordFormat.GetU32(bytes, at) != HellfeatherRoster.FormatVersion { return false }
+        uint32 version = QuaxelLedgerRecordFormat.GetU32(bytes, at)
+        if version != (uint32)1 && version != HellfeatherRoster.FormatVersion { return false }
         uint64 generation = QuaxelLedgerRecordFormat.GetU64(bytes, at)
         uint64 nextId = QuaxelLedgerRecordFormat.GetU64(bytes, at)
         uint32 count = QuaxelLedgerRecordFormat.GetU32(bytes, at)
@@ -316,7 +337,24 @@ HellfeatherRoster
             c.Nickname = nick
             read += c
         }
+        HellfeatherFriend [] links
+        if version >= (uint32)2 {
+            if at + 4 > (int)bytes.Len { return false }
+            uint32 total = QuaxelLedgerRecordFormat.GetU32(bytes, at)
+            if (long)total * (long)17 != (long)bytes.Len - (long)at { return false }
+            for k : (uint32)0; k < total; k++ {
+                HellfeatherFriend link
+                link.Sender = QuaxelLedgerRecordFormat.GetU64(bytes, at)
+                link.Receiver = QuaxelLedgerRecordFormat.GetU64(bytes, at)
+                if link.Sender == link.Receiver || link.Sender == (uint64)0 || link.Receiver == (uint64)0 || bytes[at] > (uint8)1 { return false }
+                link.Accepted = bytes[at] == (uint8)1
+                at++
+                links += link
+            }
+        }
         if at != (int)bytes.Len { return false }
+        Friends.Clear()
+        for link : links { Friends += link }
         Characters.Clear()
         for c : read { Characters += c }
         Generation = generation
@@ -327,7 +365,7 @@ HellfeatherRoster
 #{
     // "HFRS".
     #uint32 Magic = (uint32)0x53524648
-    #uint32 FormatVersion = (uint32)1
+    #uint32 FormatVersion = (uint32)2
 }
 T{
     RosterChecksNamesOwnersAndLimits()

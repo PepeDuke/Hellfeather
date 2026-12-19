@@ -1,0 +1,110 @@
+// Two reusable display nodes. No extra terrain or collision is added here:
+// the authority tests weapons against DuckAt and the landed DropAt.
+CrownCargo
+{
+    int Node
+    int Volume = -1
+    int Life
+    float Clock
+    float Recoil
+    float Landing
+    bool Airborne
+
+    Clear(QuaxelWorld& world)
+    {
+        if Node != 0 { world.DestroyNode(Node) }
+        Node = 0
+        Airborne = false
+        Landing = 0.0
+        Recoil = 0.0
+    }
+
+    Step(QuaxelWorld& world, bool duck, vec3 base, vec3 facing, int health, bool aloft, float dt)
+    {
+        if Volume < 0 { Volume = duck ? CrownCargoArt.GoldDuck(world) | CrownCargoArt.Supply(world) }
+        if Volume < 0 { return }
+        if Node == 0 {
+            Node = world.CreateNode()
+            if !world.AttachVoxels(Node, Volume) {
+                Clear(world)
+                return
+            }
+            world.SetCatchesEffects(Node, false)
+            world.AttachTransform(Node, QuaxelTransform.Make(base, vec3(1.0, 1.0, 1.0)))
+            Life = health
+            Clock = 0.0
+        }
+        Clock += dt
+        if health < Life { Recoil = 0.24 }
+        Life = health
+        Recoil = Math.Max(0.0, Recoil - dt)
+        if Airborne && !aloft { Landing = 0.38 }
+        Airborne = aloft
+        Landing = Math.Max(0.0, Landing - dt)
+        float hurt = Math.Sin(Recoil * 13.09)
+        float step = Math.Sin(Clock * 8.6)
+        float bounce = Landing / 0.38
+        float hop = duck ? 0.12 * Math.Abs(step) | 0.68 * bounce * (1.0 - bounce)
+        float roll = duck ? 0.14 * step | (aloft ? 0.08 * Math.Sin(Clock * 3.1) | bounce * 0.17)
+        float cell = duck ? 0.056 | HellfeatherArt.FineVoxel
+        float half = (float)(duck ? CrownCargoArt.DuckHeight | CrownCargoArt.CrateHeight) * 0.5
+        QuaxelTransform pose = QuaxelTransform.Make(base + vec3(0.0, half * cell + hop, 0.0), vec3(cell, cell, cell))
+        pose.FacingX = facing.X
+        pose.FacingZ = facing.Z
+        pose.Rotation = quat.FromEuler(-hurt * 0.22, 0.0, roll)
+        world.SetTransform(Node, pose)
+        QuaxelPointLight glow
+        glow.Color = duck ? vec3(1.0, 0.57, 0.12) | vec3(0.17, 0.83, 1.0)
+        glow.Radius = 3.1
+        glow.Intensity = 2.6 + Math.Sin(Clock * 3.5) + hurt * 7.0
+        glow.Offset = vec3(0.0, 0.45, 0.0)
+        world.SetPointLight(Node, glow)
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    -CrownCargo GoldenDuck
+    -CrownCargo SupplyCrate
+
+    -StepSpecialLoot(QuaxelWorld& world, float dt)
+    {
+        bool island = Royale.Active && Terrain.Realm == HellfeatherRealm.BattleRoyale
+        if island && Royale.DuckHealth > 0 && GroundDistance(PlayerPlace.Position, Royale.DuckAt) < 40.0 {
+            GoldenDuck.Step(world, true, Royale.DuckAt, Royale.DuckForward(), Royale.DuckHealth, false, dt)
+        } else if GoldenDuck.Node != 0 { GoldenDuck.Clear(world) }
+
+        if island && (Royale.Drop == 1 || Royale.Drop == 2) && GroundDistance(PlayerPlace.Position, Royale.DropCrateAt()) < 40.0 {
+            SupplyCrate.Step(world, false, Royale.DropCrateAt(), Royale.DropForward(), Royale.DropHealth, Royale.Drop == 1, dt)
+        } else if SupplyCrate.Node != 0 { SupplyCrate.Clear(world) }
+    }
+}
+T{
+    BattleIslandShowsTheDuckAndTheRavensCargoOnce()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Terrain.Realm = HellfeatherRealm.BattleRoyale
+        game.Royale.Active = true
+        game.Royale.DuckHealth = HellfeatherRoyale.DuckLife
+        game.Royale.DuckAt = vec3(4.0, 0.0, 1.0)
+        game.Royale.DropAt = vec3(0.0, 0.0, 5.0)
+        game.Royale.Drop = 1
+        game.Royale.DropSeconds = 6.0
+        game.StepSpecialLoot(world, 0.1)
+        int duck = game.GoldenDuck.Node
+        int crate = game.SupplyCrate.Node
+        T.IsTrue(world.Exists(duck) && world.Exists(crate))
+        vec3 high = world.GetPosition(crate)
+        T.IsTrue(high.Y > 12.0)
+        game.Royale.Drop = 2
+        game.StepSpecialLoot(world, 0.5)
+        vec3 landed = world.GetPosition(crate)
+        T.IsTrue(Math.Abs(landed.Y - 1.0) < 0.01)
+        T.AreEqual(game.SupplyCrate.Node, crate)
+        game.Royale.DuckHealth = 0
+        game.Royale.Drop = 3
+        game.StepSpecialLoot(world, 0.05)
+        T.IsFalse(world.Exists(duck) || world.Exists(crate))
+    }
+}

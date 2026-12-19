@@ -1,0 +1,321 @@
+// The same five-member party service holds persistent travelling groups
+// and temporary activity lobbies. Leaving a lobby never dissolves a group.
+HellfeatherInvitation
+{
+    uint64 From
+    uint64 To
+    double Expires
+}
+
+HellfeatherPresence
+{
+    uint64 CharacterId
+    uint32 ClientId
+    uint32 NetId
+    bool Busy
+    int Roasts
+    double NextAction
+    double NextHint
+    int Page = -1
+    bool Dirty
+    HellfeatherSocial List
+}
+
+HellfeatherSocialService
+{
+    QuaxelHubPartyService Groups
+    HellfeatherInvitation [] Invitations
+    HellfeatherPresence [] Online
+
+    int Find(uint64 id)
+    {
+        if id == (uint64)0 { return -1 }
+        for i : 0; i < Online.Len; i++ {
+            if Online[i].CharacterId == id { return (int)i }
+        }
+        return -1
+    }
+
+    int Group(uint64 id) { return Groups.FindPartyIndex(Groups.PartyOf(id)) }
+
+    bool Leads(uint64 id)
+    {
+        int g = Group(id)
+        return g < 0 || Groups.Parties[g].Members[0].CharacterId == id
+    }
+
+    -int Invitation(uint64 sender, uint64 receiver)
+    {
+        for i : 0; i < Invitations.Len; i++ {
+            if Invitations[i].From == sender && Invitations[i].To == receiver { return (int)i }
+        }
+        return -1
+    }
+
+    -DropInvite(int i)
+    {
+        int a = Find(Invitations[i].From)
+        int b = Find(Invitations[i].To)
+        if a >= 0 { Online[a].Dirty = true }
+        if b >= 0 { Online[b].Dirty = true }
+        Invitations[i] = Invitations[Invitations.Len - 1]
+        Invitations--
+    }
+
+    Expire(double now, uint64 departing)
+    {
+        for i : (int)Invitations.Len - 1; i >= 0; i-- {
+            invite : Invitations[i]
+            if invite.Expires <= now || invite.To == departing || invite.From == departing {
+                DropInvite(i)
+            }
+        }
+    }
+
+    Refresh()
+    {
+        for peer : Online { peer.Dirty = true }
+    }
+
+    Login(int p, uint64 character, uint32 client, uint32 netId)
+    {
+        while Online.Len <= p {
+            HellfeatherPresence empty
+            Online += ::empty
+        }
+        Online[p].CharacterId = character
+        Online[p].ClientId = client
+        Online[p].NetId = netId
+        Refresh()
+    }
+
+    -Forget(uint64 id)
+    {
+        uint32 groupId = Groups.PartyOf(id)
+        Groups.LeaveParty(id)
+        int g = Groups.FindPartyIndex(groupId)
+        if g >= 0 && Groups.Parties[g].MemberCount == 1 { Groups.LeaveParty(Groups.Parties[g].Members[0].CharacterId) }
+        Expire(0.0, id)
+        Refresh()
+    }
+
+    Logout(int p)
+    {
+        if p >= Online.Len || Online[p].CharacterId == (uint64)0 { return }
+        Forget(Online[p].CharacterId)
+        HellfeatherPresence empty
+        Online[p] :: empty
+    }
+
+    Notify(QuaxelNetServer& server, int p, string note)
+    {
+        if p < 0 || p >= Online.Len || Online[p].CharacterId == (uint64)0 { return }
+        uint8 [256] data
+        int len = HellfeatherSocial.Notify(note, data)
+        server.SendReliable(Online[p].ClientId, QuaxelPacketKind.Party, data, len)
+    }
+
+    Hint(QuaxelNetServer& server, uint64 id, string note, double now)
+    {
+        int p = Find(id)
+        if p < 0 || Online[p].NextHint > now { return }
+        Online[p].NextHint = now + 5.0
+        Notify(server, p, note)
+    }
+
+    -bool CanInvite(uint64 sender, uint64 receiver)
+    {
+        int g = Group(sender)
+        return sender != receiver && Group(receiver) < 0 && Leads(sender) && (g < 0 || Groups.Parties[g].MemberCount < Groups.Parties[g].MaxMembers)
+    }
+
+    bool Invite(uint64 sender, uint64 receiver, double now)
+    {
+        int a = Find(sender)
+        int b = Find(receiver)
+        if a < 0 || b < 0 || Online[a].Busy || Online[b].Busy || !CanInvite(sender, receiver) { return false }
+        if Invitation(sender, receiver) >= 0 || Invitation(receiver, sender) >= 0 { return false }
+        HellfeatherInvitation invite
+        invite.From = sender
+        invite.To = receiver
+        invite.Expires = now + 60.0
+        Invitations += invite
+        Online[a].Dirty = true
+        Online[b].Dirty = true
+        return true
+    }
+
+    bool Join(uint64 me, uint64 inviter, double now, QuaxelLedgerService& ledger)
+    {
+        int i = Invitation(inviter, me)
+        int a = Find(inviter)
+        int b = Find(me)
+        if i < 0 || Invitations[i].Expires <= now || a < 0 || b < 0 || Online[a].Busy || Online[b].Busy || !CanInvite(inviter, me) { return false }
+        uint32 pid = Groups.PartyOf(inviter)
+        if pid == (uint32)0 {
+            pid = Groups.CreateParty(inviter, Online[a].NetId, (uint32)0, (uint32)0, (uint32)0, (uint32)0, (uint32)0, ledger)
+        }
+        if !Groups.JoinParty(pid, me, Online[b].NetId, ledger) { return false }
+        Expire(now, me)
+        int g = Groups.FindPartyIndex(pid)
+        if Groups.Parties[g].MemberCount == Groups.Parties[g].MaxMembers { Expire(now, inviter) }
+        for j : (int)Invitations.Len - 1; j >= 0; j-- {
+            if Invitations[j].To == inviter { DropInvite(j) }
+        }
+        Refresh()
+        return true
+    }
+
+    -FriendRequest(HellfeatherRoster& roster, QuaxelNetServer& server, int p, int q, uint64 target, HellfeatherSocialOp op)
+    {
+        uint64 me = Online[p].CharacterId
+        if !roster.ChangeFriend(op, me, target) {
+            Notify(server, p, "Cannot change this friendship. Check your requests.")
+            return
+        }
+        Online[p].Dirty = true
+        if q >= 0 { Online[q].Dirty = true }
+        string nick = roster.NicknameOf(me)
+        if op == HellfeatherSocialOp.Add {
+            Notify(server, p, "Friend request sent.")
+            Notify(server, q, nick + " sent a friend request.")
+        } else if op == HellfeatherSocialOp.Accept {
+            Notify(server, p, roster.NicknameOf(target) + " is now your friend.")
+            Notify(server, q, nick + " accepted your friend request.")
+        } else if op == HellfeatherSocialOp.Reject {
+            Notify(server, q, nick + " declined your friend request.")
+        }
+    }
+
+    Handle(int p, QuaxelReliableMessage& msg, QuaxelNetServer& server, HellfeatherRoster& roster, QuaxelLedgerService& ledger, int []& slots, double now)
+    {
+        if p >= Online.Len || Online[p].CharacterId == (uint64)0 || now < Online[p].NextAction { return }
+        HellfeatherSocialOp op = HellfeatherSocialOp.Refresh
+        uint64 target = (uint64)0
+        string nick = ""
+        if !HellfeatherSocial.Decode(msg.Data, msg.Length, op, target, nick) { return }
+        Online[p].NextAction = now + 0.15
+        if op == HellfeatherSocialOp.Refresh {
+            Online[p].Dirty = true
+            return
+        }
+        uint64 me = Online[p].CharacterId
+        if op == HellfeatherSocialOp.Add && target == (uint64)0 && HellfeatherNames.ValidNickname(nick) { target = roster.Named(nick) }
+        if op != HellfeatherSocialOp.Leave && (me == target || roster.Find(target) < 0) {
+            Notify(server, p, "Choose another character by nickname.")
+            return
+        }
+        int q = Find(target)
+        if op == HellfeatherSocialOp.Add || op == HellfeatherSocialOp.Accept || op == HellfeatherSocialOp.Reject || op == HellfeatherSocialOp.Remove {
+            FriendRequest(roster, server, p, q, target, op)
+            return
+        }
+        if slots[p] >= 0 || (op != HellfeatherSocialOp.Leave && (q < 0 || slots[q] >= 0)) {
+            Notify(server, p, "Group members must be online and outside a match.")
+            return
+        }
+        string sender = roster.NicknameOf(me)
+        if op == HellfeatherSocialOp.Invite && Invite(me, target, now) {
+            Notify(server, q, sender + " invited you to a group.")
+            Notify(server, p, "Group invitation sent.")
+        } else if op == HellfeatherSocialOp.Join && Join(me, target, now, ledger) {
+            Notify(server, q, sender + " joined your group.")
+            Notify(server, p, "Joined " + roster.NicknameOf(target) + "'s group.")
+        } else if op == HellfeatherSocialOp.Decline && Invitation(target, me) >= 0 {
+            DropInvite(Invitation(target, me))
+            Notify(server, q, sender + " declined your group invitation.")
+        } else if op == HellfeatherSocialOp.Leave && Group(me) >= 0 {
+            Forget(me)
+            Notify(server, p, "You left the group.")
+        } else if op == HellfeatherSocialOp.Kick && Leads(me) && Group(me) >= 0 && Group(me) == Group(target) {
+            Forget(target)
+            Notify(server, q, "You were removed from the group.")
+        } else {
+            Notify(server, p, "Group full or invitation no longer available.")
+        }
+    }
+
+    -HellfeatherSocialRow Row(uint64 me, uint64 other, int q, HellfeatherRoster& roster)
+    {
+        HellfeatherSocialRow row
+        row.CharacterId = other
+        row.Name = HellfeatherNames.Short(roster.NicknameOf(other))
+        row.Self = me == other
+        row.Online = q >= 0
+        if q >= 0 {
+            row.NetId = Online[q].NetId
+            row.Roasts = Online[q].Roasts
+            int g = Group(other)
+            row.Member = g >= 0 && Groups.PartyOf(me) == Groups.Parties[g].PartyId
+            row.Leader = row.Member && Leads(other)
+            row.Busy = Online[q].Busy || (g >= 0 && !row.Member)
+            row.Invited = Invitation(other, me) >= 0
+            row.Inviting = Invitation(me, other) >= 0
+        }
+        int f = roster.FriendIndex(me, other)
+        if f >= 0 {
+            row.Friend = roster.Friends[f].Accepted
+            row.PendingFrom = !row.Friend && roster.Friends[f].Sender == other
+            row.PendingTo = !row.Friend && !row.PendingFrom
+        }
+        return row
+    }
+
+    -BuildList(int p, HellfeatherRoster& roster)
+    {
+        uint64 me = Online[p].CharacterId
+        Online[p].List.Rows.Clear()
+        for q : 0; q < Online.Len; q++ {
+            uint64 other = Online[q].CharacterId
+            if other == (uint64)0 { continue }
+            HellfeatherSocialRow row = Row(me, other, (int)q, roster)
+            Online[p].List.Rows += row
+        }
+        for link : roster.Friends {
+            uint64 other = link.Other(me)
+            if other == (uint64)0 || Find(other) >= 0 || roster.Find(other) < 0 { continue }
+            HellfeatherSocialRow row = Row(me, other, -1, roster)
+            Online[p].List.Rows += row
+        }
+        Online[p].Dirty = false
+        Online[p].Page = 0
+    }
+
+    // Only send changed rosters. Pace larger pages behind other reliable
+    // events and retry the same page if the channel is temporarily full.
+    Flush(QuaxelNetServer& server, HellfeatherRoster& roster, int []& slots, HellfeatherAreaRuns& areas, HellfeatherCoopRuns& runs, double now)
+    {
+        Expire(now, (uint64)0)
+        for i : 0; i < Online.Len; i++ {
+            if Online[i].CharacterId == (uint64)0 { continue }
+            int worn = 0
+            int slot = slots[i]
+            if slot >= 0 {
+                if HellfeatherCoopRuns.IsActive(runs, slot) && HellfeatherCoopRuns.RealmAt(runs, slot) != HellfeatherRealm.BattleRoyale.Value {
+                    for m : 0; m < runs.Runs[slot].Members.Len; m++ {
+                        if runs.Runs[slot].Members[m].Active && runs.Runs[slot].Members[m].ClientId == Online[i].ClientId { worn = runs.Runs[slot].Members[m].Items.RoastCount() }
+                    }
+                }
+            } else {
+                int a = HellfeatherAreaRuns.Find(areas, Online[i].ClientId)
+                if a >= 0 { worn = areas.Runs[a].Game.Inventory.Items.RoastCount() }
+            }
+            if Online[i].Busy == (slots[i] >= 0) && Online[i].Roasts == worn { continue }
+            Online[i].Roasts = worn
+            Online[i].Busy = slots[i] >= 0
+            if Online[i].Busy { Expire(now, Online[i].CharacterId) }
+            Refresh()
+        }
+        for p : 0; p < Online.Len; p++ {
+            if Online[p].CharacterId == (uint64)0 { continue }
+            if Online[p].Page < 0 && Online[p].Dirty { BuildList((int)p, roster) }
+            if Online[p].Page < 0 { continue }
+            uint8 [256] data
+            int len = 0
+            int next = Online[p].List.WritePage(Online[p].Page, data, len)
+            if server.SendReliable(Online[p].ClientId, QuaxelPacketKind.Party, data, len) != (uint32)0 {
+                Online[p].Page = next == Online[p].List.Rows.Len ? -1 | next
+            }
+        }
+    }
+}

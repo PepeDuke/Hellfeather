@@ -1,0 +1,601 @@
+// A bot is a source of player inputs. Only the shared member step can move
+// it, spend mana, claim loot, inflict damage or change its cooldowns.
+HellfeatherCoopMember
+{
+    bool Bot
+    HellfeatherMoveState BotMove
+    HellfeatherDashGate BotDash
+    HellfeatherRoyaleBot Brain
+}
+
+HellfeatherCoopRuns
+#{
+    // Called after DashGate.Filter and TakeCommand for peers and bots alike.
+    HellfeatherMoveState MoveAndFeed(HellfeatherCoopRuns& runs, QuaxelWorld& world, int slot, uint32 client, HellfeatherMoveState state, QuaxelPlayerCommand cmd, float dt, int leadTicks, int interpDelayTicks)
+    {
+        step : Move(runs, world, slot, client, state, cmd, dt)
+        next : step.Next
+        FeedMemberState(runs, slot, client, next.Position, next.Velocity, next.Yaw, cmd, leadTicks, interpDelayTicks)
+        return next
+    }
+
+    StepRoyaleBots(HellfeatherCoopRuns& runs, int slot, QuaxelWorld& world, uint32 tick, float dt)
+    {
+        if !IsActive(runs, slot) || !runs.Runs[slot].Game.Royale.Playing() { return }
+
+        // Stagger the expensive sight and path queries. Everyone looking on
+        // this tick sees the same field before any bot inputs are applied.
+        int stride = HellfeatherRoyaleBot.ThinkTicks
+        run :: runs.Runs[slot]
+        int count = (int)run.Members.Len
+        for m : (int)(tick % (uint32)stride); m < count; m += stride {
+            if !run.Members[m].Bot || !run.Members[m].Contesting() { continue }
+            brain : run.Members[m].Brain
+            brain.Think(run, world, m, dt * (float)stride)
+            run.Members[m].Brain = brain
+        }
+        runs.Runs[slot] :: run
+
+        for m : 0; m < count; m++ {
+            if !runs.Runs[slot].Members[m].Bot || !runs.Runs[slot].Members[m].Contesting() { continue }
+            client : runs.Runs[slot].Members[m].ClientId
+            state : runs.Runs[slot].Members[m].BotMove
+            weapon : runs.Runs[slot].Members[m].Items.Equipped[HellfeatherSlot.MainHand]
+            cmd : runs.Runs[slot].Members[m].Brain.Command(tick, weapon)
+            bool eligible = cmd.HasButton(QuaxelCommandButtons.Dash) && !state.Held && CanDash(runs, slot, client)
+            cmd = runs.Runs[slot].Members[m].BotDash.Filter(cmd, false, eligible, tick)
+            state = HellfeatherServerMoves.TakeCommand(state, cmd, false, HellfeatherDash.Duration)
+            // No client interpolation buffer, hence no historical hit rewind.
+            next : MoveAndFeed(runs, world, slot, client, state, cmd, dt, 0, 0)
+            runs.Runs[slot].Members[m].BotMove = next
+        }
+    }
+}
+
+// Positive keys are contestant seats + 1. Negative keys are monsters.
+// No target's inputs, inventory, intentions or server velocity are used.
+HellfeatherSighting
+{
+    int Key
+    vec3 At
+    float Score = 1000.0
+    int Close
+    int Rivals
+    bool Weak
+}
+
+HellfeatherRoyaleBot
+{
+    -HellfeatherCommandBuilder Input
+    -QuaxelRandom Dice
+    -bool Started
+    -float Boldness
+    -float Side
+    -float TurnIn
+    -float PressIn
+    -float DashIn
+    -vec3 Walk
+    -vec3 Aim
+    -HellfeatherAction Action
+    -bool Holding
+    -bool Tap
+    -float JumpLead
+    -vec3 Landing
+
+    -int Target
+    -vec3 LastSeen
+    -vec3 Tracked
+    -vec3 Motion
+    -float LostFor
+    -float ReactIn
+
+    -uint32 Missile
+    -vec3 LastShot
+    -float TrackedFor
+    -vec3 Evade
+    -float EvadeFor
+    -int SawFall = -1
+    -float SawFallFor
+
+    -vec3 Post
+    -float PostRadius
+    -vec3 Patrol
+    -float RoamFor
+    -vec3 Cover
+    -float CheckCoverIn
+    -float HideFor
+    -float FallBackFor
+    -vec3 Waypoint
+    -vec3 PathGoal
+    -float ReplanIn
+
+    QuaxelPlayerCommand Command(uint32 tick, HellfeatherItems weapon)
+    {
+        HellfeatherIntent intent
+        uint16 buttons = (Holding || Tap) ? (uint16)QuaxelCommandButtons.Interact | HellfeatherCommandBuilder.ArmedButtons(Action, weapon)
+        float range = HellfeatherCommandBuilder.AimMeters(Action, intent)
+        Tap = false
+        Action = HellfeatherAction.None
+        return Input.Build(tick, Walk, Aim, range, buttons)
+    }
+
+    -vec3 Offset(vec3 at, vec3 point) { return vec3(point.X - at.X, 0.0, point.Z - at.Z) }
+
+    // A landing preference is only a map coordinate. Don't peek at chest
+    // state, other seats' plans or landing traffic beyond sight.
+    -Descend(HellfeatherCoopRun& run, int m, vec3 at)
+    {
+        if JumpLead == 0.0 {
+            JumpLead = Dice.Range(6.0, 24.0)
+            vec3 start = BattleIsland.Spawn(run.Members[m].LandingIndex)
+            vec3 toward = Math.Normalize(Offset(start, BattleIsland.Chest(run.Members[m].LandingIndex)))
+            Landing = start + toward * Dice.Range(0.0, 1.25)
+        }
+        vec3 delta = Offset(at, Landing)
+        Walk = vec3(0.0, 0.0, 0.0)
+        if delta.Length() > 0.55 { Aim = Math.Normalize(delta) }
+        if run.Members[m].Flight == 1 {
+            vec3 fromRaven = Offset(run.Game.Royale.RavenAt(), Landing)
+            Tap = fromRaven.Dot(run.Game.Royale.RavenForward) <= JumpLead
+            return
+        }
+        if delta.Length() > 0.55 { Walk = Aim }
+        if run.Members[m].Flight != 2 { return }
+        // Dive as long as there is still enough height to glide there.
+        // Leave room for a reaction interval and a final course correction.
+        float reach = run.Members[m].FlightHeight * HellfeatherRoyale.GlideSpeed / HellfeatherRoyale.GlideFall
+        Tap = reach < delta.Length() + 4.0 + (1.0 - Boldness) * 4.0
+    }
+
+    // Isometric camera, so no facing cone. Use the inscribed 10 m circle of
+    // the same view as the player, with a stricter ground and cover check.
+    -bool Visible(HellfeatherSim& game, QuaxelWorld& world, vec3 at, vec3 point)
+    {
+        if !game.LineOpen(at, point, HellfeatherRoyale.SightRadius) { return false }
+        vec3 eye = vec3(0.0, 0.7, 0.0)
+        return !game.ProjectileHitsPlacement(world, at + eye, point + eye, 0.05)
+    }
+
+    -Consider(HellfeatherCoopRun& run, QuaxelWorld& world, vec3 at, HellfeatherPartyTarget rival, HellfeatherSighting& best)
+    {
+        vec3 point = rival.Position
+        float d = Offset(at, point).Length()
+        if d > run.Game.ViewHalfExtent() { return }
+        int key = rival.Member ? rival.Index + 1 | -1 - rival.Index
+        // Keep a lock through small distance changes. A beast in our face
+        // matters more than a distant duel, a roaming one can be skirted.
+        float score = d + (key < 0 && d > 2.5 ? 2.0 | 0.0) - (key == Target ? 1.5 | 0.0)
+        if !Visible(run.Game, world, at, point) { return }
+        if rival.Member { best.Rivals++ }
+        if d <= run.Game.CleaveReach() { best.Close++ }
+        // Only the visible health bar is public. Guard belongs to its owner.
+        bool weak = rival.Member && run.Members[rival.Index].Health < run.Members[rival.Index].MaxHealth / 3
+        if weak { score -= 1.0 }
+        if score >= best.Score { return }
+        best.Key = key
+        best.At = point
+        best.Score = score
+        best.Weak = weak
+    }
+
+    -HellfeatherSighting Look(HellfeatherCoopRun& run, QuaxelWorld& world, int m, vec3 at)
+    {
+        HellfeatherSighting best
+        int seats = (int)run.Members.Len
+        uint32 source = run.Members[m].NetId
+        for i : 0; i < seats + run.Game.Enemies.Len; i++ {
+            HellfeatherPartyTarget rival
+            if !HellfeatherCoopRuns.TargetAt(run, i, seats, source, rival) { continue }
+            Consider(run, world, at, rival, best)
+        }
+        return best
+    }
+
+    // Estimate a lead from successive observations. Breaking sight permits
+    // a short search at the last known point, but ends aim and firing.
+    -bool Track(HellfeatherSighting seen, float dt)
+    {
+        if seen.Key == 0 {
+            LostFor += dt
+            if LostFor > 1.2 { Target = 0 }
+            return false
+        }
+        if seen.Key != Target || LostFor > 0.0 {
+            ReactIn = Dice.Range(0.18, 0.34)
+            Motion = vec3(0.0, 0.0, 0.0)
+        } else {
+            // Aim from the previous observation, like a player looking
+            // through the client's remote interpolation delay.
+            Tracked = LastSeen
+            vec3 change = Offset(Tracked, seen.At)
+            Motion = Motion * 0.4 + change * (0.6 / dt)
+            if Motion.Length() > 5.0 { Motion = Math.Normalize(Motion) * 5.0 }
+            ReactIn -= dt
+        }
+        Target = seen.Key
+        LastSeen = seen.At
+        LostFor = 0.0
+        return ReactIn <= 0.0
+    }
+
+    // Watch one incoming shot at a time. Two intervals of visible motion
+    // are needed to judge its course. Never read a caster's queued command.
+    -WatchShots(HellfeatherCoopRun& run, QuaxelWorld& world, int m, vec3 at, float dt)
+    {
+        EvadeFor -= dt
+        int nearest = -1
+        float range = run.Game.ViewHalfExtent()
+        for i : 0; i < run.Projectiles.Len; i++ {
+            shot : run.Projectiles[i].State
+            if !shot.Active || shot.OwnerNetId == run.Members[m].NetId { continue }
+            if run.AlliedSource(m, shot.OwnerNetId) { continue }
+            float d = Offset(at, shot.Position).Length()
+            if d >= range || !Visible(run.Game, world, at, shot.Position) { continue }
+            nearest = i
+            range = d
+        }
+        if nearest < 0 {
+            Missile = (uint32)0
+            return
+        }
+        current : run.Projectiles[nearest].State
+        change : Offset(LastShot, current.Position)
+        LastShot = current.Position
+        if current.ProjectileNetId != Missile {
+            Missile = current.ProjectileNetId
+            TrackedFor = 0.0
+            return
+        }
+        TrackedFor += dt
+        if TrackedFor < 0.18 || EvadeFor > 0.0 || change.Length() < 0.1 { return }
+        way : Math.Normalize(change)
+        offset : Offset(current.Position, at)
+        float ahead = offset.Dot(way)
+        if ahead < 0.3 || ahead > change.Length() / dt * 0.42 { return }
+        vec3 lateral = QuaxelAngle.LeftOfXZ(way)
+        float miss = offset.Dot(lateral)
+        if Math.Abs(miss) > 1.15 || Dice.Unit() < 0.26 { return }
+        Evade = lateral * (miss > 0.0 ? 1.0 | -1.0)
+        EvadeFor = 0.37
+    }
+
+    // The animation is a public warning. Disengage a lock and take the
+    // shorter side out only after seeing the trunk start to lean.
+    -bool WatchFalls(HellfeatherSim& game, QuaxelWorld& world, vec3 at, float dt)
+    {
+        for i : 0; i < BattleIsland.FallCount; i++ {
+            int age = (int)game.Royale.FallAge[i]
+            if age < 3 || age > HellfeatherRoyale.FallTicks { continue }
+            path : HellfeatherFall.Path(game.Royale, i)
+            if !path.Hits(at, game.PlayerRadius() + 0.1) { continue }
+            vec3 root = path.Base
+            if Offset(root, at).Length() > game.ViewHalfExtent() { continue }
+            root.Y = game.Terrain.GroundY(root.X, root.Z) + game.PlayerRadius()
+            if !Visible(game, world, at, root) { continue }
+            if SawFall != i {
+                SawFall = i
+                SawFallFor = 0.0
+                return false
+            }
+            SawFallFor += dt
+            if SawFallFor < 0.2 { return false }
+            vec3 side = QuaxelAngle.LeftOfXZ(path.Forward)
+            Evade = side * (Offset(root, at).Dot(side) > 0.0 ? 1.0 | -1.0)
+            EvadeFor = 0.32
+            return true
+        }
+        SawFall = -1
+        return false
+    }
+
+    -int Supplies(HellfeatherCoopRun& run, QuaxelWorld& world, vec3 at)
+    {
+        int choice = -1
+        float best = run.Game.ViewHalfExtent()
+        for i : 0; i < BattleIsland.ChestCount; i++ {
+            p : BattleIsland.Chest(i)
+            offset : Offset(at, p)
+            float d = offset.Length()
+            if d <= 0.01 || d > run.Game.ViewHalfExtent() { continue }
+            float score = d - (BattleIsland.Rare(i) ? 2.0 | 0.0)
+            if score >= best || Offset(run.Game.Royale.Center, p).Length() >= run.Game.Royale.Radius { continue }
+            // See up to the face of the solid box, never through it. Check
+            // whether it is open only once the site itself is in sight.
+            vec3 face = at + offset * Math.Max(0.0, 1.0 - 1.0 / d)
+            face.Y = run.Game.Terrain.GroundY(face.X, face.Z) + run.Game.PlayerRadius()
+            if !Visible(run.Game, world, at, face) || run.Game.Royale.Chests[i] { continue }
+            choice = i
+            best = score
+        }
+        return choice
+    }
+
+    // The raven's route does not reveal a prize to the bots. Treat the
+    // duck and a landed crate like a breakable only once seen on foot.
+    -bool Prize(HellfeatherCoopRun& run, QuaxelWorld& world, vec3 at, vec3& point)
+    {
+        int seats = (int)run.Members.Len
+        int first = seats + (int)run.Game.Enemies.Len
+        for i : first; i < first + 2; i++ {
+            HellfeatherPartyTarget prize
+            if !HellfeatherCoopRuns.TargetAt(run, i, seats, (uint32)0, prize) { continue }
+            vec3 p = prize.Position
+            if Offset(at, p).Length() > run.Game.ViewHalfExtent() { continue }
+            if Offset(run.Game.Royale.Center, p).Length() >= run.Game.Royale.Radius { continue }
+            p.Y += run.Game.PlayerRadius()
+            if !Visible(run.Game, world, at, p) { continue }
+            point = p
+            return true
+        }
+        return false
+    }
+
+    -vec3 Loot(HellfeatherCoopRun& run, int m, vec3 at, int chest, vec3 p)
+    {
+        if Offset(at, p).Length() > 0.01 { Aim = Math.Normalize(Offset(at, p)) }
+        bool locked = chest >= 0 && BattleIsland.Rare(chest)
+        float reach = locked ? HellfeatherRoyale.UnlockRange - 0.35 | run.Game.AxeReach() + 0.12
+        if Offset(at, p).Length() > reach { return p - Aim * (reach - 0.35) }
+        if locked {
+            Holding = run.Game.ReachableGilded(at) == chest
+        } else if PressIn <= 0.0 && run.Members[m].SwingSeconds <= 0.0 {
+            Action = HellfeatherAction.Attack
+            PressIn = HellfeatherRoyale.SwingDelay + Dice.Range(0.0, 0.16)
+        }
+        return at
+    }
+
+    -vec3 Fight(HellfeatherCoopRun& run, int m, vec3 at, int close, bool withdraw)
+    {
+        vec3 target = Offset(at, Tracked)
+        float d = target.Length()
+        vec3 toward = d < 0.01 ? Aim | target / d
+        HellfeatherActionMeans means
+        means.Mana = run.Members[m].Mana
+        slots : run.Members[m].Slots
+        bool spell = slots.Ready(HellfeatherAction.Fireball, means)
+        bool sweep = slots.Ready(HellfeatherAction.Cleave, means)
+        bool axe = slots.Ready(HellfeatherAction.Attack, means)
+        bool melee = d <= run.Game.AxeReach() + run.Game.PlayerRadius()
+        bool crowd = close >= 2
+        bool finish = run.Members[m].Combo.ReadyFor(HellfeatherAction.Cleave)
+        bool fireFinish = run.Members[m].Combo.ReadyFor(HellfeatherAction.Fireball)
+
+        // Estimate where a moving opponent will be when a bolt gets there.
+        // Each cast has both a lead error and a small angular error.
+        bool cast = spell && (!melee || fireFinish) && !(crowd && sweep)
+        float travel = cast ? d / HellfeatherRunes.FireballSpeed * Dice.Range(0.60, 1.0) | 0.0
+        vec3 aim = target + Motion * travel
+        if aim.Length() > 0.01 { Aim = QuaxelAngle.RotateTowardXZ(Aim, Math.Normalize(aim), 0.88) }
+        if PressIn <= 0.0 && run.Members[m].SwingSeconds <= 0.0 && Aim.Dot(toward) > 0.86 {
+            if sweep && d <= run.Game.CleaveReach() && (crowd || finish || !cast && (!melee || Dice.Unit() < 0.6)) {
+                Action = HellfeatherAction.Cleave
+            } else if cast {
+                Action = HellfeatherAction.Fireball
+            } else if melee && axe {
+                Action = HellfeatherAction.Attack
+            }
+            if Action != HellfeatherAction.None {
+                Aim = QuaxelAngle.TurnLeftXZ(Aim, Dice.Range(-0.115, 0.115))
+                PressIn = HellfeatherRoyale.SwingDelay + Dice.Range(0.01, 0.18)
+            }
+        }
+
+        // Skirmishers keep space for bolts, bruisers step in for swings.
+        // When pressed by several opponents, circle out after the sweep.
+        bool kite = crowd || (Boldness < 0.72 && (spell || fireFinish || slots.Cooldowns[HellfeatherAction.Fireball] > 0.0))
+        float ideal = withdraw ? run.Game.ViewHalfExtent() + 2.0 | (kite ? 5.0 + (1.0 - Boldness) * 3.2 | 1.45)
+        float closing = Math.Clamp(d - ideal, -1.0, 1.0)
+        float flank = d > ideal + 2.0 ? 0.32 | 0.8
+        return at + toward * (closing * 3.0) + QuaxelAngle.LeftOfXZ(toward) * (Side * flank * 3.0)
+    }
+
+    -vec3 Inside(vec3 point, vec3 center, float radius)
+    {
+        vec3 delta = Offset(center, point)
+        if delta.Length() <= radius { return point }
+        return center + Math.Normalize(delta) * radius
+    }
+
+    // Contest nearby ground. Pick a fresh post on the near side of a new
+    // ring. A cautious scout stops to watch, a brawler patrols farther.
+    -vec3 Roam(vec3 at, vec3 center, float radius)
+    {
+        if PostRadius != radius {
+            PostRadius = radius
+            Post = Inside(at, center, radius * Dice.Range(0.73, 0.94))
+            RoamFor = 0.0
+        }
+        if RoamFor <= 0.0 {
+            float angle = Dice.Range(0.0, QuaxelAngle.TwoPi)
+            float range = Math.Min(radius * 0.35, 3.0 + 13.0 * Boldness * Boldness)
+            vec3 leg = vec3(Math.Cos(angle), 0.0, Math.Sin(angle)) * (Dice.Range(0.55, 1.0) * range)
+            Patrol = Inside(Post + leg, center, radius * 0.93)
+            RoamFor = Dice.Range(4.0, 7.0) + 2.0 * (1.0 - Boldness)
+        }
+        return Offset(at, Patrol).Length() < 0.65 ? at | Patrol
+    }
+
+    // Try either side and then back diagonals for a nearby way to break
+    // sight. Only the terrain within a few strides can be used as cover.
+    -FindCover(HellfeatherSim& game, vec3 at)
+    {
+        CheckCoverIn = Dice.Range(0.55, 0.95)
+        vec3 back = Offset(Tracked, at)
+        if back.Length() < 0.1 { return }
+        back = Math.Normalize(back)
+        vec3 side = QuaxelAngle.LeftOfXZ(back) * Side
+        for i : 0; i < 4; i++ {
+            vec3 spot = at + side * (i % 2 == 0 ? 2.5 | -2.5)
+            if i > 1 { spot += back * 1.9 }
+            if Offset(game.Royale.Center, spot).Length() > game.Royale.Radius - 0.9 { continue }
+            if !game.LineOpen(at, spot, game.PlayerRadius()) || game.LineOpen(Tracked, spot, HellfeatherRoyale.SightRadius) { continue }
+            Cover = spot
+            HideFor = Dice.Range(1.45, 2.95)
+            return
+        }
+    }
+
+    // Walking only samples the nearby ground. Reuse the game's weighted A*
+    // on a short budget when a straight approach runs into cover.
+    -vec3 Route(HellfeatherSim& game, vec3 at, vec3 goal)
+    {
+        vec3 toward = Offset(at, goal)
+        float d = toward.Length()
+        if d < 0.23 { return vec3(0.0, 0.0, 0.0) }
+        vec3 way = toward / d
+        if ReplanIn > 0.0 && Offset(PathGoal, goal).Length() < 1.8 && Offset(at, Waypoint).Length() > 0.3 {
+            return Math.Normalize(Offset(at, Waypoint))
+        }
+        float r = game.PlayerRadius()
+        if game.LineOpen(at, at + way * Math.Min(d, 1.4), r) { return way }
+        if ReplanIn <= 0.0 {
+            PathGoal = goal
+            ReplanIn = HellfeatherPathScratch.Replan
+            step : at
+            Waypoint = at
+            if game.PlanStep(at, goal, r, 0.0, 24, 72, step) && Offset(at, step).Length() > 0.25 {
+                Waypoint = step
+                return Math.Normalize(Offset(at, Waypoint))
+            }
+        }
+        vec3 side = QuaxelAngle.LeftOfXZ(way) * Side
+        if game.LineOpen(at, at + side * 0.8, r) { return side }
+        return side * -1.0
+    }
+
+    Think(HellfeatherCoopRun& run, QuaxelWorld& world, int m, float dt)
+    {
+        if !Started {
+            Started = true
+            Dice.Begin((uint)run.InstanceId ^ ((uint)(m + 1) * (uint)0x9E3779B1))
+            Boldness = Dice.Unit()
+            Side = Dice.Unit() < 0.5 ? 1.0 | -1.0
+            PressIn = Dice.Range(0.55, 1.85)
+            Aim = HellfeatherCommandBuilder.AimDirectionFromYaw(run.Members[m].Yaw)
+        }
+        PressIn -= dt
+        DashIn -= dt
+        TurnIn -= dt
+        ReplanIn -= dt
+        RoamFor -= dt
+        CheckCoverIn -= dt
+        HideFor -= dt
+        FallBackFor -= dt
+        if TurnIn <= 0.0 {
+            Side = -Side
+            TurnIn = Dice.Range(0.65, 1.65)
+        }
+        Holding = false
+        Tap = false
+        Action = HellfeatherAction.None
+        vec3 at = run.Members[m].Position
+        if run.Members[m].Flight > 0 {
+            Descend(run, m, at)
+            return
+        }
+        if run.Members[m].Afflictions.Frozen() || run.Members[m].Dazed > 0.0 || !run.Game.Terrain.IsReadyWithin(at, 0) {
+            Walk = vec3(0.0, 0.0, 0.0)
+            return
+        }
+
+        // Plan off the same two public circles shown on Tab. Leave time to
+        // travel around obstacles, and follow a moving final circle slightly
+        // ahead of its current center rather than sprinting past its edge.
+        vec3 center = run.Game.Royale.Center
+        vec3 next = run.Game.Royale.NextCenter
+        float radius = run.Game.Royale.Radius
+        float until = run.Game.Royale.Seconds
+        float outside = Offset(center, at).Length() - radius
+        float gap = Offset(next, at).Length() - run.Game.Royale.NextRadius
+        float speed = Math.Max(1.0, run.Members[m].BotMove.MaxSpeed)
+        bool moving = run.Game.Royale.Closing
+        bool small = radius < 6.0
+        vec3 safe = small ? center | next
+        if small && moving { safe += Offset(center, next) * Math.Clamp(0.7 / Math.Max(0.1, until), 0.0, 1.0) }
+        bool rush = outside > -0.65 || (gap > -0.8 && (moving || until < gap / speed + 3.0))
+        bool hurt = run.Members[m].Health + run.Members[m].Guard < run.Members[m].MaxHealth / 2
+        seen : Look(run, world, m, at)
+        bool fighting = Track(seen, dt)
+        WatchShots(run, world, m, at, dt)
+        bool falling = WatchFalls(run.Game, world, at, dt)
+        // Take an opening for the first rune or a quick heal. Don't begin
+        // a long unlock in a fight, but finish one if a rival is still far.
+        int chest = -1
+        bool prize = false
+        vec3 point
+        if !rush && !falling && HideFor <= 0.0 && FallBackFor <= 0.0 {
+            bool need = hurt || !run.Members[m].Slots.Known[HellfeatherAction.Fireball]
+            bool unlocking = run.Members[m].Unlock > 0.65
+            if !fighting {
+                prize = run.Members[m].Unlock <= 0.0 && Prize(run, world, at, point)
+                if !prize { chest = Supplies(run, world, at) }
+            } else if (need || unlocking) && EvadeFor <= 0.0 && seen.Rivals <= 1 && Offset(at, Tracked).Length() > 5.0 {
+                int near = Supplies(run, world, at)
+                if near >= 0 {
+                    if BattleIsland.Rare(near) {
+                        if unlocking && run.Members[m].UnlockChest == near { chest = near }
+                    } else if Offset(at, BattleIsland.Chest(near)).Length() < 2.9 {
+                        chest = near
+                    }
+                }
+            }
+        }
+        vec3 goal = safe
+        if chest >= 0 || prize {
+            if chest >= 0 { point = BattleIsland.Chest(chest) }
+            goal = Loot(run, m, at, chest, point)
+        } else if fighting {
+            float range = Offset(at, Tracked).Length()
+            bool crowded = seen.Rivals > 1 || seen.Close > 1
+            bool exposed = run.Members[m].Guard == 0 && !seen.Weak && Boldness < 0.7
+            bool avoid = !small && (hurt || crowded || (exposed && range > 6.0))
+            if avoid {
+                FallBackFor = 1.25
+                PostRadius = 0.0
+            }
+            goal = Fight(run, m, at, seen.Close, avoid)
+            if !rush && !small && (avoid || PressIn > 0.4) && range > 2.5 {
+                if HideFor <= 0.0 && CheckCoverIn <= 0.0 { FindCover(run.Game, at) }
+                if HideFor > 0.0 { goal = Cover }
+            }
+        } else if !rush && HideFor > 0.0 {
+            goal = Cover
+        } else if !rush && FallBackFor > 0.0 && Offset(LastSeen, at).Length() > 0.1 {
+            goal = at + Math.Normalize(Offset(LastSeen, at)) * 3.0
+        } else if !rush {
+            if Target != 0 && LostFor > 0.0 && !hurt && Boldness > 0.68 {
+                goal = LastSeen
+            } else {
+                // Hold nearby ground until it is time to rotate. Choosing a
+                // new post at the start of the shrink avoids an early rush.
+                goal = moving ? Roam(at, safe, run.Game.Royale.NextRadius) | Roam(at, center, radius)
+            }
+        }
+        if EvadeFor > 0.0 && !Holding { goal = at + Evade * 2.0 }
+        if rush { goal = safe }
+        vec3 before = Walk
+        Walk = Route(run.Game, at, goal)
+        if !rush && Walk.Length() > 0.0 && Offset(center, at + Walk * 1.1).Length() > radius {
+            Walk = Route(run.Game, at, safe)
+        }
+        if !fighting && !Holding && Action == HellfeatherAction.None && Walk.Length() > 0.0 { Aim = Walk }
+
+        // Dash along an established stride only. The normal server gate
+        // still checks the mark, edge of the press, and actual ready tick.
+        bool escape = (rush && Offset(at, safe).Length() > 4.5) || (hurt && seen.Close > 0)
+        bool charge = fighting && chest < 0 && !hurt && !rush && FallBackFor <= 0.0 && Boldness > 0.76 && Offset(at, Tracked).Dot(Walk) > 5.0
+        if (!escape && !charge) || DashIn > 0.0 || Holding || Action != HellfeatherAction.None { return }
+        if before.Dot(Walk) < 0.9 || run.Members[m].Velocity.Dot(Walk) < speed * 0.7 { return }
+        if !run.Members[m].TitheMark || run.Members[m].Afflictions.Hobbled() || run.Members[m].Hindrance.Rooted() { return }
+        vec3 end = at + Walk * (HellfeatherDash.Speed * HellfeatherDash.Duration)
+        if Offset(center, end).Length() > radius + Math.Max(0.0, outside) { return }
+        if !run.Game.LineOpen(at, end, run.Game.PlayerRadius()) { return }
+        Aim = Walk
+        Action = HellfeatherAction.Dash
+        DashIn = HellfeatherDash.Cooldown + Dice.Range(0.18, 0.64)
+    }
+}
+#{
+    #int ThinkTicks = 6
+}

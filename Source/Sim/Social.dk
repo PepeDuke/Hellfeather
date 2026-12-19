@@ -1,0 +1,206 @@
+// Social actions use the existing reliable, ordered party channel. Only
+// the server sends roster pages. Swap in the new list on its final page.
+HellfeatherSocialOp : uint8
+#@{
+    Add, Accept, Reject, Remove, Invite, Join, Decline, Leave, Kick, Refresh
+}
+
+HellfeatherSocialRow
+{
+    uint64 CharacterId
+    uint32 NetId
+    int Roasts
+    string Name = ""
+    bool Online
+    bool Friend
+    bool PendingFrom
+    bool PendingTo
+    bool Invited
+    bool Inviting
+    bool Member
+    bool Leader
+    bool Self
+    bool Busy
+
+    uint16 Flags()
+    {
+        int bits = (Online ? 1 | 0) + (Friend ? 2 | 0) + (PendingFrom ? 4 | 0) + (PendingTo ? 8 | 0)
+        bits += (Invited ? 16 | 0) + (Inviting ? 32 | 0) + (Member ? 64 | 0) + (Leader ? 128 | 0)
+        return (uint16)(bits + (Self ? 256 | 0) + (Busy ? 512 | 0))
+    }
+
+    SetFlags(uint16 bits)
+    {
+        int f = (int)bits
+        Online = (f & 1) != 0
+        Friend = (f & 2) != 0
+        PendingFrom = (f & 4) != 0
+        PendingTo = (f & 8) != 0
+        Invited = (f & 16) != 0
+        Inviting = (f & 32) != 0
+        Member = (f & 64) != 0
+        Leader = (f & 128) != 0
+        Self = (f & 256) != 0
+        Busy = (f & 512) != 0
+    }
+}
+
+HellfeatherSocial
+{
+    HellfeatherSocialRow [] Rows
+    string Notice = ""
+    -HellfeatherSocialRow [] Loading
+
+    bool Apply(uint8 [256]& data, int len)
+    {
+        if len < 3 || len > 256 || data[0] != (uint8)QuaxelPartyPacketTag.Social { return false }
+        if data[1] == (uint8)HellfeatherSocial.Message {
+            int cursor = 2
+            string note = ""
+            if !HellfeatherSocial.ReadText(data, cursor, len, 160, note) || cursor != len { return false }
+            Notice = note
+            return true
+        }
+        if data[1] != (uint8)HellfeatherSocial.Page || data[2] > (uint8)3 { return false }
+        int flags = (int)data[2]
+        int at = 3
+        if (flags & 1) != 0 { Loading.Clear() }
+        while at < len {
+            if at + 16 > len || Loading.Len >= 4096 { return false }
+            HellfeatherSocialRow row
+            row.CharacterId = QuaxelHubCodec.ReadU64(data, at)
+            row.NetId = QuaxelHubCodec.ReadU32(data, at)
+            row.SetFlags(QuaxelHubCodec.ReadU16(data, at))
+            row.Roasts = (int)data[at]
+            at++
+            if row.Roasts > HellfeatherItems.StackMost(HellfeatherItems.RoastedDuck) { return false }
+            if row.CharacterId == (uint64)0 || !HellfeatherSocial.ReadText(data, at, len, HellfeatherNames.MaxNickname, row.Name) { return false }
+            Loading += row
+        }
+        if (flags & 2) != 0 {
+            Rows.Clear()
+            for item : Loading { Rows += item }
+            Loading.Clear()
+        }
+        return true
+    }
+
+    int WritePage(int first, uint8 [256]& data, int& len)
+    {
+        data[0] = (uint8)QuaxelPartyPacketTag.Social
+        data[1] = (uint8)HellfeatherSocial.Page
+        len = 3
+        int i = first
+        while i < Rows.Len && len + 16 + HellfeatherNames.MaxNickname <= 256 {
+            row : Rows[i]
+            QuaxelHubCodec.WriteU64(data, len, row.CharacterId)
+            QuaxelHubCodec.WriteU32(data, len, row.NetId)
+            QuaxelHubCodec.WriteU16(data, len, row.Flags())
+            data[len] = (uint8)row.Roasts
+            len++
+            HellfeatherSocial.WriteText(data, len, row.Name, HellfeatherNames.MaxNickname)
+            i++
+        }
+        data[2] = (uint8)((first == 0 ? 1 | 0) + (i == Rows.Len ? 2 | 0))
+        return i
+    }
+}
+#{
+    #int Page = 250
+    #int Message = 251
+
+    -WriteText(uint8 [256]& data, int& at, string text, int limit)
+    {
+        int n = Math.Min((int)Length(text), limit)
+        data[at] = (uint8)n
+        at++
+        for i : 0; i < n; i++ {
+            data[at] = (uint8)(int)CodeUnitAt(text, (long)i)
+            at++
+        }
+    }
+
+    -bool ReadText(uint8 [256]& data, int& at, int len, int limit, string& text)
+    {
+        if at >= len { return false }
+        int n = (int)data[at]
+        at++
+        if n > limit || at + n > len { return false }
+        text = ""
+        for i : 0; i < n; i++ {
+            int b = (int)data[at]
+            if b < 32 || b >= 127 { return false }
+            text += (string)char(b)
+            at++
+        }
+        return true
+    }
+
+    int Notify(string text, uint8 [256]& data)
+    {
+        data[0] = (uint8)QuaxelPartyPacketTag.Social
+        data[1] = (uint8)Message
+        int n = 2
+        WriteText(data, n, text, 160)
+        return n
+    }
+
+    bool Request(HellfeatherSocialOp op, uint64 target, string nick, uint8 [256]& data, int& len)
+    {
+        if Length(nick) > HellfeatherNames.MaxNickname { return false }
+        data[0] = (uint8)QuaxelPartyPacketTag.Social
+        data[1] = (uint8)op
+        len = 2
+        QuaxelHubCodec.WriteU64(data, len, target)
+        WriteText(data, len, nick, HellfeatherNames.MaxNickname)
+        return true
+    }
+
+    bool Decode(uint8 [256]& data, int len, HellfeatherSocialOp& op, uint64& target, string& nick)
+    {
+        if len < 11 || len > 256 || data[0] != (uint8)QuaxelPartyPacketTag.Social || !IsValid((HellfeatherSocialOp)data[1]) { return false }
+        op = (HellfeatherSocialOp)data[1]
+        int at = 2
+        target = QuaxelHubCodec.ReadU64(data, at)
+        return ReadText(data, at, len, HellfeatherNames.MaxNickname, nick) && at == len
+    }
+}
+T{
+    FriendsPagesArePrivateAndPublishOnlyWhenComplete()
+    {
+        HellfeatherSocial source
+        HellfeatherSocial received
+        for i : 0; i < 50; i++ {
+            HellfeatherSocialRow row
+            row.CharacterId = (uint64)4294967296 + (uint64)i
+            row.Name = "Finch"
+            row.Roasts = 100
+            row.SetFlags((uint16)(1023 - i))
+            source.Rows += row
+        }
+        uint8 [256] data
+        int len = 0
+        int at = 0
+        while at < source.Rows.Len {
+            at = source.WritePage(at, data, len)
+            T.IsTrue(len <= 256)
+            T.IsTrue(received.Apply(data, len))
+            if at < source.Rows.Len { T.AreEqual((int)received.Rows.Len, 0) }
+        }
+        T.AreEqual((int)received.Rows.Len, 50)
+        T.AreEqual((int)received.Rows[49].Flags(), 974)
+        T.AreEqual(received.Rows[49].Roasts, 100)
+        T.AreEqual(received.Rows[49].CharacterId, source.Rows[49].CharacterId)
+        HellfeatherSocialOp op = HellfeatherSocialOp.Refresh
+        uint64 target = (uint64)0
+        string nick = ""
+        T.IsFalse(HellfeatherSocial.Decode(data, len, op, target, nick))
+        T.IsTrue(HellfeatherSocial.Request(HellfeatherSocialOp.Add, source.Rows[1].CharacterId, "Finch", data, len))
+        T.IsFalse(HellfeatherSocial.Decode(data, len - 1, op, target, nick))
+        T.IsTrue(HellfeatherSocial.Decode(data, len, op, target, nick))
+        T.AreEqual(target, source.Rows[1].CharacterId)
+        T.IsTrue(nick == "Finch")
+        T.IsTrue(received.Apply(data, HellfeatherSocial.Notify("Group invitation", data)))
+        T.IsTrue(received.Notice == "Group invitation")
+    }
+}

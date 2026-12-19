@@ -1,0 +1,228 @@
+HellfeatherAutoMap
+{
+    -vec2 ChartAxisX
+    -vec2 ChartAxisZ
+    -float ChartScale
+
+    // Narrow windows clip the atlas at the edges. Keep the whole island,
+    // the initial ring and the key visible even when the window is resized.
+    -FitIsland(int wide, int high)
+    {
+        float diameter = BattleIsland.Radius * 2.0 / (float)ViewStep
+        float across = diameter * Math.Hypot(ChartAxisX.X, ChartAxisZ.X)
+        float down = diameter * Math.Hypot(ChartAxisX.Y, ChartAxisZ.Y)
+        if across < 1.0 || down < 1.0 { return }
+        int room = Math.Min(Height, high - ClearTop - ClearBottom) - 36
+        float fit = Math.Clamp(Math.Min((float)(wide - 10) / across, (float)room / down), 0.1, 1.0)
+        if fit == ChartScale { return }
+        ChartScale = fit
+        AxisX = ChartAxisX * fit
+        AxisZ = ChartAxisZ * fit
+        vec3 c = BattleIsland.Center()
+        Origin = vec2((float)RecordWidth * 0.5, (float)RecordHeight * 0.5) - AxisX * c.X - AxisZ * c.Z
+        Dirty = true
+    }
+
+    // Use the island's own terrain functions. This fills the usual map atlas
+    // window once, without waiting for chunks at the far end of the island.
+    -PaintIsland(QuaxelUi& ui)
+    {
+        vec3 origin = BattleIsland.Center()
+        for v : 0; v < HellfeatherAutoMap.Height; v++ {
+            for u : 0; u < HellfeatherAutoMap.Width; u++ {
+                vec3 p = WorldOf(((float)u + 0.5) * (float)ViewStep, ((float)v + 0.5) * (float)ViewStep) - origin
+                uint color = ChartInk(p.X, p.Z, u, v)
+                ui.SetAtlasTexel(HellfeatherAutoMap.AtlasX + u, HellfeatherAutoMap.AtlasY + v, color)
+            }
+        }
+        // Small roof marks keep the built-up sites readable under the storm.
+        for i : 0; i < BattleIsland.LandmarkCount; i++ {
+            vec2 t = TexelOf(BattleIsland.Landmark(i))
+            int x = HellfeatherAutoMap.AtlasX + (int)t.X / ViewStep
+            int y = HellfeatherAutoMap.AtlasY + (int)t.Y / ViewStep
+            for k : -1; k <= 1; k++ {
+                ui.SetAtlasTexel(x + k, y - 1, 0xFFE9CEA0)
+                ui.SetAtlasTexel(x + k, y, 0xFF423432)
+                ui.SetAtlasTexel(x + k, y + 1, 0xFF271C1D)
+            }
+            ui.SetAtlasTexel(x, y, 0xFFFFB85B)
+        }
+        Dirty = false
+    }
+
+    -uint ChartInk(float x, float z, int u, int v)
+    {
+        float distance = Math.Hypot(x, z)
+        float inland = BattleIsland.Inland(x, z, distance)
+        if inland < -9.0 { return u % 32 == 0 || v % 32 == 0 ? 0xFF1E3544 | 0xFF142735 }
+        if inland < -3.0 { return 0xFF1C4050 }
+        if inland < -1.0 { return 0xFF37717A }
+        if inland < 0.0 { return 0xFFA0CEBF }
+        if inland < 2.0 { return 0xFFD8B979 }
+        float road = BattleIsland.RoadDistance(x, z, distance)
+        if road < 0.8 { return 0xFFC9AE7F }
+        if road < 1.65 { return 0xFF917555 }
+        int zone = BattleIsland.District(x, z)
+        bool ridge = QuaxelNoise.Value((uint)630, x * 0.12, z * 0.12) > 0.57
+        if zone == 1 { return ridge ? 0xFF706186 | 0xFF514767 }
+        if zone == 2 { return ridge ? 0xFF955765 | 0xFF733F50 }
+        if zone == 3 { return ridge ? 0xFFAD7143 | 0xFF845539 }
+        if zone == 4 { return ridge ? 0xFF467861 | 0xFF2C574B }
+        return ridge ? 0xFFBDA469 | 0xFF927749
+    }
+
+    vec2 MapPoint(vec3 point)
+    {
+        vec2 t = TexelOf(point)
+        return vec2((float)OffsetX + t.X / (float)ViewStep, (float)OffsetY + t.Y / (float)ViewStep)
+    }
+
+    // The carrier's heading is public. Draw the route under the district
+    // names and pin the local marker to it until the jump.
+    DrawRavenRoute(QuaxelUi& ui, vec3 forward)
+    {
+        if ViewWidth <= 0 || ViewHeight <= 0 { return }
+        vec3 reach = forward * HellfeatherRoyale.RavenDistance
+        vec2 start = MapPoint(BattleIsland.Center() - reach)
+        vec2 delta = MapPoint(BattleIsland.Center() + reach) - start
+        float distance = Math.Hypot(delta.X, delta.Y)
+        if distance < 1.0 { return }
+        vec2 dir = delta * (1.0 / distance)
+        for layer : 0; layer < 2; layer++ {
+            int pad = layer == 0 ? 1 | 0
+            uint ink = layer == 0 ? 0xC3191724 | Route
+            for i : 0; i <= (int)distance; i++ {
+                vec2 pt = start + dir * (float)i
+                ui.OverlayRect((int)pt.X - pad, (int)pt.Y - pad, 1 + pad * 2, 1 + pad * 2, ink)
+            }
+        }
+        for j : 1; j <= 4; j++ {
+            vec2 tip = start + delta * ((float)j * 0.25)
+            HellfeatherRoyaleHud.Arrow(ui, tip, dir, Route)
+        }
+    }
+
+    DrawIslandDetails(QuaxelUi& ui, vec3 player, vec3 center, float radius, vec3 nextCenter, float nextRadius, int drop, vec3 cargo)
+    {
+        if ViewWidth <= 0 || ViewHeight <= 0 { return }
+        HellfeatherRingView ring
+        ring.Left = ViewX
+        ring.Top = ViewY
+        ring.Right = ViewX + ViewWidth
+        ring.Bottom = ViewY + ViewHeight
+        ring.SetAxes(AxisX * (1.0 / (float)ViewStep), AxisZ * (1.0 / (float)ViewStep))
+        vec2 eye = MapPoint(center)
+        ring.Draw(ui, eye, radius, 0.0, true)
+        vec2 here = MapPoint(player)
+        bool supply = drop == 1 || drop == 2
+        vec2 box = MapPoint(cargo)
+        for i : 0; i < BattleIsland.ZoneCount; i++ {
+            vec2 pt = MapPoint(BattleIsland.ZoneCenter(i))
+            string title = BattleIsland.ZoneName(i)
+            int w = QuaxelCompactFont.Width(title)
+            int x = (int)pt.X - w / 2
+            int y = (int)pt.Y - 3
+            bool nearPlayer = Math.Abs(here.X - pt.X) < (float)(w / 2 + 5) && Math.Abs(here.Y - pt.Y) < 9.0
+            bool nearEye = radius < 10.0 && Math.Abs(eye.X - pt.X) < (float)(w / 2 + 10) && Math.Abs(eye.Y - pt.Y) < 12.0
+            bool nearBox = supply && Math.Abs(box.X - pt.X) < (float)(w / 2 + 8) && Math.Abs(box.Y - pt.Y) < 11.0
+            if nearPlayer || nearEye || nearBox {
+                float avoidY = nearEye ? eye.Y | (nearPlayer ? here.Y | box.Y)
+                y += avoidY < pt.Y ? 14 | -14
+            }
+            ui.OverlayRect(x - 3, y - 2, w + 6, 10, 0xD513101A)
+            ui.OverlayCompactText(x, y, title, 0xFFFFF1C5)
+        }
+        if radius != nextRadius || Math.Hypot(center.X - nextCenter.X, center.Z - nextCenter.Z) > 0.1 {
+            ring.Forecast(ui, MapPoint(nextCenter), nextRadius)
+        }
+        if supply && Math.Hypot(box.X - here.X, box.Y - here.Y) > 5.0 {
+            HellfeatherRoyaleHud.Crate(ui, (int)box.X, (int)box.Y)
+        }
+        Marker(ui, player, 6, 0xFF0D1521, true)
+        Marker(ui, player, 4, Self, true)
+
+        // Brass rules, a title cartouche and a key in the open sea.
+        int middle = ViewX + ViewWidth / 2
+        for n : 0; n < 2; n++ {
+            int y = n == 0 ? ViewY | ViewY + ViewHeight - 1
+            ui.OverlayRect(ViewX, y, ViewWidth, 1, 0xFFAC8755)
+            ui.OverlayRect(ViewX, y, 8, 1, 0xFFFFD989)
+            ui.OverlayRect(ViewX + ViewWidth - 8, y, 8, 1, 0xFFFFD989)
+        }
+        string title = BattleIsland.Title
+        ui.OverlayText(middle - QuaxelUiFont.TextWidth((int)Length(title)) / 2, ViewY + 6, title, 0xFFFFD989)
+        int keyY = ViewY + ViewHeight - 13
+        ui.OverlayRect(middle - 69, keyY + 1, 4, 4, Self)
+        ui.OverlayCompactText(middle - 61, keyY, "You", 0xFFE5EEE9)
+        ui.OverlayRect(middle - 32, keyY + 2, 10, 1, HellfeatherRingView.Rim)
+        ui.OverlayCompactText(middle - 18, keyY, "Ring", 0xFFE5EEE9)
+        for n : 0; n < 3; n++ { ui.OverlayRect(middle + 18 + n * 4, keyY + 2, 2, 1, HellfeatherRingView.Next) }
+        ui.OverlayCompactText(middle + 32, keyY, "Next ring", 0xFFE5EEE9)
+    }
+}
+#{
+    #uint Self = 0xFF4BFFE1
+    #uint Route = 0xFF8EE6FF
+}
+T{
+    IslandChartShowsTheEntireCoastWithoutTrackingRivals()
+    {
+        QuaxelCamera camera
+        camera.Direction = vec3(-1.0, -1.0, -1.0)
+        camera.Up = vec3(0.0, 1.0, 0.0)
+        camera.FrameHalfWidth = 16.0
+        camera.FrameHalfHeight = 9.0
+        camera.Near = 0.01
+        camera.Far = 50.0
+        camera.UpdateBounds(960, 540)
+        vec3 origin = BattleIsland.Center()
+        vec4 [] sites
+        sites += vec4(origin, BattleIsland.Radius)
+        HellfeatherAutoMap map
+        map.Configure(camera.ViewProjection(origin + vec3(8.0, 8.0, 8.0)), sites, HellfeatherRealm.BattleRoyale)
+        QuaxelUi ui()
+        ui.FitPixels(HellfeatherHud.GridWidth, HellfeatherHud.GridHeight)
+        HellfeatherInventoryArt.EnsurePainted(ui)
+        map.Draw(ui, 960, 540, origin, vec2(240.0, 116.0))
+        map.DrawRavenRoute(ui, vec3(1.0, 0.0, 0.0))
+        map.DrawIslandDetails(ui, BattleIsland.Spawn(0), origin, BattleIsland.Radius, BattleIsland.ZoneCenter(1), 32.0, 1, BattleIsland.ZoneCenter(2))
+        for i : 0; i < HellfeatherRoyale.Contestants; i++ {
+            vec3 p = BattleIsland.Spawn(i)
+            T.IsTrue(map.Seen(p))
+            vec2 location = map.MapPoint(p)
+            T.IsTrue(location.X >= 112.0 && location.X < 368.0 && location.Y >= 22.0 && location.Y < 211.0)
+        }
+        T.IsFalse(map.Dirty)
+        ui.Layout(960, 540, 0, 0, false)
+        int markers = 0
+        bool current = false
+        bool future = false
+        bool route = false
+        bool supply = false
+        for i : 0; i < ui.CommandCount; i++ {
+            QuaxelUiCommand cmd = ui.GetCommand(i)
+            if cmd.Color == HellfeatherAutoMap.Self { markers++ }
+            if cmd.Color == HellfeatherRingView.Rim && cmd.Y > 100 && cmd.Y < 280 { current = true }
+            if cmd.Color == HellfeatherRingView.Next && cmd.Y > 100 && cmd.Y < 280 { future = true }
+            if cmd.Color == HellfeatherAutoMap.Route { route = true }
+            if cmd.Color == HellfeatherRoyaleHud.DropGold { supply = true }
+        }
+        // The player and the key are the only two teal marks.
+        T.AreEqual(markers, 2)
+        T.IsTrue(current && future && route && supply)
+        ui.MarkAtlasUploaded()
+        map.Zoom(-1)
+        map.Draw(ui, 960, 540, origin, vec2(240.0, 116.0))
+        T.IsFalse(ui.AtlasDirty)
+        map.Draw(ui, 400, 540, origin, vec2(100.0, 116.0))
+        for i : 0; i < 64; i++ {
+            float angle = (float)i * (6.2831853 / 64.0)
+            vec3 coast = origin + vec3(Math.Cos(angle), 0.0, Math.Sin(angle)) * BattleIsland.Radius
+            vec2 location = map.MapPoint(coast)
+            T.IsTrue(location.X >= 4.0 && location.X < 197.0 && location.Y >= 38.0 && location.Y < 199.0)
+        }
+        map.Draw(ui, 960, 540, origin, vec2(240.0, 116.0))
+        vec2 back = map.MapPoint(origin)
+        T.IsTrue(Math.Abs(back.X - 240.0) <= 1.0)
+    }
+}

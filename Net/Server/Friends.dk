@@ -1,0 +1,172 @@
+// One edge per unordered pair. Before acceptance only the receiver can
+// accept or reject. The sender can cancel without impersonating the receiver.
+HellfeatherFriend
+{
+    uint64 Sender
+    uint64 Receiver
+    bool Accepted
+
+    uint64 Other(uint64 who)
+    {
+        if who == Sender { return Receiver }
+        if who == Receiver { return Sender }
+        return (uint64)0
+    }
+}
+
+HellfeatherRoster
+{
+    HellfeatherFriend [] Friends
+
+    -bool LoadFriends()
+    {
+        db : Db
+        Friends.Clear()
+        rows :: db.Query("SELECT sender_id, receiver_id, accepted FROM roster_friends")
+        while rows.Next() {
+            HellfeatherFriend link
+            link.Sender = (uint64)rows.GetLong(0)
+            link.Receiver = (uint64)rows.GetLong(1)
+            link.Accepted = rows.GetBool(2)
+            if Find(link.Sender) >= 0 && Find(link.Receiver) >= 0 { Friends += link }
+        }
+        return !rows.Failed()
+    }
+
+    -bool StoreFriend(HellfeatherFriend link, bool remove)
+    {
+        if Length(DbUrl) == 0 { return Save() }
+        if !EnsureDbOpen() { return false }
+        db : Db
+        if remove {
+            drop :: db.Prepare("DELETE FROM roster_friends WHERE sender_id = ? AND receiver_id = ?")
+            if !drop.IsReady() { return false }
+            drop.AddLong((long)link.Sender)
+            drop.AddLong((long)link.Receiver)
+            return drop.Execute() >= 0
+        }
+        stmt :: db.Prepare("INSERT INTO roster_friends (sender_id, receiver_id, accepted) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE accepted = VALUES(accepted)")
+        if !stmt.IsReady() { return false }
+        stmt.AddLong((long)link.Sender)
+        stmt.AddLong((long)link.Receiver)
+        stmt.AddBool(link.Accepted)
+        return stmt.Execute() >= 0
+    }
+
+    int FriendIndex(uint64 me, uint64 other)
+    {
+        if other == (uint64)0 { return -1 }
+        for i : 0; i < Friends.Len; i++ {
+            if Friends[i].Other(me) == other { return (int)i }
+        }
+        return -1
+    }
+
+    -int Contacts(uint64 who, bool incoming)
+    {
+        int count = 0
+        for link : Friends {
+            if (link.Receiver == who && (incoming || link.Accepted)) || (link.Sender == who && !incoming) {
+                if Find(link.Other(who)) >= 0 { count++ }
+            }
+        }
+        return count
+    }
+
+    bool ChangeFriend(HellfeatherSocialOp op, uint64 me, uint64 other)
+    {
+        if me == other || Find(me) < 0 || Find(other) < 0 { return false }
+        int index = FriendIndex(me, other)
+        if op == HellfeatherSocialOp.Add {
+            if index >= 0 || Contacts(me, false) >= 100 || Contacts(other, true) >= 100 { return false }
+            HellfeatherFriend next
+            next.Sender = me
+            next.Receiver = other
+            Friends += next
+            if StoreFriend(next, false) { return true }
+            Friends--
+            return false
+        }
+        if index < 0 { return false }
+        HellfeatherFriend link = Friends[index]
+        if op == HellfeatherSocialOp.Accept {
+            if link.Accepted || link.Receiver != me || Contacts(me, false) >= 100 { return false }
+            Friends[index].Accepted = true
+            if StoreFriend(Friends[index], false) { return true }
+            Friends[index].Accepted = false
+            return false
+        }
+        if op == HellfeatherSocialOp.Reject {
+            if link.Accepted || link.Receiver != me { return false }
+        } else if op != HellfeatherSocialOp.Remove || (!link.Accepted && link.Sender != me) { return false }
+        Friends[index] = Friends[Friends.Len - 1]
+        Friends--
+        if StoreFriend(link, true) { return true }
+        Friends += link
+        return false
+    }
+}
+T{
+    DatabaseKeepsPendingAndAcceptedFriendsAfterRestart()
+    {
+        string file = ".duck/friends-restart.db"
+        QuaxelFiles.Remove(file)
+        QuaxelFiles.Remove(file + "-wal")
+        QuaxelFiles.Remove(file + "-shm")
+        HellfeatherRoster roster
+        roster.DbUrl = "sqlite:" + file
+        T.IsTrue(roster.Load())
+        uint64 a = (uint64)0
+        uint64 b = (uint64)0
+        T.IsTrue(roster.Create((uint64)3, "Azure", (long)9, a) == HellfeatherRosterCode.Ok)
+        T.IsTrue(roster.Create((uint64)4, "Scarlet", (long)9, b) == HellfeatherRosterCode.Ok)
+        T.IsTrue(roster.ChangeFriend(HellfeatherSocialOp.Add, a, b))
+        roster.CloseDatabase()
+        HellfeatherRoster pending
+        pending.DbUrl = roster.DbUrl
+        T.IsTrue(pending.Load())
+        T.AreEqual((int)pending.Friends.Len, 1)
+        T.IsFalse(pending.Friends[0].Accepted)
+        T.IsTrue(pending.ChangeFriend(HellfeatherSocialOp.Accept, b, a))
+        pending.CloseDatabase()
+        T.IsTrue(roster.Load())
+        T.AreEqual((int)roster.Friends.Len, 1)
+        T.IsTrue(roster.Friends[0].Accepted)
+        T.IsTrue(roster.ChangeFriend(HellfeatherSocialOp.Remove, b, a))
+        roster.CloseDatabase()
+        T.IsTrue(pending.Load())
+        T.AreEqual((int)pending.Friends.Len, 0)
+        pending.CloseDatabase()
+    }
+
+    RequestsBelongToTheirReceiverAndSurviveLogout()
+    {
+        HellfeatherRoster roster
+        uint64 a = (uint64)0
+        uint64 b = (uint64)0
+        roster.Create((uint64)1, "Wren", (long)1, a)
+        roster.Create((uint64)2, "Finch", (long)1, b)
+        T.AreEqual(roster.Named("fiNCH"), b)
+        T.IsFalse(roster.ChangeFriend(HellfeatherSocialOp.Add, a, a))
+        T.IsTrue(roster.ChangeFriend(HellfeatherSocialOp.Add, a, b))
+        T.IsFalse(roster.ChangeFriend(HellfeatherSocialOp.Add, b, a))
+        T.IsFalse(roster.ChangeFriend(HellfeatherSocialOp.Accept, a, b))
+        T.IsTrue(roster.ChangeFriend(HellfeatherSocialOp.Reject, b, a))
+        T.IsFalse(roster.ChangeFriend(HellfeatherSocialOp.Accept, b, a))
+        T.IsTrue(roster.ChangeFriend(HellfeatherSocialOp.Add, a, b))
+        T.IsTrue(roster.ChangeFriend(HellfeatherSocialOp.Accept, b, a))
+        T.IsFalse(roster.ChangeFriend(HellfeatherSocialOp.Reject, b, a))
+        roster.Folder = ".duck/test-contacts"
+        QuaxelFiles.Remove(roster.FilePath(0))
+        QuaxelFiles.Remove(roster.FilePath(1))
+        T.IsTrue(roster.Save())
+        HellfeatherRoster after
+        after.Folder = roster.Folder
+        uint8 [] bytes
+        T.IsTrue(QuaxelFiles.ReadBytes(roster.FilePath(roster.NewestFile()), bytes))
+        T.IsTrue(after.Restore(bytes))
+        T.IsTrue(after.Friends[after.FriendIndex(b, a)].Accepted)
+        T.IsTrue(after.ChangeFriend(HellfeatherSocialOp.Remove, a, b))
+        T.AreEqual(after.FriendIndex(b, a), -1)
+    }
+}

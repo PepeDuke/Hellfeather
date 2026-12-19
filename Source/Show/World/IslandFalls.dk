@@ -1,0 +1,155 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    -int [16] FallingNodes
+    -float [16] FallingTicks
+    -int FallingVisible
+
+    -HideFall(QuaxelWorld& world, int i)
+    {
+        if FallingNodes[i] != 0 {
+            world.DestroyNode(FallingNodes[i])
+            FallingNodes[i] = 0
+            FallingVisible--
+        }
+        FallingTicks[i] = 0.0
+    }
+
+    -BreakOnLanding(QuaxelWorld& world, int i, vec3 base, vec3 direction)
+    {
+        int node = FallingNodes[i]
+        bool stone = BattleIsland.FallPillar(i)
+        QuaxelDestructibleMaterial mat = stone ? QuaxelDestructibleMaterial.Stone() | QuaxelDestructibleMaterial.Wood()
+        if Terrain.SpawnDebris { FractureNode(world, node, base, stone ? 1.5 | 1.1, mat, stone ? 4 | 5, 2) }
+        // Keep the source alive long enough to finish the positional sound.
+        world.SetHidden(node, true)
+        ShowSoundAt(world, node, HellfeatherSound.VaultFall, stone ? 1.1 | 1.45)
+        vec3 up = vec3(0.0, 1.0, 0.0)
+        QuaxelEffectStyle dust = QuaxelEffectStyle.Dust()
+        dust.Burst = 28
+        dust.VoxelSize = 0.088
+        dust.SpawnRadius = 0.86
+        dust.SpeedMin = 1.7
+        dust.SpeedMax = 4.1
+        dust.LifeMax = 0.92
+        dust.Drag = 2.4
+        dust.SizeEnd = 3.8
+        dust.ColorStart = stone ? 0xefd8ac | 0xb69b58
+        dust.ColorMiddle = stone ? 0xa39a8b | 0x708052
+        dust.ColorEnd = stone ? 0x554b41 | 0x283e32
+        QuaxelEffectStyle chips = QuaxelEffectStyle.Sparks()
+        chips.Burst = 19
+        chips.VoxelSize = 0.082
+        chips.SpawnFlat = true
+        chips.SpawnRadius = 0.7
+        chips.SpeedMax = 5.5
+        chips.Spread = 75.0
+        chips.Streak = 0.08
+        chips.ColorStart = stone ? 0xffdfa8 | 0x8abc85
+        chips.ColorMiddle = stone ? 0xb09454 | 0x377160
+        chips.ColorEnd = stone ? 0x544d42 | 0x223329
+        for n : 0...2 {
+            float reach = BattleIsland.FallHeight(i) * (0.25 + 0.32 * (float)n)
+            vec3 p = base + direction * reach
+            int h = Terrain.ColumnHeight(Terrain.ColumnAt(p.X), Terrain.ColumnAt(p.Z))
+            if h >= 0 { p.Y = Terrain.SurfaceY(h) }
+            ShowEffect(world, dust, p + up * 0.22, up)
+            ShowEffect(world, chips, p + up * 0.3, up + direction * 0.3)
+        }
+    }
+
+    // Only the server starts a fall and applies the hit. Interpolate up to
+    // the next packet, never past impact. Old settled entries in a snapshot
+    // neither replay a distant explosion nor allocate a second set of debris.
+    -StepIslandFalls(QuaxelWorld& world, float dt)
+    {
+        bool island = Royale.Active && Terrain.Realm == HellfeatherRealm.BattleRoyale
+        float span = (float)HellfeatherRoyale.FallTicks
+        for i : 0; i < BattleIsland.FallCount; i++ {
+            int age = island ? (int)Royale.FallAge[i] | 0
+            if age == 0 {
+                if FallingNodes[i] != 0 { HideFall(world, i) }
+                continue
+            }
+            if age == 255 && FallingNodes[i] == 0 { continue }
+            int slot = Terrain.FallPlacement(i)
+            if slot < 0 { continue }
+            vec3 base = Terrain.PlacementPosition(slot)
+            int node = FallingNodes[i]
+            if GroundDistance(base, PlayerPlace.Position) > 31.0 || !Terrain.IsReadyWithin(base, 0) {
+                if node != 0 { HideFall(world, i) }
+                continue
+            }
+            if node == 0 {
+                node = world.CreateNode()
+                if !world.AttachVoxels(node, Terrain.Placements[slot].Volume) {
+                    world.DestroyNode(node)
+                    continue
+                }
+                world.SetCatchesEffects(node, false)
+                world.AttachTransform(node, QuaxelTransform.Make(base, vec3(1.0, 1.0, 1.0)))
+                FallingNodes[i] = node
+                FallingVisible++
+                if age <= 15 { ShowSoundAt(world, node, HellfeatherSound.VaultCrack, BattleIsland.FallPillar(i) ? 1.12 | 1.4) }
+            }
+            if FallingTicks[i] > span {
+                FallingTicks[i] += 60.0 * dt
+                if FallingTicks[i] >= span + 150.0 { HideFall(world, i) }
+                continue
+            }
+            float elapsed = Math.Clamp(FallingTicks[i] + 60.0 * dt, (float)age, (float)age + 3.0)
+            FallingTicks[i] = Math.Min(elapsed, span)
+            float t = FallingTicks[i] / span
+            vec3 dir = Royale.FallDirection(i)
+            vec3 axis = vec3(dir.Z, 0.0, -dir.X)
+            float length = BattleIsland.FallHeight(i)
+            vec3 tip = base + dir * length
+            int floor = Terrain.ColumnHeight(Terrain.ColumnAt(tip.X), Terrain.ColumnAt(tip.Z))
+            float rise = floor < 0 ? 0.0 | Terrain.SurfaceY(floor) - base.Y
+            float angle = 1.570796 - Math.Asin(Math.Clamp((rise + 0.55) / length, -0.5, 0.65))
+            quat turn = quat.FromAxisAngle(axis, angle * t * (0.25 + t * 0.75))
+            vec3 center = base + turn.Rotate(vec3(0.0, length * 0.5, 0.0))
+            float cell = HellfeatherArt.FineVoxel
+            QuaxelTransform pose = QuaxelTransform.Make(center, vec3(cell, cell, cell))
+            pose.Rotation = turn
+            world.SetTransform(node, pose)
+            if age == 255 {
+                BreakOnLanding(world, i, base, dir)
+                FallingTicks[i] = span + 1.0
+            }
+        }
+    }
+}
+T{
+    BattleIslandFallPivotsAndShattersOnlyOnTheServerImpact()
+    {
+        QuaxelWorld world()
+        HellfeatherGame game()
+        T.IsTrue(game.Prepare(world))
+        vec3 base = BattleIsland.FallPoint(2)
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.BattleRoyale, base + vec3(0.0, 0.0, 3.0), false))
+        game.Royale.Active = true
+        T.IsTrue(game.Royale.BeginFall(2, vec3(1.0, 0.0, 0.0)))
+        T.IsTrue(game.Terrain.Fell(world, 2))
+        game.StepIslandFalls(world, 0.016)
+        T.AreEqual(game.FallingVisible, 1)
+        int node = game.FallingNodes[2]
+        T.IsTrue(world.Exists(node))
+        vec3 upright = world.GetPosition(node)
+        game.Royale.FallAge[2] = (uint8)48
+        game.StepIslandFalls(world, 0.016)
+        vec3 tipped = world.GetPosition(node)
+        T.IsTrue(tipped.X > upright.X + 1.0 && tipped.Y < upright.Y)
+        int before = game.Terrain.ActiveBodyCount()
+        game.Royale.FallAge[2] = (uint8)255
+        game.StepIslandFalls(world, 0.016)
+        T.IsTrue(world.IsHidden(node))
+        int after = game.Terrain.ActiveBodyCount()
+        T.IsTrue(after > before)
+        game.StepIslandFalls(world, 0.016)
+        T.AreEqual(game.Terrain.ActiveBodyCount(), after)
+        game.Royale.Active = false
+        game.StepIslandFalls(world, 0.016)
+        T.IsFalse(world.Exists(node))
+        T.AreEqual(game.FallingVisible, 0)
+    }
+}

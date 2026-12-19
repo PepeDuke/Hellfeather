@@ -1,0 +1,388 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    HellfeatherRivals ArenaPeers
+    -HellfeatherHudVoxels ScoreFrame
+    -bool ScoreShown
+
+    -bool ScoreVisible()
+    {
+        return Royale.Active && Royale.Phase > 0 && (Royale.Place == 0 || Royale.Spectating != (uint32)0) && !Royale.Finished && Terrain.Realm == HellfeatherRealm.BattleRoyale && !AutoMap.Open && !Runes.Open && Screen == HellfeatherScreen.Playing && !TravelPending() && !Cutscene.Playing && !InCloseUp() && VictorySeconds <= 0.0
+    }
+
+    -AnchorScore(QuaxelWorld& world, int width, int height, int scale)
+    {
+        if CameraNode == 0 { return }
+        if ScoreFrame.Node == 0 {
+            ScoreFrame.Scoreboard = true
+            if !ScoreFrame.Spawn(world, CameraNode) { return }
+        }
+        ScoreFrame.Anchor(world, width, height, HellfeatherHudVoxelArt.ScoreLeft(width / scale), HellfeatherHudVoxelArt.ScoreTop, scale)
+        ScoreShown = ScoreFrame.Volume >= 0
+    }
+
+    // Match the tell projection to the ground under the local player. The
+    // ring damages by horizontal distance, independent of elevation.
+    -DrawRoyaleRing(QuaxelUi& ui, mat4 screen, int width, int height)
+    {
+        vec3 player = PlayerPlace.Position
+        float floorY = player.Y - PlayerRadius()
+        float w = (float)width * 0.5
+        float h = (float)height * 0.5
+        vec4 ax = screen * vec4(1.0, 0.0, 0.0, 0.0)
+        vec4 az = screen * vec4(0.0, 0.0, 1.0, 0.0)
+        vec4 mid = screen * vec4(Royale.Center.X, floorY, Royale.Center.Z, 1.0)
+        HellfeatherRingView ring
+        ring.Right = width
+        ring.Bottom = height
+        ring.SetAxes(vec2(w * ax.X, h * ax.Y), vec2(w * az.X, h * az.Y))
+        float clock = (float)((double)StepsSimulated * Quaxel.FixedDeltaSeconds())
+        ring.Draw(ui, vec2((mid.X + 1.0) * w, (mid.Y + 1.0) * h), Royale.Radius, clock, false)
+        // When forced to rotate, keep the direction of safety visible even
+        // when the destination lies off screen. Once safe, point to the next.
+        bool danger = Math.Hypot(Royale.Center.X - player.X, Royale.Center.Z - player.Z) > Royale.Radius
+        vec3 to = danger ? Royale.Center | Royale.NextCenter
+        float reach = danger ? Royale.Radius | Royale.NextRadius
+        if reach <= 0.0 || Math.Hypot(to.X - player.X, to.Z - player.Z) <= reach { return }
+        vec4 from = screen * vec4(player.X, floorY, player.Z, 1.0)
+        vec4 toward = screen * vec4(to.X, floorY, to.Z, 1.0)
+        vec2 delta = vec2((toward.X - from.X) * w, (toward.Y - from.Y) * h)
+        float distance = Math.Hypot(delta.X, delta.Y)
+        if distance < 1.0 { return }
+        vec2 dir = delta * (1.0 / distance)
+        vec2 tip = vec2((from.X + 1.0) * w, (from.Y + 1.0) * h) + dir * (26.0 + 1.5 * Math.Sin(clock * 5.0))
+        HellfeatherRoyaleHud.Arrow(ui, tip, dir, danger ? HellfeatherRingView.Rim | HellfeatherRingView.Next)
+    }
+
+    -string RingStatus()
+    {
+        int seconds = Math.Max(0, (int)Math.Ceil(Royale.Seconds))
+        string countdown = QuaxelUi.FormatInt(seconds) + "s"
+        if Royale.Phase == 0 { return "Starts in " + countdown }
+        if Royale.NextRadius <= 0.0 { return Royale.Radius <= 0.0 ? "No safe ground" | "Final ring  " + countdown }
+        bool moving = Math.Hypot(Royale.NextCenter.X - Royale.Center.X, Royale.NextCenter.Z - Royale.Center.Z) > Royale.Radius - Royale.NextRadius
+        if Royale.Closing { return (moving ? "Moving  " | "Closing  ") + countdown }
+        return (moving ? "Moves in " | "Closes in ") + countdown
+    }
+
+    -DrawRoyaleHud(QuaxelUi& ui, int wide, int high)
+    {
+        if Terrain.Realm != HellfeatherRealm.BattleRoyale { return }
+        int middle = wide / 2
+        if Royale.Spectating != (uint32)0 && !Royale.Finished {
+            string ally = "Teammate"
+            for row : Friends.View.Rows {
+                if row.Member && row.NetId == Royale.Spectating { ally = row.Name }
+            }
+            HellfeatherRoyaleHud.Ribbon(ui, middle, high - HellfeatherAutoMap.ClearBottom - 17, "Spectating  " + ally + "     F7  Leave", HellfeatherFriends.Mint)
+        } else if Royale.Place > 0 {
+            bool won = Royale.Place == 1
+            string title = won ? "VICTORY" | "ELIMINATED"
+            if Royale.Grouped { title = won ? "TEAM VICTORY" | "TEAM ELIMINATED" }
+            string score = "Rank " + QuaxelUi.FormatInt(Royale.Place) + " of " + QuaxelUi.FormatInt(HellfeatherRoyale.Contestants) + "     Kills " + QuaxelUi.FormatInt(Royale.Kills)
+            string back = "Returning to Orra's Crossing in " + QuaxelUi.FormatInt((int)Math.Ceil(Royale.Seconds)) + "s"
+            float age = Math.Max(0.0, HellfeatherRoyale.ReturnSeconds - Royale.Seconds)
+            int y = won ? 4 | high / 2 - 48
+            HellfeatherRoyaleHud.Band(ui, wide, y, title, score, back, won ? 0xFFFFD978 | 0xFFFF886A, age * 0.9)
+            if won {
+                HellfeatherRoyaleHud.Laurels(ui, wide, y, title)
+                prize : HellfeatherItems.Get(HellfeatherItems.RoastedDuck)
+                HellfeatherRoyaleHud.Ribbon(ui, middle, high - 24, "Victory prize     1 " + prize.Name, 0xFFFFD978)
+            }
+            return
+        }
+        string status = RingStatus()
+        string alive = QuaxelUi.FormatInt(Royale.Alive) + " alive"
+        if AutoMap.Open || Runes.Open {
+            string info = alive + "     " + status
+            if Royale.Flight > 0 && Royale.Phase > 0 { info = FlightPrompt() + "     " + FlightReading() }
+            int anchor = Runes.Open ? wide - 86 | middle
+            HellfeatherRoyaleHud.Ribbon(ui, anchor, Runes.Open ? 18 | 4, info, 0xFFF9E5BB)
+            return
+        }
+        if Royale.Phase == 0 {
+            HellfeatherRoyaleHud.Band(ui, wide, high / 4 - 33, BattleIsland.Title, alive + "     " + status, "LMB  Axe     Q  Cleave     Shift  Dash     R  Runes", 0xFFFFD978, -1.0)
+            HellfeatherRoyaleHud.Ribbon(ui, middle, high - HellfeatherAutoMap.ClearBottom - 33, "Tab  Flight path     Space  Jump     WASD  Steer", HellfeatherAutoMap.Route)
+            HellfeatherRoyaleHud.Ribbon(ui, middle, high - HellfeatherAutoMap.ClearBottom - 17, "Break wooden chests. Hold LMB on gilded chests.", 0xFFF6D69B)
+            return
+        }
+        // Under the FPS counter, away from enemy health at the top centre.
+        int x = HellfeatherHudVoxelArt.ScoreLeft(wide)
+        int y = HellfeatherHudVoxelArt.ScoreTop
+        int right = x + HellfeatherHudVoxelArt.ScoreWidth - 9
+        // The frame is built lazily like the action bar. Keep text readable
+        // even on clients that cannot allocate another voxel volume.
+        if !ScoreShown { ui.OverlayRect(x, y, HellfeatherHudVoxelArt.ScoreWidth, HellfeatherHudVoxelArt.ScoreHeight, 0xDE140F18) }
+        ui.OverlayText(x + 9, y + 8, alive, 0xFFFFE9BE)
+        string kills = QuaxelUi.FormatInt(Royale.Kills) + " kills"
+        ui.OverlayCompactText(right - QuaxelCompactFont.Width(kills), y + 9, kills, 0xFFFFAA79)
+        ui.OverlayCompactText(x + 9, y + 22, "Ring " + QuaxelUi.FormatInt(Royale.Phase), 0xFFD5B7FF)
+        ui.OverlayCompactText(right - QuaxelCompactFont.Width(status), y + 22, status, Royale.Closing ? 0xFFF0CBFF | 0xFFFFD978)
+        string power = "+" + QuaxelUi.FormatInt(Royale.Power) + "% power"
+        string guard = QuaxelUi.FormatInt(Royale.Guard) + " guard"
+        ui.OverlayCompactText(x + 9, y + 36, power, 0xFFFFC38F)
+        ui.OverlayCompactText(right - QuaxelCompactFont.Width(guard), y + 36, guard, 0xFF81E9FA)
+        ui.OverlayCompactText(x + 13, y + 48, "Tab", 0xFFFFE9BE)
+        ui.OverlayCompactText(x + 31, y + 48, "Map", 0xFFDDD2C3)
+        ui.OverlayCompactText(x + 63, y + 48, "F7", 0xFFFFE9BE)
+        ui.OverlayCompactText(x + 80, y + 48, "Leave", 0xFFDDD2C3)
+        if Royale.Flight > 0 {
+            DrawFlightHud(ui, middle, high - HellfeatherAutoMap.ClearBottom - 38)
+            return
+        }
+        vec3 p = PlayerPlace.Position
+        if Royale.Drop == 1 || Royale.Drop == 2 {
+            bool inbound = Royale.Drop == 1
+            vec3 point = Royale.DropAt
+            string district = BattleIsland.ZoneName(BattleIsland.ZoneAt(point.X, point.Z))
+            string meter = QuaxelUi.FormatInt((int)Math.Round(GroundDistance(point, p))) + "m"
+            string eta = inbound ? QuaxelUi.FormatInt((int)Math.Ceil(Royale.DropSeconds)) + "s" | "Landed"
+            int top = y + HellfeatherHudVoxelArt.ScoreHeight + 2
+            ui.OverlayRect(x, top, HellfeatherHudVoxelArt.ScoreWidth, 21, 0xDE140F18)
+            ui.OverlayRect(x, top, HellfeatherHudVoxelArt.ScoreWidth, 1, HellfeatherRoyaleHud.DropGold)
+            HellfeatherRoyaleHud.Crate(ui, x + 9, top + 10)
+            ui.OverlayCompactText(x + 18, top + 4, "Supply drop", HellfeatherRoyaleHud.DropGold)
+            ui.OverlayCompactText(right - QuaxelCompactFont.Width(eta), top + 4, eta, 0xFFFFE9BE)
+            ui.OverlayCompactText(x + 18, top + 12, district, 0xFFDBC5AF)
+            ui.OverlayCompactText(right - QuaxelCompactFont.Width(meter), top + 12, meter, 0xFFDBC5AF)
+        }
+        float gap = Math.Hypot(Royale.Center.X - p.X, Royale.Center.Z - p.Z) - Royale.Radius
+        if gap > 0.0 {
+            string warning = Royale.Radius > 0.0 ? "Outside the ring   -   " + QuaxelUi.FormatInt((int)Math.Ceil(gap)) + "m to safety" | "No safe ground"
+            int warningY = wide < QuaxelCompactFont.Width(warning) + 216 ? 71 | 32
+            HellfeatherRoyaleHud.Ribbon(ui, middle, warningY, warning, 0xFFFFBBA4)
+        }
+        if Royale.LootSeconds > 0.0 {
+            HellfeatherRoyaleHud.Ribbon(ui, middle, high - HellfeatherAutoMap.ClearBottom - 17, Royale.LootText(), Royale.RareLoot ? 0xFFFFD269 | 0xFFBCEBD2)
+        } else if (double)StepsSimulated * Quaxel.FixedDeltaSeconds() < RivalClaimUntil {
+            HellfeatherRoyaleHud.Ribbon(ui, middle, high - HellfeatherAutoMap.ClearBottom - 17, "A rival opened the chest", 0xFFFFBBA4)
+        }
+    }
+
+    -string FlightPrompt()
+    {
+        if Royale.Flight == 1 { return "Space  Jump" }
+        if Royale.Flight == 2 { return "Space  Open wings" }
+        return "WASD  Steer"
+    }
+
+    -string FlightReading()
+    {
+        if Royale.Flight == 1 {
+            float left = Math.Max(0.0, HellfeatherRoyale.RavenDuration - Royale.RavenSeconds)
+            return "Auto jump in " + QuaxelUi.FormatInt((int)Math.Ceil(left)) + "s"
+        }
+        return QuaxelUi.FormatInt((int)Math.Ceil(Royale.FlightHeight)) + "m above ground"
+    }
+
+    // The carrier's route and the height above the island use the same
+    // scale on the card. The notch during free fall marks automatic braking.
+    -DrawFlightHud(QuaxelUi& ui, int middle, int y)
+    {
+        bool riding = Royale.Flight == 1
+        bool diving = Royale.Flight == 2
+        string title = riding ? "RAVEN" | (diving ? "FREE FALL" | "GLIDING")
+        string prompt = FlightPrompt()
+        string reading = FlightReading()
+        string help = riding ? "Tab  Flight path" | "WASD  Steer"
+        if !riding && !diving { help = "Wings open" }
+        float progress = riding ? Royale.RavenSeconds / HellfeatherRoyale.RavenDuration | Royale.FlightHeight / HellfeatherRoyale.RavenHeight
+        int fill = (int)Math.Round(162.0 * Math.Clamp(progress, 0.0, 1.0))
+        uint ink = diving ? 0xFFFFB77A | HellfeatherAutoMap.Route
+        int x = middle - 88
+        ui.OverlayRect(x, y, 176, 33, 0xE412101B)
+        ui.OverlayRect(x, y, 176, 1, ink)
+        ui.OverlayText(x + 7, y + 5, title, ink)
+        ui.OverlayCompactText(x + 169 - QuaxelCompactFont.Width(reading), y + 6, reading, 0xFFF7EBCF)
+        ui.OverlayRect(x + 7, y + 16, 162, 2, 0xFF554250)
+        if fill > 0 { ui.OverlayRect(x + 7, y + 16, fill, 2, ink) }
+        if diving {
+            int brake = (int)(162.0 * HellfeatherRoyale.AutoWings / HellfeatherRoyale.RavenHeight)
+            ui.OverlayRect(x + 7 + brake, y + 14, 1, 6, 0xFFFFEB99)
+        }
+        ui.OverlayRect(x + 6 + fill, y + 15, 2, 4, 0xFFFFFFFF)
+        ui.OverlayCompactText(x + 7, y + 23, prompt, 0xFFFFD978)
+        ui.OverlayCompactText(x + 169 - QuaxelCompactFont.Width(help), y + 23, help, 0xFFDBC5AF)
+    }
+}
+T{
+    RoyaleVoxelScoreRegistersItsKeysAndStowsDuringTheMap()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Screen = HellfeatherScreen.Playing
+        game.Terrain.Realm = HellfeatherRealm.BattleRoyale
+        game.Royale.Active = true
+        game.Royale.Phase = 1
+        T.IsTrue(game.ScoreVisible())
+        game.AnchorScore(world, 960, 540, 2)
+        T.IsTrue(game.ScoreShown && game.ScoreFrame.Scoreboard)
+        T.IsTrue(world.Has(game.ScoreFrame.Node, QuaxelComponents.Voxels))
+        int volume = game.ScoreFrame.Volume
+        int [] heights
+        int [] colors
+        game.ScoreFrame.BuildRelief(heights, colors)
+        int key = HellfeatherHudVoxelArt.ScoreWidth * 50 + 14
+        T.IsTrue(heights[key] > heights[key + 20])
+        game.AnchorScore(world, 1280, 720, 2)
+        T.AreEqual(game.ScoreFrame.Volume, volume)
+        game.AutoMap.Open = true
+        T.IsFalse(game.ScoreVisible())
+        game.AutoMap.Open = false
+        game.Royale.Place = 2
+        T.IsFalse(game.ScoreVisible())
+    }
+
+    RoyaleFlightUsesTwoDistinctPressesAndKeepsSteeringOnTheMap()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Royale.Active = true
+        game.Royale.Flight = 1
+        game.Royale.FlightHeight = HellfeatherRoyale.RavenHeight
+        game.AutoMap.Open = true
+        QuaxelInputState input
+        input.Down[HellfeatherKeys.Space] = true
+        game.ReadIntent(world, input, false, false)
+        T.IsFalse(game.FlightPressed)
+        game.Royale.Phase = 1
+        game.ReadIntent(world, input, false, false)
+        T.IsFalse(game.FlightPressed)
+        input.Down[HellfeatherKeys.Space] = false
+        game.ReadIntent(world, input, false, false)
+        input.Down[HellfeatherKeys.Space] = true
+        game.ReadIntent(world, input, false, false)
+        T.AreEqual(game.CommandButtons(), (uint16)QuaxelCommandButtons.Interact)
+        game.Royale.Flight = 2
+        input.Down[QuaxelKey.Shift] = true
+        input.Down[QuaxelKey.W] = true
+        input.Down[QuaxelKey.Q] = true
+        HellfeatherIntent dive = game.ReadIntent(world, input, false, false)
+        T.IsTrue(Math.Hypot(dive.Direction.X, dive.Direction.Z) > 0.9)
+        T.IsFalse(dive.SlotPresses[HellfeatherActionSlot.Q] || dive.DashPressed || game.FlightPressed)
+        T.AreEqual(game.CommandButtons(), (uint16)0)
+        input.Down[HellfeatherKeys.Space] = false
+        game.ReadIntent(world, input, false, false)
+        input.Down[HellfeatherKeys.Space] = true
+        game.ReadIntent(world, input, false, false)
+        T.AreEqual(game.CommandButtons(), (uint16)QuaxelCommandButtons.Interact)
+        game.Royale.Flight = 3
+        game.ReadIntent(world, input, false, false)
+        T.AreEqual(game.CommandButtons(), (uint16)0)
+    }
+
+    RoyaleHudReportsClosingMovingAndResults()
+    {
+        HellfeatherGame game()
+        QuaxelUi ui()
+        game.ConfigureUi(ui)
+        game.Terrain.Realm = HellfeatherRealm.BattleRoyale
+        game.Royale.Active = true
+        game.Royale.Alive = HellfeatherRoyale.Contestants
+        game.Royale.Seconds = 4.25
+        T.IsTrue(game.RingStatus() == "Starts in 5s")
+        game.Royale.Phase = 6
+        game.Royale.Radius = 10.0
+        game.Royale.NextRadius = 5.0
+        T.IsTrue(game.RingStatus() == "Closes in 5s")
+        game.Royale.NextCenter.X = 8.0
+        T.IsTrue(game.RingStatus() == "Moves in 5s")
+        game.Royale.Closing = true
+        T.IsTrue(game.RingStatus() == "Moving  5s")
+        game.Royale.NextRadius = 0.0
+        T.IsTrue(game.RingStatus() == "Final ring  5s")
+        game.Royale.Radius = 0.0
+        T.IsTrue(game.RingStatus() == "No safe ground")
+        for i : 0; i < 7; i++ {
+            game.Royale.Place = Math.Max(0, i - 4)
+            game.Royale.Flight = i <= 3 ? i | 0
+            game.Royale.FlightHeight = HellfeatherRoyale.RavenHeight
+            game.Royale.Phase = i
+            game.Royale.Drop = 1
+            game.Royale.DropAt = BattleIsland.ZoneCenter(1)
+            game.Royale.DropSeconds = HellfeatherRoyale.DropDuration
+            ui.ClearOverlay()
+            game.DrawRoyaleHud(ui, 480, 270)
+            ui.Layout(960, 540, 0, 0, false)
+            T.IsTrue(ui.CommandCount > 10)
+            for k : 0; k < ui.CommandCount; k++ {
+                QuaxelUiCommand cmd = ui.GetCommand(k)
+                T.IsTrue(cmd.X >= 0 && cmd.X + cmd.Width <= 960 && cmd.Y >= 0 && cmd.Y + cmd.Height <= 540)
+            }
+        }
+    }
+}
+
+HellfeatherRoyaleHud
+#{
+    #uint DropGold = 0xFFFFBF44
+
+    Crate(QuaxelUi& ui, int x, int y)
+    {
+        ui.OverlayRect(x - 5, y - 4, 11, 9, 0xFF211126)
+        ui.OverlayRect(x - 4, y - 3, 9, 7, DropGold)
+        ui.OverlayRect(x - 3, y - 2, 7, 5, 0xFF6D3826)
+        ui.OverlayRect(x - 4, y - 1, 9, 1, DropGold)
+        ui.OverlayRect(x, y - 3, 1, 7, DropGold)
+        ui.OverlayRect(x - 1, y - 1, 3, 2, 0xFFFFF1AD)
+    }
+
+    Arrow(QuaxelUi& ui, vec2 tip, vec2 dir, uint color)
+    {
+        vec2 side = vec2(-dir.Y, dir.X)
+        for layer : 0; layer < 2; layer++ {
+            int pad = layer == 0 ? 1 | 0
+            uint ink = layer == 0 ? 0xC8211127 | color
+            for i : -4; i <= 4; i++ {
+                vec2 pt = tip + side * (float)i - dir * (float)Math.Abs(i)
+                ui.OverlayRect((int)pt.X - pad, (int)pt.Y - pad, 2 + pad * 2, 2 + pad * 2, ink)
+            }
+        }
+    }
+
+    Ribbon(QuaxelUi& ui, int middle, int y, string text, uint color)
+    {
+        int half = QuaxelCompactFont.Width(text) / 2
+        ui.OverlayRect(middle - half - 6, y, half * 2 + 12, 12, 0xE816101B)
+        ui.OverlayRect(middle - half - 6, y + 11, half * 2 + 12, 1, 0xFF735446)
+        ui.OverlayCompactText(middle - half, y + 3, text, color)
+    }
+
+    // Two sprigs of beaten gold frame the winner without covering her dance.
+    Laurels(QuaxelUi& ui, int width, int y, string title)
+    {
+        int edge = QuaxelUiFont.TextWidth((int)Length(title)) * 3 / 2 + 8
+        if edge + 30 >= width / 2 { return }
+        for side : 0...1 {
+            int sign = side == 0 ? -1 | 1
+            for i : 0; i < 21; i++ {
+                int px = width / 2 + sign * (edge + i)
+                int py = y + 29 - i * i / 24
+                ui.OverlayRect(px, py, 1, 2, 0xFFC9924C)
+                if i % 4 != 0 { continue }
+                for j : 0; j < 5; j++ {
+                    int dx = i * j / 24
+                    ui.OverlayRect(px + sign * (j + 1), py - dx, 2, 2, 0xFFE1AB52)
+                    ui.OverlayRect(px - sign * dx, py - j - 1, 2, 2, 0xFFFFE29B)
+                }
+            }
+        }
+    }
+
+    Band(QuaxelUi& ui, int width, int y, string title, string score, string detail, uint color, float shine)
+    {
+        int middle = width / 2
+        int chars = QuaxelUiFont.TextWidth((int)Length(title))
+        int size = Math.Clamp((width - 16) / chars, 1, 3)
+        int x = middle - chars * size / 2
+        ui.OverlayRect(0, y, width, 64, 0xCC0D0912)
+        ui.OverlayRect(0, y + 3, width, 58, 0x70342321)
+        ui.OverlayRect(0, y, width, 1, color)
+        ui.OverlayRect(0, y + 63, width, 1, color)
+        HellfeatherBigText.Draw(ui, x + 1, y + 10, title, size, 0xFF09060A, -1.0)
+        HellfeatherBigText.Draw(ui, x, y + 9, title, size, color, shine)
+        ui.OverlayText(middle - QuaxelUiFont.TextWidth((int)Length(score)) / 2, y + 36, score, 0xFFFAECD3)
+        ui.OverlayCompactText(middle - QuaxelCompactFont.Width(detail) / 2, y + 49, detail, 0xFFDBC5AF)
+    }
+}

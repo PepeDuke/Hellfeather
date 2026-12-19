@@ -16,7 +16,9 @@ HellfeatherRemoteAvatar
     uint16 ActiveEmoteId
     double EmoteUntilSec
     HellfeatherWardrobe Wardrobe
+    int Roasts
     HellfeatherCharacterAnim Anim
+    CrownWings Wings
     bool HasDrawnStep
     HellfeatherCombo Combo
     HellfeatherItems Weapon = HellfeatherItems.HandAxe
@@ -31,7 +33,7 @@ HellfeatherRemoteAvatar
             upper : Anim.UpperPose
             bool lowerDressed = Anim.LowerDressed
             bool upperDressed = Anim.UpperDressed
-            if Wardrobe.Dress(world, LowerNode, lower, upper, lowerDressed, upperDressed, HellfeatherItems.LeatherArmor, held, HellfeatherItems.None, HellfeatherItems.None) {
+            if Wardrobe.Dress(world, LowerNode, lower, upper, lowerDressed, upperDressed, HellfeatherItems.LeatherArmor, held, HellfeatherItems.None, Wardrobe.Headgear()) {
                 Anim.LowerPose = lower
                 Anim.UpperPose = upper
                 Weapon = held
@@ -463,6 +465,9 @@ HellfeatherOnlineClient
         Remotes[slot].Active = false
         Remotes[slot].NetId = (uint32)0
         Remotes[slot].RootNode = 0
+        Remotes[slot].Roasts = 0
+        Remotes[slot].Wings = CrownWings()
+        Remotes[slot].Wardrobe.Victory = CrownDance()
         Remotes[slot].LowerNode = 0
         Remotes[slot].UpperNode = 0
         Remotes[slot].ActiveEmoteId = (uint16)0
@@ -541,6 +546,7 @@ HellfeatherOnlineClient
 HellfeatherOnlineHandover
 {
     HellfeatherOnlineClient* Net :: null
+    HellfeatherFriends* Contacts :: null
     double LastHeardSec
     uint32 ClientId
     bool LoggedIn
@@ -564,6 +570,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     GiveOnlineHandover(HellfeatherOnlineHandover& handover)
     {
         handover.Net :: this.OnlineNet
+        handover.Contacts :: this.Friends
+        this.Friends :: HellfeatherFriends()
         this.OnlineNet :: HellfeatherOnlineClient()
         handover.LastHeardSec = LastHeardSec
         handover.ClientId = NetClientId
@@ -580,6 +588,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     {
         if !handover.Net { return }
         this.OnlineNet :: handover.Net
+        if handover.Contacts { this.Friends :: handover.Contacts }
         // Other players' figures stood in the old run's world, and its
         // predictions were of the menu's figure.
         OnlineNet.Remotes.Clear()
@@ -601,6 +610,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     OnlineClientReset()
     {
         this.OnlineNet :: HellfeatherOnlineClient()
+        this.Friends :: HellfeatherFriends()
         LastHeardSec = 0.0
         ConnectionLost = false
     }
@@ -618,6 +628,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         EnteringOnline = false
         OnlineNet.DestroyAllAvatars(world)
         OnlineNet.ForgetPlay()
+        this.Friends :: HellfeatherFriends()
+        EndRoyale(world)
         ForgetMirroredEnemies(world)
         ScheduledEffects.Reset()
         InCoopInstance = false
@@ -640,10 +652,36 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     {
         LeavingPlay = false
         OnlineNet.ForgetPlay()
+        this.Friends :: HellfeatherFriends()
     }
 
     // Whether her record came while she was on the menu's own world.
     bool OnlineRecordHeld() { return OnlineNet.HoldsRecord }
+
+    // Record chunks travel independently of ordered handoffs. A return from
+    // the island can bring the updated campaign before the empty party state.
+    // Keep only the newest correction until her campaign kit is restored.
+    -HearRecordTransfer(uint8 []& record, uint16 seq)
+    {
+        if OnlineMenuOnly || Royale.Active {
+            OnlineNet.HoldRecord(record, seq)
+            return
+        }
+        bool first = !HasRecord
+        if !HearRecord(record, seq) { return }
+        if first { OnlineNet.RecordsLoaded++ }
+        else { OnlineNet.ItemCorrections++ }
+    }
+
+    -bool ApplyHeldRecord()
+    {
+        uint8 [] record
+        for b : OnlineNet.HeldRecord { record += b }
+        uint16 seq = OnlineNet.HeldRecordSeq
+        OnlineNet.HoldsRecord = false
+        OnlineNet.HeldRecord.Clear()
+        return HearRecord(record, seq)
+    }
 
     // On the server's world, handed over: her held record, then into play.
     bool OnlineEnterHeldRecord(QuaxelWorld& world)
@@ -652,12 +690,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             Print("OnlineEnterHeldRecord: no record came with the connection")
             return false
         }
-        uint8 [] record
-        for b : OnlineNet.HeldRecord { record += b }
-        uint16 seq = OnlineNet.HeldRecordSeq
-        OnlineNet.HoldsRecord = false
-        OnlineNet.HeldRecord.Clear()
-        if !HearRecord(record, seq) { return false }
+        if !ApplyHeldRecord() { return false }
         for qi : 0; qi < OnlineNet.HeldQuestNotices.Len; qi++ {
             HearQuestNotice(OnlineNet.HeldQuestNotices[qi])
         }
@@ -709,6 +742,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     -bool CanSeePlayer(uint32 netId)
     {
         if !InCoopInstance { return Terrain.Realm == HellfeatherRealm.OrrasCrossing }
+        if Royale.Active { return ArenaPeers.RivalHealth(netId) > 0 }
         for i : 0; i < OnlineNet.PartyState.MemberCount; i++ {
             if OnlineNet.PartyState.Members[i].NetId == netId { return true }
         }
@@ -1035,7 +1069,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                             if ScheduledEffects.Count() > 0 {
                                 reconciled = ApplyOwnScheduledEffects(reconciled, rt)
                             }
-                            HellfeatherMoveStepResult rRes = Terrain.StepPlayerMove(reconciled, replayEntry.Command, dt)
+                            HellfeatherMoveStepResult rRes = PredictMove(reconciled, replayEntry.Command, dt)
                             reconciled = rRes.Next
                             OnlineNet.RecordMove(rt, reconciled)
                             OnlineNet.Client.Prediction.Record(rt, replayEntry.Command, reconciled.Position, reconciled.Velocity, reconciled.TeleportCounter, reconciled.Hash())
@@ -1169,6 +1203,12 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                             }
                         }
                     }
+                } else if pTag == QuaxelPartyPacketTag.Social {
+                    if Friends.View.Apply(rel.Data, rel.Length) && Length(Friends.View.Notice) > 0 {
+                        Friends.Notify(Friends.View.Notice, nowSec)
+                        Console.AddLine(Friends.View.Notice, HellfeatherConsole.InfoColor)
+                        Friends.View.Notice = ""
+                    }
                 } else if pTag == QuaxelPartyPacketTag.PartyState {
                     QuaxelPartyStatePacket pst
                     if QuaxelHubCodec.DecodePartyState(rel.Data, rel.Length, pst) {
@@ -1266,12 +1306,15 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         // Her enemies as the server runs them (Sim/ActorMirror.dk).
         QuaxelGameDatagram gameDatagram
         while OnlineNet.Client.TakeGameDatagram(gameDatagram) {
-            if gameDatagram.Kind == QuaxelPacketKind.GameState && !OnlineMenuOnly { ApplyActorDatagram(world, gameDatagram) }
+            if gameDatagram.Kind == QuaxelPacketKind.GameState && !OnlineMenuOnly { HearGameState(world, gameDatagram, nowSec) }
         }
         // Her enemies stand still when their frames stop being applied, with
         // her own movement and the round trip as good as ever: the desync
         // inspector says so. None come on the menu or while she travels.
         bool framesDue = OnlineNet.Client.State == QuaxelNetConnectionState.Connected && MirrorFrames > 0 && !OnlineMenuOnly && !TravelAsked && !TravelOwed
+        // The storm clock runs before the first actor frame, and the
+        // standings remain on screen after the last.
+        if Royale.Active && (Royale.Phase == 0 || Royale.Finished) { framesDue = false }
         if OnlineNet.Desync.NoteStream(framesDue, MirrorFrames, nowSec) {
             Print("STREAM_STALL: no enemy frame applied for " + QuaxelUi.FormatInt((int)(QuaxelDesyncDebugger.StallSeconds * 1000.0)) + " ms (newest tick " + QuaxelUi.FormatInt((int)MirrorCompleteTick) + ", stale parts " + QuaxelUi.FormatInt(MirrorStaleParts) + ", refused " + QuaxelUi.FormatInt(MirrorRefusedParts) + ", restarts " + QuaxelUi.FormatInt(MirrorRestarts) + ", rtt " + QuaxelUi.FormatInt((int)OnlineNet.Client.Stats.RoundTripMs) + " ms)")
         }
@@ -1353,15 +1396,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                     for b : gzDelta { OnlineNet.PendingGround += b }
                     OnlineNet.GroundWaiting = true
                 } else if HellfeatherSaves.IsRecordTransfer(tid) {
-                    // Online she is who the server says: as she joins, all of
-                    // her record; after that her items as the server has them.
-                    bool first = !HasRecord
-                    // On the menu's own world it is kept for the server's.
-                    if OnlineMenuOnly { OnlineNet.HoldRecord(gzDelta, HellfeatherSaves.RecordTransferSeq(tid)) }
-                    else if HearRecord(gzDelta, HellfeatherSaves.RecordTransferSeq(tid)) {
-                        if first { OnlineNet.RecordsLoaded++ }
-                        else { OnlineNet.ItemCorrections++ }
-                    }
+                    HearRecordTransfer(gzDelta, HellfeatherSaves.RecordTransferSeq(tid))
                 } else {
                     int cx = (int)(int16)(uint16)(tid & (uint32)65535)
                     int cz = (int)(int16)(uint16)((tid >> (uint32)16) & (uint32)65535)
@@ -1445,6 +1480,17 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         }
     }
 
+    -StepWinningAlly(QuaxelWorld& world, int slot, int rival, float dt)
+    {
+        bool celebrate = Royale.Active && Royale.Place == 1 && rival >= 0 && ArenaPeers.Rivals[rival].Ally && ArenaPeers.Rivals[rival].Health > 0
+        if !celebrate && OnlineNet.Remotes[slot].Wardrobe.Victory.Pivot == 0 { return }
+        quat waist = OnlineNet.Remotes[slot].Anim.WaistRotation()
+        int volume = CrownModel(world)
+        int root = OnlineNet.Remotes[slot].RootNode
+        int lower = OnlineNet.Remotes[slot].LowerNode
+        OnlineNet.Remotes[slot].Wardrobe.StepWinner(world, volume, root, lower, waist, PlayerStature() - PlayerRadius(), celebrate, dt)
+    }
+
     OnlineClientAfterTick(QuaxelWorld& world, float deltaSeconds)
     {
         if !OnlineNet.Active { return }
@@ -1508,9 +1554,25 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 continue
             }
 
-            vec3 grounded = vec3(pose.Position.X, Terrain.GroundY(pose.Position.X, pose.Position.Z) + PlayerRadius(), pose.Position.Z)
+            int rival = Royale.Active ? ArenaPeers.Find(netId) | -1
+            int flight = rival >= 0 ? ArenaPeers.Rivals[rival].Flight | 0
+            vec3 grounded = pose.Position
+            if flight == 0 { grounded.Y = Terrain.GroundY(grounded.X, grounded.Z) + PlayerRadius() }
             int slot = OnlineNet.EnsureRemoteAvatar(world, netId, grounded, PlayerRadius())
             if slot < 0 { continue }
+            if rival >= 0 { ArenaPeers.Rivals[rival].Avatar = OnlineNet.Remotes[slot].RootNode }
+            int roasts = 0
+            if !Royale.Active {
+                for row : Friends.View.Rows {
+                    if row.Online && row.NetId == netId {
+                        roasts = row.Roasts
+                        break
+                    }
+                }
+            }
+            if OnlineNet.Remotes[slot].Roasts != roasts && OnlineNet.Remotes[slot].Wardrobe.ShowRoast(world, roasts > 0) {
+                OnlineNet.Remotes[slot].Roasts = roasts
+            }
 
             vec3 aimDir = vec3(Math.Sin(pose.YawRadians), 0.0, Math.Cos(pose.YawRadians))
             // Play only the pose. Damage, projectiles and terrain changes
@@ -1527,12 +1589,20 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             // Far players use their ground plane. Reserve the nearby voxel
             // and hand-contact queries for players close to our own.
             QuaxelContactScan scan
-            if PlayerPlaced && GroundDistance(grounded, PlayerPlace.Position) <= 8.0 {
+            if flight == 0 && PlayerPlaced && GroundDistance(grounded, PlayerPlace.Position) <= 8.0 {
                 Terrain.GatherContacts(world, grounded - vec3(0.0, PlayerRadius(), 0.0), !OnlineNet.Remotes[slot].Anim.ActionPlaying, scan)
             }
             OnlineNet.Remotes[slot].ShowStep(world, scan, grounded, aimDir, PlayerRadius(), PlayerSpeed(), deltaSeconds)
+            StepWinningAlly(world, slot, rival, deltaSeconds)
+            if flight == 3 {
+                if !RavenArt.Ready { RavenArt.Build(world) }
+                int root = OnlineNet.Remotes[slot].RootNode
+                vec3 heading = OnlineNet.Remotes[slot].Anim.LowerFacing
+                OnlineNet.Remotes[slot].Wings.Glide(world, RavenArt, root, heading, PlayerRadius(), deltaSeconds)
+            } else if OnlineNet.Remotes[slot].Wings.Root != 0 { OnlineNet.Remotes[slot].Wings.Clear(world) }
         }
 
+        if Royale.Active || SpectatorAnchor != 0 { WatchSquad(world) }
         StepRemoteShots(world, deltaSeconds)
 
         // Step replicated Gameplay = true physics bodies (§10.4):
@@ -1666,13 +1736,19 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     // SeeThrough.dk): everyone in a co-op instance, only her party in the hub.
     OnlineClientWatchParty(QuaxelWorld& world)
     {
-        if !OnlineNet.Active { return }
+        if !OnlineNet.Active || (Royale.Active && !Royale.Grouped) { return }
         for i : 0; i < OnlineNet.Remotes.Len; i++ {
             int root = OnlineNet.Remotes[i].RootNode
             if !OnlineNet.Remotes[i].Active || root <= 0 || !world.Exists(root) { continue }
-            bool hers = OnlineNet.CoopPartySize > 0
-            for m : 0; m < OnlineNet.PartyState.MemberCount && m < 5 && !hers; m++ {
-                hers = OnlineNet.PartyState.Members[m].NetId == OnlineNet.Remotes[i].NetId
+            bool hers = false
+            if Royale.Active {
+                int peer = ArenaPeers.Find(OnlineNet.Remotes[i].NetId)
+                hers = peer >= 0 && ArenaPeers.Rivals[peer].Ally
+            } else {
+                hers = OnlineNet.CoopPartySize > 0
+                for m : 0; m < OnlineNet.PartyState.MemberCount && m < 5 && !hers; m++ {
+                    hers = OnlineNet.PartyState.Members[m].NetId == OnlineNet.Remotes[i].NetId
+                }
             }
             if hers { world.WatchSeeThrough(root, vec3(0.0, -PlayerRadius(), 0.0), PlayerStature(), HellfeatherSeeThrough.PlayerWindow) }
         }
@@ -1687,7 +1763,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         int y = 0
         if Terrain.Realm == HellfeatherRealm.OrrasCrossing && ChalkYard.Initialized {
             for i : 0; i < (int)ChalkYard.Circles.Len; i++ {
-                if !ChalkYard.Circles[i].Active { continue }
+                if !ChalkBadgeVisible(i) { continue }
                 vec3 badge = ChalkYard.Circles[i].Center + vec3(0.0, 2.55, 0.0)
                 if ShotWorldToScreen(world, badge, width, height, x, y) {
                     int row = y / scale - 10
@@ -1711,6 +1787,20 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if !OnlineNet.Active { return }
         int scale = ui.ScaleFor(windowWidth, windowHeight)
         if scale <= 0 { return }
+        if Royale.Active {
+            if !Royale.Grouped || AutoMap.Open || Runes.Open || Royale.Flight == 1 || Royale.Finished { return }
+            for i : 0; i < ArenaPeers.Nearby; i++ {
+                ally : ArenaPeers.Rivals[i]
+                if !ally.Ally || ally.Health <= 0 || ally.Flight == 1 || ally.Avatar <= 0 || !world.Exists(ally.Avatar) { continue }
+                vec3 top = world.GetPosition(ally.Avatar) + vec3(0.0, HellfeatherOnlineClient.PlateHeight - PlayerRadius(), 0.0)
+                int x = 0
+                int y = 0
+                if ShotWorldToScreen(world, top, windowWidth, windowHeight, x, y) {
+                    HellfeatherRoyaleHud.Arrow(ui, vec2((float)(x / scale), (float)(y / scale - 3)), vec2(0.0, 1.0), HellfeatherFriends.Mint)
+                }
+            }
+            return
+        }
         double nowSec = OnlineNet.NowSeconds()
         HellfeatherPlayerPlates plates
         if OnlineNet.ActiveRemoteAvatarCount() > 0 || OnlineNet.LocalEmoteId != (uint16)0 {
@@ -1721,7 +1811,9 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             int root = OnlineNet.Remotes[i].RootNode
             if root <= 0 || !world.Exists(root) { continue }
             // Her root stands a player's radius over her feet.
-            vec3 head = world.GetPosition(root) + vec3(0.0, HellfeatherOnlineClient.PlateHeight - PlayerRadius(), 0.0)
+            int roasts = OnlineNet.Remotes[i].Roasts
+            RoastTally(ui, world, root, roasts, windowWidth, windowHeight)
+            vec3 head = world.GetPosition(root) + vec3(0.0, (roasts > 0 ? HellfeatherGame.RoastPlateHeight | HellfeatherOnlineClient.PlateHeight) - PlayerRadius(), 0.0)
             int sx = 0
             int sy = 0
             if !ShotWorldToScreen(world, head, windowWidth, windowHeight, sx, sy) { continue }
@@ -1732,7 +1824,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             int textWide = (int)Length(label) * 6 - 1
             int widest = Math.Max(textWide, emWide)
             int center = plates.OnScreen(sx / scale, widest, windowWidth / scale)
-            int baseGy = plates.Place(center, widest, sy / scale - 11, showEmote)
+            int baseGy = plates.Place(center, widest, sy / scale - (roasts > 0 ? 24 | 11), showEmote)
             // Carry the remainder in screen pixels, like the world labels.
             // Suppress it on a clamped axis so the plate stays on screen.
             ui.OverlayShift(center == sx / scale ? sx % scale | 0, sy % scale)
@@ -1757,7 +1849,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 int center = plates.OnScreen(lx / scale, emWide, windowWidth / scale)
                 ui.OverlayShift(center == lx / scale ? lx % scale | 0, ly % scale)
                 int ex = center - emWide / 2
-                int ey = plates.Place(center, emWide, ly / scale - 16, false)
+                int ey = plates.Place(center, emWide, ly / scale - (Inventory.Items.RoastCount() > 0 ? 32 | 16), false)
                 ui.OverlayRect(ex - 3, ey - 2, emWide + 6, 11, 0xCC12202E)
                 ui.OverlayText(ex, ey, emText, 0xFFF2D078)
             }
@@ -1797,7 +1889,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         double nowSec = OnlineNet.NowSeconds()
 
         // Lightweight HUD chat feed (bottom-left above the action bar).
-        if OnlineNet.ChatFeed.Len > (long)0 {
+        if OnlineNet.ChatFeed.Len > (long)0 && (!Royale.Active || !AutoMap.Open || Console.Open) {
             int [] visibleIdx
             for i : 0; i < (int)OnlineNet.ChatFeed.Len; i++ {
                 if Console.Open || nowSec <= OnlineNet.ChatFeed[i].ExpiresSec { visibleIdx += i }
@@ -1827,7 +1919,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         }
 
         // Compact Party Roster badge (top-right) when in a party.
-        if OnlineNet.PartyState.PartyId != (uint32)0 && OnlineNet.PartyState.MemberCount > 0 {
+        if !Royale.Active && OnlineNet.PartyState.PartyId != (uint32)0 && OnlineNet.PartyState.MemberCount > 0 {
             string hdr = "Party #" + QuaxelUi.FormatInt((int)OnlineNet.PartyState.PartyId) + " (Act " + QuaxelUi.FormatInt((int)OnlineNet.PartyState.ActNumber) + ") " + QuaxelUi.FormatInt(OnlineNet.PartyState.MemberCount) + "/5" + (OnlineNet.PartyState.Launching ? " [GO]" | "")
             int maxChars = (int)Length(hdr)
             string [] rows
@@ -1845,7 +1937,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             int pw = Math.Max(maxChars, (int)Length(hint)) * 6 + 10
             int ph = (2 + (int)rows.Len) * 10 + 6
             int px = Math.Max(8, gridW - pw - 8)
-            int py = 18
+            int py = Friends.Visible ? 34 | 18
             ui.OverlayRect(px, py, pw, ph, 0xB80D1622)
             ui.OverlayRect(px, py + ph, pw, 1, 0xFF4C8AB8)
             ui.OverlayText(px + 5, py + 3, hdr, 0xFF8CE2FF)
@@ -1898,11 +1990,30 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         uint8 [256] buf
         int len = 0
         if !QuaxelHubCodec.EncodePartyRequest(req, buf, len) { return false }
+        SendPartyPacket(buf, len)
+        return true
+    }
+
+    -SendPartyPacket(uint8 [256]& buf, int len)
+    {
         OnlineNet.Client.SendReliable(QuaxelPacketKind.Party, buf, len)
         QuaxelPacketOutbox out
         OnlineNet.Client.FlushReliableUdp(OnlineNet.NowSeconds(), out)
         OnlineNet.FlushOutbox(out)
-        return true
+    }
+
+    OnlineFriends(QuaxelUi& ui, int width, int height, int x, int y, bool down)
+    {
+        if !OnlineNet.Active || Console.Open { return }
+        double now = OnlineNet.NowSeconds()
+        Friends.Update(ui, width, height, x, y, down, now)
+        if !Friends.Requested { return }
+        Friends.Requested = false
+        uint8 [256] buf
+        int len = 0
+        if OnlineNet.Client.State == QuaxelNetConnectionState.Connected && HellfeatherSocial.Request(Friends.Choice, Friends.Target, Friends.AddName, buf, len) {
+            SendPartyPacket(buf, len)
+        } else { Friends.Notify("Could not send request.", now) }
     }
 
     bool OnlineRequestLootPickup(uint32 dropId)

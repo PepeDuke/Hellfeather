@@ -72,12 +72,15 @@ HellfeatherItemActionKind : int
 
 HellfeatherItemAction
 {
+    uint64 Arena
     uint16 Seq
     HellfeatherItemActionKind Kind = HellfeatherItemActionKind.None
     int A
     int B
     // Third 27-pixel band. Only a completed inscription needs it.
     int C
+
+    bool MovesRune() { return Kind == HellfeatherItemActionKind.RunePlace || Kind == HellfeatherItemActionKind.RuneLift }
 }
 
 HellfeatherItemActionCodec
@@ -91,6 +94,12 @@ HellfeatherItemActionCodec
         outBuf[2] = (uint8)(int)action.Kind
         WriteI32(outBuf, 3, action.A)
         WriteI32(outBuf, 7, action.B)
+        if action.Arena != (uint64)0 {
+            if !action.MovesRune() { return 0 }
+            WriteI32(outBuf, Length, (int)action.Arena)
+            WriteI32(outBuf, Length + 4, (int)(action.Arena >> (uint64)32))
+            return Length + 8
+        }
         if action.Kind == HellfeatherItemActionKind.RuneWeave {
             WriteI32(outBuf, HellfeatherItemActionCodec.Length, action.C)
             return HellfeatherItemActionCodec.Length + 4
@@ -100,11 +109,20 @@ HellfeatherItemActionCodec
 
     bool Decode(uint8 [256]& buf, int length, HellfeatherItemAction& outAction)
     {
-        if length != HellfeatherItemActionCodec.Length && length != HellfeatherItemActionCodec.Length + 4 { return false }
+        bool scoped = length == HellfeatherItemActionCodec.Length + 8
+        if !scoped && length != HellfeatherItemActionCodec.Length && length != HellfeatherItemActionCodec.Length + 4 { return false }
         outAction.Seq = (uint16)((uint)buf[0] | ((uint)buf[1] << (uint)8))
         int kind = (int)buf[2]
         if !IsValid((HellfeatherItemActionKind)kind) || kind == 0 { return false }
         outAction.Kind = (HellfeatherItemActionKind)kind
+        outAction.Arena = (uint64)0
+        if scoped {
+            if !outAction.MovesRune() { return false }
+            uint32 low = (uint32)ReadI32(buf, HellfeatherItemActionCodec.Length)
+            uint32 high = (uint32)ReadI32(buf, HellfeatherItemActionCodec.Length + 4)
+            outAction.Arena = ((uint64)high << (uint64)32) | (uint64)low
+            if outAction.Arena == (uint64)0 { return false }
+        }
         bool weave = outAction.Kind == HellfeatherItemActionKind.RuneWeave
         if weave != (length == HellfeatherItemActionCodec.Length + 4) { return false }
         outAction.C = weave ? ReadI32(buf, HellfeatherItemActionCodec.Length) | 0
@@ -136,10 +154,17 @@ HellfeatherSim
     LogItemAction(HellfeatherItemActionKind kind, int a, int b)
     {
         if GameNetRole != QuaxelNetRole.Client { return }
-        ItemSeq = (uint16)(((uint)ItemSeq + (uint)1) & (uint)65535)
         HellfeatherItemAction action
-        action.Seq = ItemSeq
         action.Kind = kind
+        if Royale.Active {
+            if !action.MovesRune() || Terrain.EditScope == (uint64)0 || Terrain.Realm != HellfeatherRealm.BattleRoyale { return }
+            action.Arena = Terrain.EditScope
+            ArenaRuneSeq = (uint16)(((uint)ArenaRuneSeq + (uint)1) & (uint)65535)
+            action.Seq = ArenaRuneSeq
+        } else {
+            ItemSeq = (uint16)(((uint)ItemSeq + (uint)1) & (uint)65535)
+            action.Seq = ItemSeq
+        }
         action.A = a
         action.B = b
         ItemActionsToSend += action

@@ -58,6 +58,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             bool localIn = dist <= OrrasCrossing.CircleRadius(i) + 0.18
             ChalkYard.Circles[i].LocalInside = localIn
             int count = localIn ? 1 | 0
+            if arena { count = Math.Max(count, Royale.Queued) }
             if ChalkYard.Circles[i].ServerOccupiedCount > count { count = ChalkYard.Circles[i].ServerOccupiedCount }
             if ChalkYard.Circles[i].ForceActive && count == 0 { count = 1 }
             ChalkYard.Circles[i].OccupiedCount = count
@@ -74,7 +75,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                         light.CastShadows = false
                         light.Radius = arena ? 10.0 | 5.4
                         light.Intensity = arena ? 70.0 | 34.0
-                        light.Color = vec3(0.28, 0.80, 1.0)
+                        light.Color = arena ? vec3(1.0, 0.45, 0.14) | vec3(0.28, 0.80, 1.0)
                         world.SetPointLight(node, light)
                         ChalkYard.Circles[i].LightOn = true
                     }
@@ -176,9 +177,24 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     }
 
     // The online name plates also need the bounds of each circle badge.
+    bool ChalkBadgeVisible(int i)
+    {
+        return ChalkYard.Circles[i].Active || (i == OrrasCrossing.ArenaCircle && GameNetRole == QuaxelNetRole.Client)
+    }
+
     string ChalkCircleLabel(int i)
     {
-        if i == OrrasCrossing.ArenaCircle { return OrrasCrossing.ActLabel(i) + " - " + OrrasCrossing.ActSubtitle(i) }
+        if i == OrrasCrossing.ArenaCircle {
+            string title = OrrasCrossing.ActLabel(i)
+            if GameNetRole != QuaxelNetRole.Client { return title + " - Online only" }
+            if Royale.Queued > 0 {
+                string count = QuaxelUi.FormatInt(Royale.Queued) + "/" + QuaxelUi.FormatInt(HellfeatherRoyale.Contestants)
+                string wait = Royale.QueueSeconds > 0.0 ? QuaxelUi.FormatInt((int)Math.Ceil(Royale.QueueSeconds)) + "s" | "Launching"
+                return title + "  " + count + "  " + wait
+            }
+            if Friends.GroupSize > 1 { return title + (Friends.Leads ? " - Bring group" | " - Leader steps in") }
+            return title + " - " + OrrasCrossing.ActSubtitle(i) + " - Step in"
+        }
         return OrrasCrossing.ActLabel(i) + " (" + QuaxelUi.FormatInt(ChalkYard.Circles[i].OccupiedCount) + "/5) - " + OrrasCrossing.ActSubtitle(i) + (ChalkYard.Circles[i].ServerLaunching ? " [Launching]" | "")
     }
 
@@ -193,12 +209,10 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         mat4 screen = camera.ViewProjection(world.WorldPosition(CameraNode))
         int scale = ui.ScaleFor(width, height)
         if scale <= 0 { scale = 1 }
-        vec3 player = PlayerNode > 0 && world.Exists(PlayerNode) ? PlayerPlace.Position | vec3(0.0, 0.0, 0.0)
 
         for i : 0; i < (int)ChalkYard.Circles.Len; i++ {
             vec3 c = ChalkYard.Circles[i].Center
-            bool active = ChalkYard.Circles[i].Active
-            if !active { continue }
+            if !ChalkBadgeVisible(i) { continue }
 
             vec4 proj = screen * vec4(c + vec3(0.0, 2.55, 0.0), 1.0)
             if Math.Abs(proj.X) > 1.05 || Math.Abs(proj.Y) > 1.05 { continue }
@@ -209,10 +223,20 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             int boxW = (int)Length(label) * 6 + 8
             int boxX = sx - boxW / 2
             int boxY = sy - 12
-            uint bg = (uint)0xD00B1C2E
-            uint fg = (uint)0xFF7CE2FF
+            bool arena = i == OrrasCrossing.ArenaCircle
+            uint bg = arena ? 0xEB231018 | 0xD00B1C2E
+            uint fg = arena ? 0xFFFFD579 | 0xFF7CE2FF
             ui.OverlayRect(boxX, boxY, boxW, 11, bg)
             ui.OverlayText(boxX + 4, boxY + 2, label, fg)
+            if arena {
+                ui.OverlayRect(boxX, boxY + 10, boxW, 1, 0xFFBC6742)
+                if ChalkYard.Circles[i].LocalInside && GameNetRole == QuaxelNetRole.Client {
+                    string hint = "Bots fill open slots   -   Step out to leave"
+                    if Friends.GroupSize > 1 && !Friends.Leads { hint = "Your group leader starts the match" }
+                    int y = height / scale - HellfeatherAutoMap.ClearBottom - 17
+                    HellfeatherRoyaleHud.Ribbon(ui, width / scale / 2, y, hint, 0xFFF9E6C6)
+                }
+            }
         }
     }
 }
@@ -311,6 +335,20 @@ T{
         T.IsTrue(world.IsEffectPlaying(game.ChalkYard.Circles[0].GlowEffect))
         T.IsFalse(game.ChalkYard.IsCircleActive(2))
         T.IsTrue(world.IsHidden(game.ChalkYard.Circles[2].GlowNode))
+    }
+
+    ArenaBadgeAdvertisesTheQueueAndUsesServerTime()
+    {
+        HellfeatherGame game()
+        game.ChalkYard.EnsureCircles()
+        int i = OrrasCrossing.ArenaCircle
+        T.AreEqual(game.ChalkCircleLabel(i), "Battle Royale - Online only")
+        game.GameNetRole = QuaxelNetRole.Client
+        T.IsTrue(game.ChalkBadgeVisible(i))
+        T.IsFalse(game.ChalkBadgeVisible(0))
+        game.Royale.Queued = 3
+        game.Royale.QueueSeconds = 7.3
+        T.AreEqual(game.ChalkCircleLabel(i), "Battle Royale  3/50  8s")
     }
 
     WeaversArcadePlacesThreeBaysReusedActTwoLoomAndForgeGlow()

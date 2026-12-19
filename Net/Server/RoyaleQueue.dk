@@ -1,0 +1,94 @@
+// The big circle accepts solos and intact groups across layers. Re-sample the
+// authoritative positions at every count, including the launch tick. A
+// disconnect, travel or a step off the chalk instantly releases the seat.
+HellfeatherRoyaleQueue
+{
+    double Starts
+    uint64 NextInstance = 1073741824
+
+    bool Due(double now, int count)
+    {
+        if count == 0 {
+            Starts = 0.0
+            return false
+        }
+        if Starts == 0.0 { Starts = now + 12.0 }
+        if now < Starts && count < HellfeatherRoyale.Contestants { return false }
+        Starts = 0.0
+        return true
+    }
+}
+#{
+    Step(HellfeatherRoyaleQueue& queue, HellfeatherSocialService& social, QuaxelHubServer& hub, QuaxelNetServer& server, HellfeatherCoopRuns& runs, HellfeatherAreaRuns& areas, QuaxelWorld& world, HellfeatherServerTemplate& tpl, int []& slots, HellfeatherMoveState []& states, string []& names, bool []& travelling, double now, QuaxelPacketOutbox& outbox)
+    {
+        uint32 [] clients
+        uint64 [] characters
+        uint32 [] netIds
+        string [] nicknames
+        int [] teams
+        for i : 0; i < hub.Players.Len; i++ {
+            if !hub.Players[i].Active || !HellfeatherRoyale.InQueue(hub.Players[i].Position) { continue }
+            uint64 who = hub.Players[i].CharacterId
+            int g = social.Group(who)
+            if g >= 0 && !social.Leads(who) { continue }
+            int size = g < 0 ? 1 | social.Groups.Parties[g].MemberCount
+            if clients.Len + size > HellfeatherRoyale.Contestants { continue }
+            if g < 0 {
+                if !HellfeatherSocialService.ReadySeat((int)i, hub, server, areas, slots, travelling) { continue }
+            } else if !social.Ready(g, hub, server, areas, slots, travelling) {
+                social.Hint(server, who, "Bring everyone to Orra's Crossing first.", now)
+                continue
+            }
+            for m : 0; m < size; m++ {
+                int h = g < 0 ? (int)i | hub.FindPlayerByCharacter(social.Groups.Parties[g].Members[m].CharacterId)
+                clients += hub.Players[h].ClientId
+                characters += hub.Players[h].CharacterId
+                netIds += hub.Players[h].NetId
+                nicknames += names[server.FindPeerSlot(hub.Players[h].ClientId)]
+                teams += g + 1
+            }
+            if clients.Len == HellfeatherRoyale.Contestants { break }
+        }
+        int count = (int)clients.Len
+        bool launch = queue.Due(now, count)
+        if !launch {
+            if count == 0 && server.ServerTick % (uint32)30 != (uint32)0 { return }
+            QuaxelGameDatagram packet
+            if !HellfeatherActorView.WriteQueue(count, count > 0 ? (float)(queue.Starts - now) | 0.0, packet) { return }
+            for player : hub.Players {
+                if player.Active { server.SendGameUdp(player.ClientId, packet, now, outbox) }
+            }
+            return
+        }
+
+        QuaxelInstanceHandoff handoff
+        handoff.Valid = true
+        handoff.InstanceId = queue.NextInstance
+        queue.NextInstance++
+        int slot = HellfeatherCoopRuns.OpenRoyale(runs, world, tpl, handoff.InstanceId, clients, characters, netIds, nicknames, now)
+        if slot < 0 {
+            for id : clients { HellfeatherServerHelpers.PartyNotice(server, id, "Island unavailable. Retrying in the circle.") }
+            return
+        }
+        // Freeze alliances for the match before any player receives a handoff.
+        for m : 0; m < teams.Len; m++ { runs.Runs[slot].Members[m].Team = teams[m] }
+        HellfeatherServerHelpers.EnterInstance(hub, server, runs, slot, handoff, clients, slots, states)
+        HellfeatherServerHelpers.Log("battle royale launched " + HellfeatherServerHelpers.IdText(handoff.InstanceId) + " humans=" + QuaxelUi.FormatInt(count) + " bots=" + QuaxelUi.FormatInt(HellfeatherRoyale.Contestants - count))
+    }
+}
+T{
+    RoyaleQueueCancelsFillsAndResetsBetweenMatches()
+    {
+        HellfeatherRoyaleQueue q
+        T.IsFalse(q.Due(2.0, 1))
+        T.IsFalse(q.Due(13.9, 0))
+        T.IsFalse(q.Due(14.1, 3))
+        T.IsTrue(q.Due(26.1, 1))
+        T.IsFalse(q.Due(26.2, 1))
+        T.IsTrue(q.Due(26.3, 50))
+        T.IsTrue(HellfeatherRoyale.InQueue(OrrasCrossing.CircleWorldPos(OrrasCrossing.ArenaCircle)))
+        for i : 0; i < OrrasCrossing.ActCircles; i++ {
+            T.IsFalse(HellfeatherRoyale.InQueue(OrrasCrossing.CircleWorldPos(i)))
+        }
+    }
+}

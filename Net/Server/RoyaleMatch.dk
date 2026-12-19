@@ -1,0 +1,374 @@
+HellfeatherCoopMember
+{
+    // Assigned once at admission. Zero is an independent seat, so two
+    // ungrouped players never become allies just by sharing the default.
+    int Team
+    bool SameTeam(int otherTeam) { return Team > 0 && Team == otherTeam }
+
+    int Place
+    int Flight
+    float FlightHeight
+    int LandingIndex
+    uint32 FlightPress
+    bool HasFireball
+
+    // The cursor belongs to this match. The item codec tags each move
+    // with its instance so a late lift can never reach a campaign bag.
+    bool MoveRune(HellfeatherItemAction action)
+    {
+        if !action.MovesRune() || action.Seq != (uint16)(((uint)ItemSeq + (uint)1) & (uint)65535) { return false }
+        ItemSeq = action.Seq
+        if !Board.InBoard(action.A, action.B) { return false }
+        HellfeatherRuneScreen screen
+        screen.Board = Board.Snapshot()
+        screen.Held = Items.Held
+        if !screen.DoAt(action.Kind, action.A, action.B) { return false }
+        Board = screen.Board.Snapshot()
+        Items.ReplaceHeld(screen.Held)
+        Slots.SetKnown(HellfeatherAction.Cleave, Board.PowerOf(HellfeatherAction.Cleave) > 0)
+        Slots.SetKnown(HellfeatherAction.Fireball, Board.PowerOf(HellfeatherAction.Fireball) > 0)
+        return true
+    }
+    int Kills
+    int Power
+    int Guard
+    float Unlock
+    int UnlockChest = -1
+    float SwingSeconds
+    float ReturnIn
+    float LootSeconds
+    bool RareLoot
+    int LootSource
+    int LootPower
+    int LootGuard
+    int LootHeal
+    uint8 Cue
+    uint32 CueAt
+
+    bool Contesting() { return Active && Place == 0 && Health > 0 }
+
+    AwardChest(bool rare, QuaxelRandom& rng)
+    {
+        AwardTreasure(rare, 0, rng)
+    }
+
+    AwardTreasure(bool rare, int source, QuaxelRandom& rng)
+    {
+        if !HasFireball && Board.GrantFireball() {
+            HasFireball = true
+            Slots.SetKnown(HellfeatherAction.Fireball, true)
+        }
+        RareLoot = rare
+        LootSource = source
+        LootSeconds = 2.4
+        int beforePower = Power
+        int beforeGuard = Guard
+        int beforeHealth = Health
+        int rolls = source == 2 ? 2 | 1
+        for i : 0; i < rolls; i++ {
+            bool weapon = rng.Below(2) == 0
+            Power = Math.Min(60, Power + (rare ? 14 + rng.Below(6) | (weapon ? 6 + rng.Below(5) | 0)))
+            Guard = Math.Min(75, Guard + (rare ? 24 + rng.Below(9) | (weapon ? 0 | 10 + rng.Below(7))))
+            Health = Math.Min(MaxHealth, Health + (rare ? 30 | 12))
+        }
+        LootPower = Power - beforePower
+        LootGuard = Guard - beforeGuard
+        LootHeal = Health - beforeHealth
+    }
+}
+
+HellfeatherCoopRun
+{
+    HellfeatherStorm Storm
+
+    // Projectiles and falling supports can land after their owner has died.
+    // Resolve the original source even when it is no longer contesting.
+    bool AlliedSource(int seat, uint32 source)
+    {
+        if Members[seat].Team <= 0 || source == (uint32)0 || Members[seat].NetId == source { return false }
+        for owner : Members {
+            if owner.NetId == source { return Members[seat].SameTeam(owner.Team) }
+        }
+        return false
+    }
+
+    // Retain a dead teammate's seat and follow the first surviving ally.
+    // Include the winner during the final celebration.
+    int RoyaleFocus(int seat)
+    {
+        if Members[seat].Health > 0 || Members[seat].Team <= 0 || Members[seat].Place > 1 { return seat }
+        for i : 0; i < Members.Len; i++ {
+            if !Members[i].Active || Members[i].Health <= 0 || Members[i].Place > 1 { continue }
+            if Members[seat].SameTeam(Members[i].Team) { return i }
+        }
+        return seat
+    }
+
+    // Each confirmed hit shakes loot out of the duck. The raven's
+    // supply crate only pays on the blow that splits the lid.
+    bool HitTreasure(uint32 attacker, int kind, int damage)
+    {
+        if damage <= 0 { return false }
+        if kind == 1 {
+            if Game.Royale.DuckHealth <= 0 { return false }
+            Game.Royale.DuckHealth = Math.Max(0, Game.Royale.DuckHealth - damage)
+        } else {
+            if kind != 2 || Game.Royale.Drop != 2 || Game.Royale.DropHealth <= 0 { return false }
+            Game.Royale.DropHealth = Math.Max(0, Game.Royale.DropHealth - damage)
+            if Game.Royale.DropHealth > 0 { return false }
+            Game.Royale.Drop = 3
+        }
+        bool broken = kind == 2 || Game.Royale.DuckHealth == 0
+        for m : Members {
+            if m.NetId != attacker || !m.Contesting() { continue }
+            QuaxelRandom roll = LootRng
+            m.AwardTreasure(broken, kind, roll)
+            LootRng = roll
+            break
+        }
+        return broken
+    }
+
+    // A chest can be settled just once, including when two shots land
+    // together or a duellist arrives partway through another's unlock.
+    bool ClaimChest(QuaxelWorld& world, int m, int chest)
+    {
+        if chest < 0 || chest >= BattleIsland.ChestCount || Game.Royale.Chests[chest] { return false }
+        if !Game.Terrain.OpenIslandChest(world, chest) { return false }
+        Game.Royale.Chests[chest] = true
+        if m >= 0 && Members[m].Contesting() {
+            QuaxelRandom roll = LootRng
+            Members[m].AwardChest(BattleIsland.Rare(chest), roll)
+            LootRng = roll
+        }
+        return true
+    }
+
+    SettleChests(QuaxelWorld& world, float dt)
+    {
+        for broken : Game.BrokenChests {
+            for m : 0; m < Members.Len; m++ {
+                if Members[m].NetId != broken.Source { continue }
+                ClaimChest(world, m, broken.Index)
+                break
+            }
+        }
+        Game.BrokenChests.Clear()
+        for m : 0; m < Members.Len; m++ {
+            int chest = -1
+            cmd : Members[m].PendingCommand
+            // A missing command never contributes time. Preserve progress on
+            // a guessed tick so a single packet loss need not cancel a hold.
+        if Members[m].Flight > 0 || (Members[m].Contesting() && cmd.Guessed) { continue }
+            if Members[m].Contesting() && cmd.Buttons == (uint16)QuaxelCommandButtons.Interact && Members[m].Velocity.Length() < 0.1 && Members[m].SwingSeconds <= 0.0 && !Members[m].Afflictions.Frozen() && Members[m].Dazed <= 0.0 {
+                chest = Game.ReachableGilded(Members[m].Position)
+            }
+            if chest != Members[m].UnlockChest || chest < 0 { Members[m].Unlock = 0.0 }
+            Members[m].UnlockChest = chest
+            if chest < 0 { continue }
+            Members[m].Unlock += dt / HellfeatherRoyale.UnlockSeconds
+            if Members[m].Unlock >= 0.99999 {
+                ClaimChest(world, m, chest)
+                Members[m].Unlock = 0.0
+                Members[m].UnlockChest = -1
+            }
+        }
+    }
+
+    StepStorm(float dt)
+    {
+        HellfeatherRoyale ring = Game.Royale
+        int damage = Storm.Step(ring, dt)
+    if ring.Phase > 0 { ring.RavenSeconds = Math.Min(HellfeatherRoyale.RavenDuration, ring.RavenSeconds + dt) }
+        Game.Royale = ring
+        for m : Members {
+            if m.Place > 0 { m.ReturnIn = Math.Max(0.0, m.ReturnIn - dt) }
+            if !m.Contesting() { continue }
+            m.LootSeconds = Math.Max(0.0, m.LootSeconds - dt)
+            m.SwingSeconds = Math.Max(0.0, m.SwingSeconds - dt)
+            if damage > 0 && Math.Hypot(m.Position.X - Game.Royale.Center.X, m.Position.Z - Game.Royale.Center.Z) >= Game.Royale.Radius {
+                m.Health = Math.Max(0, m.Health - damage)
+                m.Unlock = 0.0
+            }
+        }
+    }
+
+    SettleStandings()
+    {
+        if Game.Royale.Finished { return }
+        int remaining = 0
+        int teams = 0
+        for i : 0; i < Members.Len; i++ {
+            if !Members[i].Contesting() { continue }
+            remaining++
+            bool first = true
+            if Members[i].Team > 0 {
+                for n : 0; n < i; n++ {
+                    if Members[n].Contesting() && Members[i].SameTeam(Members[n].Team) {
+                        first = false
+                        break
+                    }
+                }
+            }
+            if first { teams++ }
+        }
+        for i : 0; i < Members.Len; i++ {
+            if Members[i].Place > 0 { continue }
+            bool alive = Members[i].Contesting()
+            if !alive { Members[i].Unlock = 0.0 }
+            bool qualifies = alive || RoyaleFocus(i) != i
+            if qualifies && teams > 1 { continue }
+            // Same-tick team eliminations tie. An all-out final pulse is a draw.
+            Members[i].Place = qualifies ? 1 | Math.Max(2, teams + 1)
+            Members[i].ReturnIn = HellfeatherRoyale.ReturnSeconds
+        }
+        Game.Royale.Alive = remaining
+        Game.Royale.Finished = teams <= 1
+    }
+
+    // A spectator sees the field around one living ally, never a second
+    // feed from their own eliminated seat or a list of distant opponents.
+    -RoyaleRivalsFor(int seat, HellfeatherRoyale& view, HellfeatherRivals& others)
+    {
+        int focus = RoyaleFocus(seat)
+        view.Grouped = Members[seat].Team > 0
+        view.Spectating = focus == seat ? (uint32)0 | Members[focus].NetId
+        others.Nearby = 0
+        if view.Place > 1 { return }
+        for m : Members {
+            if !m.Active || m.Health <= 0 || m.NetId == Members[seat].NetId { continue }
+            if m.Flight == 1 && m.NetId != view.Spectating { continue }
+            bool ally = m.SameTeam(Members[seat].Team)
+            if view.Place == 1 {
+                if !ally || m.Place != 1 { continue }
+            } else if !m.Contesting() { continue }
+            if (m.Position - Members[focus].Position).Length() > 25.0 { continue }
+            HellfeatherRival rival
+            rival.NetId = m.NetId
+            rival.Ally = ally
+            rival.Flight = m.Flight
+            rival.Pose.Position = m.Position
+            rival.Pose.Velocity = m.Velocity
+            rival.Pose.Yaw = m.Yaw
+            rival.Health = m.Health
+            if ServerTick - m.CueAt < (uint32)QuaxelNetConstants.RemoteActionTicks {
+                rival.Buttons = m.Cue
+                rival.Age = (uint8)(ServerTick - m.CueAt)
+            }
+            others.Rivals[others.Nearby] = rival
+            others.Nearby++
+        }
+    }
+
+    SendRoyaleViews(QuaxelNetServer& server, double nowSec, QuaxelPacketOutbox& outbox)
+    {
+        for i : 0; i < Members.Len; i++ {
+            if !Members[i].Active || Members[i].Bot { continue }
+            view : Game.Royale
+            HellfeatherRivals others
+            view.Tick = ServerTick
+            view.Place = Members[i].Place
+            view.Flight = Members[i].Flight
+            view.FlightHeight = Members[i].FlightHeight
+            view.Kills = Members[i].Kills
+            view.Power = Members[i].Power
+            view.Guard = Members[i].Guard
+            view.Unlock = Members[i].Unlock
+            view.MaxHealth = Members[i].MaxHealth
+            view.Mana = Members[i].Mana
+            view.LootSeconds = Members[i].LootSeconds
+            view.LootPower = Members[i].LootPower
+            view.LootGuard = Members[i].LootGuard
+            view.LootHeal = Members[i].LootHeal
+            view.RareLoot = Members[i].RareLoot
+            view.LootSource = Members[i].LootSource
+            view.HasFireball = Members[i].HasFireball
+            view.RuneSeq = Members[i].ItemSeq
+            view.CleaveCell = Members[i].Board.RuneCell(HellfeatherItems.RuneCleave)
+            view.FireCell = Members[i].Board.RuneCell(HellfeatherItems.RuneFireball)
+            if view.Place > 0 { view.Seconds = Members[i].ReturnIn }
+            RoyaleRivalsFor(i, view, others)
+            QuaxelGameDatagram packet
+            if HellfeatherActorView.WriteArena(HellfeatherActorView.PartyStream(InstanceId), view, others, packet) {
+                server.SendGameUdp(Members[i].ClientId, packet, nowSec, outbox)
+            }
+        }
+    }
+}
+
+HellfeatherCoopRuns
+#{
+    bool ReadyToReturn(HellfeatherCoopRuns& runs, int slot, uint32 client)
+    {
+        for i : 0; i < runs.Runs[slot].Members.Len; i++ {
+            if runs.Runs[slot].Members[i].Active && runs.Runs[slot].Members[i].ClientId == client {
+                return runs.Runs[slot].Members[i].Place > 0 && runs.Runs[slot].Members[i].ReturnIn <= 0.0
+            }
+        }
+        return false
+    }
+
+    // Match members are disposable. The original hub area stays parked
+    // and is the only owner of campaign items, quests and save versions.
+    int OpenRoyale(HellfeatherCoopRuns& runs, QuaxelWorld& world, HellfeatherServerTemplate& tpl, uint64 instanceId, uint32 []& clientIds, uint64 []& charIds, uint32 []& netIds, string []& names, double nowSec)
+    {
+        int humans = (int)clientIds.Len
+        int seats = HellfeatherRoyale.Contestants
+        if humans > seats || charIds.Len != humans || netIds.Len != humans || names.Len != humans { return -1 }
+        HellfeatherCoopRun run
+        if !PrepareInstance(run, world, tpl, instanceId, (uint32)0, (uint32)0, nowSec) { return -1 }
+        run.Game.RecordQuestSignals = false
+    run.LagComp.HistoryWindowTicks = run.LagComp.MaxRewindTicks
+        run.Storm.Begin(run.Game.Royale, run.HitRng.Next())
+    float heading = run.HitRng.Range(0.0, 6.2831853)
+    run.Game.Royale.RavenForward = vec3(Math.Cos(heading), 0.0, Math.Sin(heading))
+        if !run.Game.TravelTo(world, HellfeatherRealm.BattleRoyale, BattleIsland.Center(), false) { return -1 }
+        run.Realm = run.Game.Terrain.Realm.Value
+        int [50] spawn
+        for i : 0; i < seats; i++ {
+            int other = run.HitRng.Below(i + 1)
+            spawn[i] = spawn[other]
+            spawn[other] = i
+        }
+        uint32 botId = (uint32)1000000
+        for i : 0; i < seats; i++ {
+            HellfeatherCoopMember m
+            m.Active = true
+            m.Bot = i >= humans
+            if !m.Bot {
+                m.ClientId = clientIds[i]
+                m.CharacterId = charIds[i]
+                m.NetId = netIds[i]
+                m.Nickname = names[i]
+            } else {
+                bool collision = true
+                while collision {
+                    botId++
+                    collision = false
+                    for id : clientIds { if botId == id { collision = true } }
+                    for id : netIds { if botId == id { collision = true } }
+                }
+                m.ClientId = botId
+                m.NetId = botId
+            }
+            HellfeatherRoyale.Equip(m.Items, m.Slots, m.Board)
+            m.TitheMark = true
+            stats : m.Items.Stats()
+            m.MaxHealth = stats.MaxHealth
+            m.Health = m.MaxHealth
+            m.MaxMana = stats.MaxMana
+            m.Mana = m.MaxMana
+        m.LandingIndex = spawn[i]
+        m.Flight = 1
+        m.FlightHeight = HellfeatherRoyale.RavenHeight
+        vec3 at = run.Game.Royale.RavenAt()
+            m.Position = at
+            m.BotMove = HellfeatherServerHelpers.FreshMove(at, run.Game.PlayerSpeed(), run.Game.DashSpeed(), HellfeatherRunes.ThrustSpeed, run.Game.PlayerRadius())
+            run.Members += ::m
+        }
+        InitEnemyTracking(run)
+        int slot = ClaimSlot(runs)
+        runs.Runs[slot] :: run
+        return slot
+    }
+}

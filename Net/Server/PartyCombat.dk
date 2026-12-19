@@ -20,7 +20,7 @@ HellfeatherCoopMember
     RememberSkills(HellfeatherSim& scratch)
     {
         Tree = scratch.Passives.Tree
-        Board.CopyFrom(scratch.Runes.Board)
+        Board = scratch.Runes.Board.Snapshot()
         scratch.SyncRuneSkills()
         Slots.Known = scratch.Actions.Slots.Known
         MaxMana = scratch.PlayerMaxMana()
@@ -39,6 +39,7 @@ HellfeatherCoopRuns
         game.Passives.Level = hero.Level
         game.PlayerPlace.Position = hero.Position
         game.PlayerHealth = hero.Health
+        if game.Royale.Active { game.Royale.Guard = hero.Guard }
         game.PlayerAfflictions = hero.Afflictions
         game.Hindrance = hero.Hindrance
         game.DazedSeconds = hero.Dazed
@@ -47,6 +48,7 @@ HellfeatherCoopRuns
     -StoreFighter(HellfeatherCoopMember& hero, HellfeatherSim& game)
     {
         hero.Health = game.PlayerHealth
+        if game.Royale.Active { hero.Guard = game.Royale.Guard }
         hero.Afflictions = game.PlayerAfflictions
         hero.Hindrance = game.Hindrance
         hero.Dazed = game.DazedSeconds
@@ -100,8 +102,8 @@ HellfeatherCoopRuns
     {
         bool cast = action != HellfeatherAction.None
         game.CurrentCommand = cmd
-        if cast { CopyInventory(game.Inventory.Items, hero.Items) }
-        game.Runes.Board.CopyFrom(hero.Board)
+        if cast { game.Inventory.Items = hero.Items.Snapshot() }
+        game.Runes.Board = hero.Board.Snapshot()
         game.Actions.Slots = hero.Slots
         game.PlayerMana = hero.Mana
         game.ManaRegen = hero.ManaRegen
@@ -120,7 +122,7 @@ HellfeatherCoopRuns
         game.StepCasterSkills(world, dt)
         game.StepAfterburn(world, dt)
 
-        if cast { CopyInventory(hero.Items, game.Inventory.Items) }
+        if cast { hero.Items = game.Inventory.Items.Snapshot() }
         hero.Slots = game.Actions.Slots
         hero.Mana = game.PlayerMana
         hero.ManaRegen = game.ManaRegen
@@ -230,14 +232,22 @@ HellfeatherCoopRuns
         ev.Speed = speed
         ev.Radius = radius
         ev.MaxRange = reach
-        ev.Damage = Math.Max(1, damage)
+        ev.Damage = Math.Max(1, damage * (100 + run.Members[m].Power) / 100)
         run.AddShot(ev, variant)
         run.Projectiles[run.Projectiles.Len - 1].BreakPower = run.Members[m].Items.Stats().BreakPower()
         run.Projectiles[run.Projectiles.Len - 1].Impact = impact
         uint8 [256] buf
         int len = 0
         if HellfeatherMissile.Encode(ev, variant, buf, len) {
-            BroadcastReliableToParty(run, server, QuaxelPacketKind.ProjectileSpawn, buf, len)
+        if run.Game.Royale.Active {
+            // A spectator on the other coast cannot see or intercept it.
+            for peer : run.Members {
+                if peer.Bot || !peer.Contesting() { continue }
+                if (peer.Position - ev.Origin).Length() <= ev.MaxRange + 25.0 {
+                    server.SendReliable(peer.ClientId, QuaxelPacketKind.ProjectileSpawn, buf, len)
+                }
+            }
+        } else { BroadcastReliableToParty(run, server, QuaxelPacketKind.ProjectileSpawn, buf, len) }
         }
     }
 
@@ -363,13 +373,16 @@ HellfeatherCoopRuns
             hit.Impact.Set(group.Supports, dmg, 0)
             hit.Impact.Power = power
             hit.Impact.ForceBurn = blue
-            PartyShot(run, m, cmd, hit.Aim, 13.5, 0.45, 21.6, dmg + added, HellfeatherMissile.Fireball, hit.Impact, server)
+            float speed = HellfeatherRunes.FireballSpeed
+            float radius = HellfeatherRunes.FireballRadius
+            float reach = speed * HellfeatherRunes.FireballLife
+            PartyShot(run, m, cmd, hit.Aim, speed, radius, reach, dmg + added, HellfeatherMissile.Fireball, hit.Impact, server)
             if finisher {
                 hit.Impact.Set(group.Supports, dmg / 3, 0)
                 hit.Impact.ForceBurn = blue
                 for n : -1; n <= 1; n += 2 {
                     vec3 dir = run.Game.TurnLeftXZ(hit.Aim, 0.32 * (float)n)
-                    PartyShot(run, m, cmd, dir, 13.5, 0.45, 21.6, dmg / 3 + added, HellfeatherMissile.Fireball, hit.Impact, server)
+                    PartyShot(run, m, cmd, dir, speed, radius, reach, dmg / 3 + added, HellfeatherMissile.Fireball, hit.Impact, server)
                 }
             }
             return false
@@ -394,6 +407,7 @@ HellfeatherCoopRuns
         hit.Impact.Lightning = stats.LightningDamage
         added += stats.FireDamage + stats.ColdDamage + stats.LightningDamage
         hit.Damage = Math.Max(1, hit.Damage * percent / 100 + added)
+        if run.Game.Royale.Active { hit.Damage = hit.Damage * (100 + run.Members[m].Power) / 100 }
         return true
     }
 }

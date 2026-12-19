@@ -1,0 +1,131 @@
+// Both the co-op strike query and its projectile pass walk the same list.
+// Enemy ids and connection ids are separate namespaces. Keep the rewind
+// samples disjoint even when the first client and enemy both have id 1.
+HellfeatherPartyTarget
+{
+    bool Member
+    int Event
+    int Index
+    uint32 NetId
+    vec3 Position
+    float Radius
+
+    uint32 HistoryKey() { return Member ? HellfeatherPartyTarget.SeatKey(Index) | NetId }
+}
+#{
+    uint32 SeatKey(int index) { return (uint32)0x80000000 | (uint32)index }
+}
+
+HellfeatherCoopMember
+{
+    // The animation is local, so check the attack clock and the actual
+    // slot costs here as well. A fabricated selector never creates a cast.
+    bool AdmitCast(HellfeatherAction action, QuaxelPlayerCommand cmd, uint32 tick)
+    {
+    if !Contesting() || Flight > 0 || cmd.Guessed { return false }
+        if action == HellfeatherAction.Dash {
+            Cue = (uint8)QuaxelCommandButtons.Dash
+            CueAt = tick
+            return false
+        }
+        bool swing = HellfeatherAction.IsSwing(action)
+        if (!swing && action != HellfeatherAction.Fireball) || (swing && SwingSeconds > 0.0001) { return false }
+        HellfeatherActionMeans means
+        means.Mana = Mana
+        if !Slots.Ready(action, means) { return false }
+        kind : HellfeatherAction.Get(action)
+        Mana -= kind.Mana
+        Slots.Spend(action)
+        if swing { SwingSeconds = HellfeatherRoyale.SwingDelay }
+        Cue = (uint8)HellfeatherCommandBuilder.ArmedButtons(action, Items.Equipped[HellfeatherSlot.MainHand])
+        CueAt = tick
+        return true
+    }
+}
+
+HellfeatherCoopRuns
+#{
+    bool TargetAt(HellfeatherCoopRun& run, int index, int contestants, uint32 source, HellfeatherPartyTarget& target)
+    {
+        if index < contestants {
+            if run.Members[index].NetId == source || run.Members[index].Flight > 0 || !run.Members[index].Contesting() { return false }
+            if run.AlliedSource(index, source) { return false }
+            target.Member = true
+            target.Index = index
+            target.NetId = run.Members[index].NetId
+            target.Position = run.Members[index].Position
+            target.Radius = run.Game.PlayerRadius()
+        } else if index >= contestants + run.Game.Enemies.Len {
+            if !run.Game.Royale.Active { return false }
+            int kind = index - contestants - (int)run.Game.Enemies.Len + 1
+            if kind == 1 {
+                if run.Game.Royale.DuckHealth <= 0 { return false }
+                target.Position = run.Game.Royale.DuckAt
+                target.Radius = HellfeatherRoyale.DuckRadius
+            } else {
+                if kind != 2 || run.Game.Royale.Drop != 2 || run.Game.Royale.DropHealth <= 0 { return false }
+                target.Position = run.Game.Royale.DropAt
+                target.Radius = HellfeatherRoyale.DropRadius
+            }
+            target.Event = kind
+            target.NetId = (uint32)0x70000000 + (uint32)kind
+        } else {
+            int e = index - contestants
+            if !run.Game.Enemies[e].Awake || run.Game.Enemies[e].Health <= 0 { return false }
+            target.Member = false
+            target.Index = e
+            target.NetId = run.Game.Enemies[e].NetId
+            target.Position = run.Game.Enemies[e].Place.Position
+            target.Radius = run.Game.Enemies[e].Radius
+        }
+        return true
+    }
+
+    -QuaxelHitConfirmEvent ResolveStrike(HellfeatherCoopRuns& runs, HellfeatherCoopRun& run, QuaxelWorld& world, HellfeatherPartyTarget target, uint32 attacker, vec3 origin, int dealt, bool critical, HellfeatherPartyImpact impact, QuaxelNetServer& server)
+    {
+        QuaxelHitConfirmEvent ev
+        // A falling object can hit its cutter, but never a teammate. Direct
+        // attacks already skip allies before choosing a contact.
+        if target.Member && run.AlliedSource(target.Index, attacker) { return ev }
+        ev.Hit = true
+        ev.AttackerNetId = attacker
+        ev.TargetNetId = target.NetId
+        ev.Tick = run.ServerTick
+// Give a rival time to react to an ambush without changing damage
+// against wildlife, bosses or breakable scenery.
+if target.Member { dealt = Math.Max(1, (dealt * 3 + 2) / 5) }
+        ev.Damage = dealt
+        ev.Critical = critical
+        if target.Event > 0 {
+            ev.Killed = run.HitTreasure(attacker, target.Event, dealt)
+        } else if target.Member {
+            hit :: run.Members[target.Index]
+            place : run.Game.PlayerPlace
+            BindFighter(hit, run.Game)
+            run.Game.TakeRivalHit(world, dealt)
+            StoreFighter(hit, run.Game)
+            run.Game.PlayerPlace = place
+            hit.Unlock = 0.0
+            ev.Killed = hit.Health <= 0
+            run.Members[target.Index] :: hit
+            if ev.Killed && attacker != target.NetId {
+                for m : run.Members { if m.NetId == attacker { m.Kills++ } }
+            }
+        } else {
+            ev.Killed = PartyImpact(run.Game, world, target.Index, origin, dealt, impact)
+        }
+        uint8 [256] buf
+        int len = 0
+        if QuaxelCoopCodec.EncodeHitConfirm(ev, buf, len) {
+            if run.Game.Royale.Active {
+                // Only the attacker uses this cue. Do not feed a list of
+                // distant fights into every contestant's reliable channel.
+                for m : run.Members {
+                    if m.Active && !m.Bot && m.NetId == attacker { server.SendReliable(m.ClientId, QuaxelPacketKind.HitConfirm, buf, len) }
+                }
+            } else { BroadcastReliableToParty(run, server, QuaxelPacketKind.HitConfirm, buf, len) }
+        }
+        runs.HitsConfirmed++
+        return ev
+    }
+}

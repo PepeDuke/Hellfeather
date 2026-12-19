@@ -1,0 +1,121 @@
+HellfeatherCoopRun
+{
+    int EventPhase
+    bool EventPending
+    float EventRetry
+}
+
+HellfeatherCoopRuns
+#{
+    // Reject roofs, water and occupied ground. Choose inside the announced
+    // destination so the storm won't take the prize during its approach.
+    -bool EventFloor(HellfeatherCoopRun& run, vec3& at)
+    {
+        vec3 center = run.Game.Royale.NextCenter
+        float span = run.Game.Royale.NextRadius * 0.78
+        for i : 0; i < 32; i++ {
+            float angle = run.HitRng.Range(0.0, QuaxelAngle.TwoPi)
+            at = center + vec3(Math.Cos(angle), 0.0, Math.Sin(angle)) * run.HitRng.Range(0.15 * span, span)
+            if !BattleIsland.OnLand(at.X, at.Z) || !run.Game.Terrain.IsReadyWithin(at, 0) { continue }
+            if run.Game.Terrain.CircleBlocked(at.X, at.Z, 1.65) || run.Game.Terrain.BlocksFlight(at.X, at.Z) { continue }
+            if run.Game.Royale.DuckHealth > 0 && (at - run.Game.Royale.DuckAt).Length() < 4.0 { continue }
+            bool occupied = false
+            for m : run.Members {
+                if m.Contesting() && Math.Hypot(m.Position.X - at.X, m.Position.Z - at.Z) < 3.0 { occupied = true }
+            }
+            if occupied { continue }
+            at.Y = run.Game.Terrain.GroundY(at.X, at.Z)
+            return true
+        }
+        return false
+    }
+
+    -StepEvents(HellfeatherCoopRun& run, float dt)
+    {
+        if !run.Game.Royale.Playing() { return }
+        int phase = run.Game.Royale.Phase
+        if phase != run.EventPhase {
+            run.EventPhase = phase
+            run.EventRetry = 0.0
+            run.EventPending = phase == 1 && run.HitRng.Below(12) == 0
+            if phase == 2 || phase == 4 && run.Game.Royale.Drop == 3 { run.EventPending = true }
+        }
+        if run.Game.Royale.Drop == 1 {
+            run.Game.Royale.DropSeconds = Math.Max(0.0, run.Game.Royale.DropSeconds - dt)
+            if run.Game.Royale.DropSeconds <= 0.0 {
+                run.Game.Royale.Drop = 2
+                run.Game.Royale.DropHealth = HellfeatherRoyale.DropLife
+            }
+        }
+        if run.Game.Royale.DuckHealth > 0 {
+            vec3 p = run.Game.Royale.DuckAt + HellfeatherRoyale.DuckHeading(run.ServerTick) * (0.65 * dt)
+            if BattleIsland.OnLand(p.X, p.Z) && run.Game.Terrain.IsReadyWithin(p, 0) && !run.Game.Terrain.CircleBlocked(p.X, p.Z, HellfeatherRoyale.DuckRadius) && !run.Game.Terrain.BlocksFlight(p.X, p.Z) {
+                p.Y = run.Game.Terrain.GroundY(p.X, p.Z)
+                run.Game.Royale.DuckAt = p
+            }
+        }
+        if !run.EventPending || run.Game.Royale.RavenSeconds < HellfeatherRoyale.RavenDuration { return }
+        run.EventRetry -= dt
+        if run.EventRetry > 0.0 { return }
+        vec3 at
+        if !EventFloor(run, at) {
+            run.EventRetry = 0.5
+            return
+        }
+        run.EventPending = false
+        if phase == 1 {
+            run.Game.Royale.DuckAt = at
+            run.Game.Royale.DuckHealth = HellfeatherRoyale.DuckLife
+        } else {
+            run.Game.Royale.DropAt = at
+            run.Game.Royale.Drop = 1
+            run.Game.Royale.DropHealth = 0
+            run.Game.Royale.DropSeconds = HellfeatherRoyale.DropDuration
+        }
+    }
+}
+T{
+    RoyaleEventsWaitForLandAndAnnounceBeforeDelivering()
+    {
+        QuaxelModelLibrary* library()
+        QuaxelWorld world()
+        world.Library = library
+        HellfeatherCoopRun run
+        run.Game.GameNetRole = QuaxelNetRole.Server
+        run.Game.PinWorldSeed = true
+        T.IsTrue(run.Game.PrepareSim(world))
+        vec3 focus = BattleIsland.Spawn(0)
+        T.IsTrue(run.Game.TravelTo(world, HellfeatherRealm.BattleRoyale, focus, false))
+        for i : 0; i < 2000 && !run.Game.Terrain.IsReady(focus); i++ { T.IsTrue(run.Game.Terrain.Stream(world, focus, 100000)) }
+        run.HitRng.Begin((uint)196)
+        run.Game.Royale.Active = true
+        run.Game.Royale.Phase = 1
+        run.Game.Royale.NextCenter = focus
+        run.Game.Royale.NextRadius = 4.0
+        // Force a winning roll, leaving the timing and terrain checks intact.
+        run.EventPhase = 1
+        run.EventPending = true
+        HellfeatherCoopRuns.StepEvents(run, 0.1)
+        T.AreEqual(run.Game.Royale.DuckHealth, 0)
+        run.Game.Royale.RavenSeconds = HellfeatherRoyale.RavenDuration
+        HellfeatherCoopRuns.StepEvents(run, 0.1)
+        T.AreEqual(run.Game.Royale.DuckHealth, HellfeatherRoyale.DuckLife)
+        run.Game.Royale.DuckHealth = 0
+        HellfeatherCoopRuns.StepEvents(run, 0.1)
+        T.AreEqual(run.Game.Royale.DuckHealth, 0)
+        run.Game.Royale.Phase = 2
+        HellfeatherCoopRuns.StepEvents(run, 0.1)
+        T.AreEqual(run.Game.Royale.Drop, 1)
+        T.AreEqual(run.Game.Royale.DropHealth, 0)
+        HellfeatherCoopRuns.StepEvents(run, HellfeatherRoyale.DropDuration * 0.5)
+        vec3 inAir = run.Game.Royale.DropCrateAt()
+        T.IsTrue(inAir.Y > run.Game.Royale.DropAt.Y)
+        HellfeatherCoopRuns.StepEvents(run, HellfeatherRoyale.DropDuration * 0.5)
+        T.AreEqual(run.Game.Royale.Drop, 2)
+        T.AreEqual(run.Game.Royale.DropHealth, HellfeatherRoyale.DropLife)
+        run.Game.Royale.Drop = 3
+        run.Game.Royale.Phase = 4
+        HellfeatherCoopRuns.StepEvents(run, 0.1)
+        T.AreEqual(run.Game.Royale.Drop, 1)
+    }
+}

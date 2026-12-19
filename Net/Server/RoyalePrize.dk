@@ -1,0 +1,148 @@
+HellfeatherCoopMember
+{
+    // One prize per seat. Retrying a refused save must never mint another item.
+    bool PrizeGiven
+    bool PrizeSaved
+}
+
+HellfeatherAreaRun
+{
+    // Only the parked character receives a prize. In a full house Bram keeps
+    // each win as its own saved reward, without a three-item window limit.
+    GiveRoast(QuaxelNetServer& server)
+    {
+        if Game.Inventory.Items.AddRoast() { return }
+        HellfeatherItemMods none
+        none.Clear()
+        if Game.Stash.Chest.AddWith(HellfeatherItems.RoastedDuck, none) {
+            HellfeatherServerHelpers.PartyNotice(server, ClientId, "Bag full. Your Roasted Duck is in your personal chest.")
+            return
+        }
+        HellfeatherReward prize
+        prize.Person = HellfeatherPerson.CrossingInnkeeper
+        prize.Items[0] = HellfeatherItems.RoastedDuck
+        prize.Count = 1
+        Game.Rewards += prize
+        HellfeatherServerHelpers.PartyNotice(server, ClientId, "Bag and chest full. Collect your Roasted Duck from Bram at the Dry Feather.")
+    }
+}
+
+HellfeatherCoopRun
+{
+    // Settle on the winning tick, before any return, timeout or disconnect.
+    // Place includes teammates still watching their surviving allies.
+    AwardWinners(HellfeatherAreaRuns& areas, QuaxelLedgerService& ledger, QuaxelNetServer& server)
+    {
+        if !Active || !Game.Royale.Active || !Game.Royale.Finished { return }
+        for m : Members {
+            if !m.Active || m.Bot || m.Place != 1 || m.PrizeSaved { continue }
+            if m.PrizeGiven && server.ServerTick % (uint32)60 != (uint32)0 { continue }
+            int home = HellfeatherAreaRuns.Find(areas, m.ClientId)
+            if home < 0 || areas.Runs[home].CharacterId != m.CharacterId { continue }
+            if !m.PrizeGiven {
+                areas.Runs[home].GiveRoast(server)
+                areas.Runs[home].RecordToSend = true
+                m.PrizeGiven = true
+            }
+            m.PrizeSaved = HellfeatherAreaRuns.SaveSlot(areas, home, ledger)
+        }
+    }
+}
+T{
+    RoyalePrizeSavesOnceEvenForSpectatorsAndIfTheyDisconnectAtVictory()
+    {
+        QuaxelNetServer server
+        QuaxelLedgerService ledger
+        ledger.RecordFolder = ".duck/test-royale-prize"
+        HellfeatherAreaRuns areas
+        HellfeatherCoopRun run
+        run.Active = true
+        run.Game.Royale.Active = true
+        for i : 0; i < 5; i++ {
+            HellfeatherCoopMember m
+            m.Active = true
+            m.ClientId = (uint32)(41 + i)
+            m.CharacterId = (uint64)(108 + i)
+            m.NetId = (uint32)(71 + i)
+            m.Items.Gold = 9000
+            m.Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.HandAxe
+            if i < 4 { m.Team = 8 }
+            if i == 1 { m.Health = 0 }
+            HellfeatherAreaRun home
+            home.ClientId = m.ClientId
+            home.CharacterId = m.CharacterId
+            home.Active = true
+            // The same test folder may already contain the preceding run.
+            uint8 [] previous
+            ledger.ReadRecord(home.CharacterId, previous, home.RecordVersion)
+            home.Game.Inventory.Items.Gold = 60 + i
+            home.Game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.ShortSword
+            if i == 1 || i == 2 {
+                home.Game.Inventory.Items.Equipped[HellfeatherSlot.Head] = HellfeatherItems.RoastedDuck
+                home.Game.Inventory.Items.EquippedMods[HellfeatherSlot.Head].Stack = i == 1 ? 99 | 100
+            }
+            if i == 2 || i == 3 {
+                for n : 0; n < HellfeatherInventory.Columns * HellfeatherInventory.Rows; n++ {
+                    T.IsTrue(home.Game.Inventory.Items.Add(HellfeatherItems.HealthPotion))
+                }
+            }
+            if i == 3 {
+                HellfeatherItemMods none
+                none.Clear()
+                for n : 0; n < HellfeatherChest.Columns * HellfeatherChest.Rows; n++ {
+                    T.IsTrue(home.Game.Stash.Chest.AddWith(HellfeatherItems.HealthPotion, none))
+                }
+            }
+            areas.Runs += ::home
+            run.Members += ::m
+        }
+        run.SettleStandings()
+        run.AwardWinners(areas, ledger, server)
+        T.AreEqual(areas.RecordsSaved, 0)
+        run.Members[4].Health = 0
+        run.SettleStandings()
+        T.IsTrue(run.Game.Royale.Finished)
+        // Force one save refusal, then retry with the right version.
+        uint64 current = areas.Runs[0].RecordVersion
+        areas.Runs[0].RecordVersion = current + (uint64)1
+        run.AwardWinners(areas, ledger, server)
+        T.AreEqual(areas.RecordsRefused, 1)
+        T.AreEqual(areas.RecordsSaved, 3)
+        areas.Runs[0].RecordVersion = current
+        server.ServerTick = (uint32)60
+        run.AwardWinners(areas, ledger, server)
+        run.AwardWinners(areas, ledger, server)
+        T.AreEqual(areas.RecordsSaved, 4)
+        T.IsFalse(run.Members[4].PrizeGiven)
+        T.IsFalse(areas.Runs[4].RecordToSend)
+        QuaxelLedgerService reopened
+        reopened.RecordFolder = ledger.RecordFolder
+        for i : 0; i < 4; i++ {
+            T.IsTrue(areas.Runs[i].RecordToSend)
+            T.AreEqual(run.Members[i].Items.AmountOf(HellfeatherItems.RoastedDuck), 0)
+            uint64 expected = areas.Runs[i].RecordVersion
+            if i == 1 { HellfeatherAreaRuns.Close(areas, run.Members[i].ClientId, ledger) }
+            uint8 [] bytes
+            uint64 version = (uint64)0
+            T.IsTrue(reopened.ReadRecord(run.Members[i].CharacterId, bytes, version))
+            if i == 1 { expected++ }
+            T.AreEqual(version, expected)
+            HellfeatherSim saved()
+            T.IsTrue(saved.LoadRecord(bytes))
+            T.AreEqual(saved.Inventory.Items.Gold, 60 + i)
+            T.AreEqual(saved.Inventory.Items.Equipped[HellfeatherSlot.MainHand], HellfeatherItems.ShortSword)
+            if i == 1 || i == 2 {
+                T.AreEqual(saved.Inventory.Items.Equipped[HellfeatherSlot.Head], HellfeatherItems.RoastedDuck)
+                T.AreEqual(saved.Inventory.Items.EquippedMods[HellfeatherSlot.Head].Amount(), 100)
+            }
+            T.AreEqual(saved.Inventory.Items.AmountOf(HellfeatherItems.RoastedDuck), i == 0 ? 1 | 0)
+            T.AreEqual(saved.Stash.Chest.AmountOf(HellfeatherItems.RoastedDuck), i == 2 ? 1 | 0)
+            T.AreEqual(saved.HasReward(HellfeatherPerson.CrossingInnkeeper), i == 3)
+            if i == 3 {
+                T.IsTrue(saved.TakeReward(saved.RewardOf(HellfeatherPerson.CrossingInnkeeper), 0))
+                T.AreEqual(saved.Inventory.Items.Held, HellfeatherItems.RoastedDuck)
+                T.IsFalse(saved.HasReward(HellfeatherPerson.CrossingInnkeeper))
+            }
+        }
+    }
+}

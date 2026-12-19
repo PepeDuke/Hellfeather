@@ -88,14 +88,19 @@ end
 """
 
 
+def net_reports(log):
+    sections = {}
+    for line in log.splitlines():
+        if line.startswith("NET_REPORT "):
+            _, label, *fields = line.split()
+            sections[label] = dict(field.split("=", 1) for field in fields)
+    return sections
+
+
 def verify(logs):
     reports = []
     for nick, log in logs.items():
-        sections = {}
-        for line in log.splitlines():
-            if line.startswith("NET_REPORT "):
-                _, label, *fields = line.split()
-                sections[label] = dict(field.split("=", 1) for field in fields)
+        sections = net_reports(log)
         for label, state in sections.items():
             assert state["connected"] == "1", f"{nick} disconnected at {label}"
         for label in ("town", "returned", "waypoint"):
@@ -128,17 +133,12 @@ def verify(logs):
         assert distance > 300, f"Other avatar only moved {distance:.0f} cm in the hub"
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--release", action="store_true")
-    parser.add_argument("--server", type=Path, default=SERVER_EXE)
-    args = parser.parse_args()
-    profile = "release" if args.release else "debug"
-    client = ROOT / ".duck/build/windows" / profile / "Hellfeather.exe"
+def run_pair(server, client, scripts, verify_run, *, hidden=False, timeout=210):
+    """Run two real clients against an isolated loopback server and ledger."""
     with tempfile.TemporaryDirectory(prefix="hf_crossing_") as folder:
         tmp = Path(folder)
         secrets = tmp / "secrets"
-        made = subprocess.run([args.server, "--make-secrets", secrets], cwd=ROOT, text=True,
+        made = subprocess.run([server, "--make-secrets", secrets], cwd=ROOT, text=True,
                               capture_output=True, timeout=30, check=True)
         key = re.search(r"SERVER_PUBLIC_KEY=(\S+)", made.stdout).group(1)
         running = {}
@@ -151,19 +151,19 @@ def main():
             return (tmp / label).read_text(encoding="utf-8", errors="replace")
 
         try:
-            start("server", [args.server, "--bind", "127.0.0.1", "--port", "0", "--seed", "7",
+            start("server", [server, "--bind", "127.0.0.1", "--port", "0", "--seed", "7",
                              "--port-file", tmp / "port", "--records", tmp / "records",
                              "--accounts", tmp / "accounts", "--registrations-per-day", "2",
                              "--secrets", secrets, "--stop-when-empty", "--max-ticks", "15000"])
             port = str(wait_for_port(tmp / "port", 90))
-            for nick, direction in (("Ember", "a"), ("Ashen", "d")):
+            for nick, commands in scripts.items():
                 user = tmp / f"{nick}.env"
                 user.write_text(f"TEST_EMAIL={nick}@example.com\nTEST_USER={nick}\nTEST_PASSWORD=feathers and ash\n")
                 shot = tmp / f"{nick}.qshot"
-                shot.write_text(script(nick, direction))
+                shot.write_text(commands)
                 start(nick, [client, "--connect", "127.0.0.1", "--port", port, "--server-key", key,
-                             "--test-user", user, "--live", "--shot-file", shot])
-            deadline = time.monotonic() + 210
+                             "--test-user", user, "--live", "--shot-file", shot, *(["--hidden"] if hidden else [])])
+            deadline = time.monotonic() + timeout
             while any(p.poll() is None for p in running.values()):
                 for label, p in running.items():
                     if p.returncode:
@@ -174,7 +174,7 @@ def main():
             for label, p in running.items():
                 if p.returncode:
                     raise RuntimeError(f"{label} exited with {p.returncode}")
-            verify({name: read(name) for name in ("Ember", "Ashen")})
+            verify_run({name: read(name) for name in scripts})
             assert "auditClean=1" in read("server")
         except Exception:
             for label in running:
@@ -185,8 +185,19 @@ def main():
                 if p.poll() is None:
                     p.kill()
                 p.wait(timeout=15)
-        for nick in ("Ember", "Ashen"):
+        for nick in scripts:
             print(nick, *[line for line in read(nick).splitlines() if line.startswith("NET_REPORT ")], sep="\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", action="store_true")
+    parser.add_argument("--server", type=Path, default=SERVER_EXE)
+    args = parser.parse_args()
+    profile = "release" if args.release else "debug"
+    client = ROOT / ".duck/build/windows" / profile / "Hellfeather.exe"
+    scripts = {nick: script(nick, direction) for nick, direction in (("Ember", "a"), ("Ashen", "d"))}
+    run_pair(args.server, client, scripts, verify)
     print("HUB_VISIBILITY_OK")
 
 
