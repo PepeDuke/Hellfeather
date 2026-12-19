@@ -1,0 +1,227 @@
+// The island shares the party's ground item IDs, pickup and reliable loot
+// messages. Its drops live and die with the match, outside the campaign ledger.
+HellfeatherCoopDrop
+{
+    // Match seats are stable, including a dead player's spectator seat.
+    uint64 ShownTo
+}
+
+HellfeatherCoopMember
+{
+    bool LootSpilled
+}
+
+HellfeatherCoopRun
+{
+    // Combat and terrain callbacks can run before the tick has a transport.
+    // Roll at impact, publish once after combat and chest claims have settled.
+    HellfeatherCoopDrop [] PendingRoyaleLoot
+
+    AwardTreasure(vec3 at, bool rare, int source)
+    {
+        int table = Game.DropTable()
+        int level = HellfeatherZoneNames.Level(HellfeatherZone.BattleRoyale.Value)
+        rolls : LootRng
+        loot : Game.Spawner.Table.RollIslandCache(table, level, rare, source, rolls)
+        LootRng = rolls
+        QueueIslandLoot(at, loot)
+    }
+
+    RoyaleEnemyLoot(int index)
+    {
+        if index < 0 || index >= Game.Enemies.Len || Game.Enemies[index].LootDropped { return }
+        HellfeatherLootRequest request
+        request.Kind = Game.Enemies[index].Kind
+        request.Level = HellfeatherZoneNames.Level(HellfeatherZone.BattleRoyale.Value)
+        request.AreaTable = Game.DropTable()
+        if request.AreaTable >= Game.Spawner.Table.Loots.Len { return }
+        Game.Enemies[index].LootDropped = true
+        rolls : LootRng
+        loot : Game.Spawner.Table.RollKillLoot(request, rolls)
+        LootRng = rolls
+        QueueIslandLoot(Game.Enemies[index].Place.Position, loot)
+    }
+
+    -QueueIslandLoot(vec3 at, HellfeatherLoot& loot)
+    {
+        // The island's beasts aren't feathered. A found crow rune comes
+        // with three casts' worth of its ordinary reagent as a separate,
+        // contestable stack. Tossing a rune back down never creates more.
+        int feathers = 0
+        for found : loot.Drops {
+            skill : HellfeatherRunes.SkillOf(found.Item)
+            if skill == HellfeatherAction.None { continue }
+            cost : HellfeatherAction.Get(skill)
+            if cost.Item == HellfeatherItems.BlackFeather { feathers += 3 * cost.ItemCount }
+        }
+        if feathers > 0 {
+            HellfeatherItemMods stack
+            stack.Stack = feathers
+            loot.AddWith(HellfeatherItems.BlackFeather, stack)
+        }
+        for found : loot.Drops {
+            if found.Item == HellfeatherItems.None || HellfeatherItems.IsQuest(found.Item) { continue }
+            drop : RolledGroundDrop(found)
+            // Like solo ground, hide a rare find's affixes behind a ticket.
+            // This authority belongs to the match, so the ticket survives a
+            // public re-drop but never enters anyone's campaign vault.
+            drop.Mods = Game.Authority.Seal(drop.Item, drop.Mods)
+            drop.IsPublic = true
+            drop.Position = at
+            PendingRoyaleLoot += drop
+        }
+    }
+
+    bool CanHandleRoyaleLoot(int m)
+    {
+        return Game.Royale.Playing() && Members[m].Contesting() && Members[m].Flight == 0
+    }
+
+    bool CanTakeRoyaleLoot(int m, vec3 at)
+    {
+        return CanHandleRoyaleLoot(m) && Game.LineOpen(Members[m].Position, at, 0.1)
+    }
+
+    // Throwing a found weapon back on the ground must preserve its tooltip.
+    // Contents of belts and quivers may have changed, but the affixes have not.
+    uint32 OriginalDropSeed(HellfeatherItems item, HellfeatherItemMods mods)
+    {
+        if mods.Rarity == HellfeatherRarity.Common { return (uint32)0 }
+        for d : (int)Drops.Len - 1; d >= 0; d-- {
+            if Drops[d].Active || Drops[d].Item != item { continue }
+            old : Drops[d].Mods
+            if old.Sealed != (uint)0 {
+                if old.Sealed == mods.Sealed { return Drops[d].ModSeed }
+                old = HellfeatherItemMods.RollAs(item, old.Rarity, (int)Drops[d].ModSeed)
+            }
+            if old.Rarity != mods.Rarity || old.Count != mods.Count { continue }
+            bool same = true
+            for i : 0; i < mods.Count; i++ {
+                if old.Kinds[i] != mods.Kinds[i] || old.Values[i] != mods.Values[i] { same = false }
+            }
+            if same { return Drops[d].ModSeed }
+        }
+        return (uint32)0
+    }
+
+    // Scatter around the actual source, keeping finds off props and separated
+    // from existing party drops. The solo ground array is empty during a match.
+    vec3 RoyaleDropSpot(vec3 at, uint32 id)
+    {
+        if !Game.Terrain.IsReadyWithin(at, 0) { return at }
+        vec3 spot = at
+        for i : 0; i < 32; i++ {
+            float angle = (float)((int)(id % (uint32)256) + i) * 2.4
+            float radius = 0.95 + (float)(i / 8) * 0.45
+            float x = at.X + Math.Cos(angle) * radius
+            float z = at.Z + Math.Sin(angle) * radius
+            if !BattleIsland.OnLand(x, z) || BattleIsland.Lava(x, z) || Game.Terrain.CircleBlocked(x, z, 0.22) { continue }
+            vec3 p = vec3(x, at.Y, z)
+            if !Game.LineOpen(at, p, 0.1) { continue }
+            spot = p
+            bool free = true
+            for d : 0; d < Drops.Len; d++ {
+                if Drops[d].Active && Math.Hypot(Drops[d].Position.X - x, Drops[d].Position.Z - z) < HellfeatherGroundItems.Spacing {
+                    free = false
+                    break
+                }
+            }
+            if free { break }
+        }
+        spot.Y = Game.RestingY(spot.X, spot.Z)
+        return spot
+    }
+
+    // A defeat leaves one piece of earned equipment for the survivors.
+    // Never spawn another starting kit, or spill an ally's gear twice.
+    SpillEquipment(int m)
+    {
+        if Members[m].LootSpilled || !Members[m].Active || Members[m].Health > 0 { return }
+        Members[m].LootSpilled = true
+        if Members[m].Flight > 0 { return }
+        int best = 0
+        int slot = -1
+        int bag = -1
+        HellfeatherCoopDrop drop
+        for i : 0; i < 10 + Members[m].Items.Bag.Len; i++ {
+            HellfeatherItems item
+            HellfeatherItemMods mods
+            if i < 10 {
+                item = Members[m].Items.Equipped[i]
+                mods = Members[m].Items.EquippedMods[i]
+            } else {
+                item = Members[m].Items.Bag[i - 10].Item
+                mods = Members[m].Items.Bag[i - 10].Mods
+            }
+            if item == HellfeatherItems.None || item == HellfeatherItems.HandAxe || HellfeatherItemMods.GroupOf(item) == HellfeatherModGroup.None { continue }
+            kind : HellfeatherItems.Get(item)
+            int score = kind.Price + mods.AffixValue(kind.Price)
+            if score <= best { continue }
+            best = score
+            slot = i < 10 ? i | -1
+            bag = i - 10
+            drop.Item = item
+            drop.Mods = mods
+        }
+        if drop.Item == HellfeatherItems.None { return }
+        if slot >= 0 {
+            Members[m].Items.Equipped[slot] = HellfeatherItems.None
+            Members[m].Items.EquippedMods[slot].Clear()
+        } else { Members[m].Items.Bag -= [bag] }
+        Members[m].RecordToSend = true
+        drop.Active = true
+        drop.DropId = NextDropId
+        NextDropId++
+        drop.ModSeed = OriginalDropSeed(drop.Item, drop.Mods)
+        drop.IsPublic = true
+        drop.Position = Members[m].Position
+        drop.Amount = drop.Mods.Amount()
+        PendingRoyaleLoot += drop
+    }
+}
+
+HellfeatherCoopRuns
+#{
+    // Spawn and remove only at the two visibility boundaries. A small margin
+    // avoids churning reliable packets whenever a player strafes past the edge.
+    -RefreshRoyaleDrop(HellfeatherCoopRun& run, int d, QuaxelNetServer& server)
+    {
+        if !run.Drops[d].Active && run.Drops[d].ShownTo == (uint64)0 { return }
+        for m : 0; m < run.Members.Len; m++ {
+            if !Recipient(run, -1, m) { continue }
+            uint64 bit = (uint64)1 << (uint64)m
+            bool shown = (run.Drops[d].ShownTo & bit) != (uint64)0
+            bool visible = false
+            if run.Drops[d].Active && run.Drops[d].IsPublic {
+                int seat = run.RoyaleFocus(m)
+                vec3 p = run.Members[seat].Position
+                vec3 at = run.Drops[d].Position
+                visible = Math.Hypot(p.X - at.X, p.Z - at.Z) <= (shown ? 29.0 | 25.0)
+            }
+            if shown == visible { continue }
+            op : visible ? QuaxelGroundLootOp.Spawn | QuaxelGroundLootOp.Despawn
+            drop : run.Drops[d]
+            if SendGroundLootToClient(server, run.Members[m].ClientId, op, drop) {
+                run.Drops[d].ShownTo = run.Drops[d].ShownTo ^ bit
+            }
+        }
+    }
+
+    FlushRoyaleLoot(HellfeatherCoopRuns& runs, HellfeatherCoopRun& run, QuaxelNetServer& server, double nowSec)
+    {
+        if !run.Game.Royale.Active { return }
+        for m : 0; m < run.Members.Len; m++ { run.SpillEquipment(m) }
+        // Revisit old drops on a stagger, so approaching or spectating a new
+        // area does not require re-sending a complete list to every seat.
+        for d : (int)(run.ServerTick % (uint32)6); d < run.Drops.Len; d += 6 {
+            RefreshRoyaleDrop(run, d, server)
+        }
+        for pending : run.PendingRoyaleLoot {
+            drop : pending
+            drop.Position = run.RoyaleDropSpot(drop.Position, drop.DropId)
+            drop.SpawnSeconds = nowSec
+            PublishGroundDrop(runs, run, drop, server)
+        }
+        run.PendingRoyaleLoot.Clear()
+    }
+}

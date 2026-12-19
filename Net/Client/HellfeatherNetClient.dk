@@ -1272,6 +1272,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                                 else { mods = HellfeatherItemMods.RollAs(item, (HellfeatherRarity)(int)gl.Rarity, (int)gl.ModSeed) }
                                 mods.Unidentified = unknown
                             }
+                            if HellfeatherItems.IsArrow(item) { mods.Stack = Math.Max(1, gl.Amount) }
                             placed = Ground.PlaceWith(world, item, mods, gl.Position)
                         }
                         if placed && Ground.Entries.Len > 0 {
@@ -1370,22 +1371,16 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             AccountRequestLength = 0
         }
 
-        // What she did to her items goes to the server, which does it again.
-        while ItemActionsToSend.Len > 0 {
-            uint8 [256] itemBuf
-            int itemLen = HellfeatherItemActionCodec.Encode(ItemActionsToSend[0], itemBuf)
-            ItemActionsToSend -= [0]
-            OnlineNet.Client.SendReliable(QuaxelPacketKind.ItemAction, itemBuf, itemLen)
-            OnlineNet.ItemActionsSent++
-        }
+        SendItemActions()
 
         // A request about her characters, once she's logged in: after
         // her item actions, so leaving play doesn't overtake the last of them.
         if RosterRequestLength > 0 && OnlineNet.Client.State == QuaxelNetConnectionState.Connected && Account.LoggedIn {
             uint8 [256] rosterOut = RosterRequest
-            OnlineNet.Client.SendReliable(QuaxelPacketKind.Characters, rosterOut, RosterRequestLength)
-            RosterRequestLength = 0
-            OnlineNet.RosterRequestsSent++
+            if OnlineNet.Client.SendReliable(QuaxelPacketKind.Characters, rosterOut, RosterRequestLength) != (uint32)0 {
+                RosterRequestLength = 0
+                OnlineNet.RosterRequestsSent++
+            }
         }
 
         // Apply any completed fragmented gzipped chunk resync transfer from the server.
@@ -1400,6 +1395,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                     OnlineNet.PendingGround.Clear()
                     for b : gzDelta { OnlineNet.PendingGround += b }
                     OnlineNet.GroundWaiting = true
+                } else if HellfeatherSaves.IsArenaRecord(tid) {
+                    HearArenaRecord(gzDelta, HellfeatherSaves.RecordTransferSeq(tid))
                 } else if HellfeatherSaves.IsRecordTransfer(tid) {
                     HearRecordTransfer(gzDelta, HellfeatherSaves.RecordTransferSeq(tid))
                 } else {
@@ -1517,12 +1514,25 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         OnlineNet.Remotes[slot].Wardrobe.StepWinner(world, volume, root, lower, waist, PlayerStature() - PlayerRadius(), celebrate, dt)
     }
 
+    // A full reliable window is temporary. Keep the entire unsent tail in
+    // order, or the arena's next expected item sequence can never arrive.
+    -SendItemActions()
+    {
+        while ItemActionsToSend.Len > 0 {
+            uint8 [256] itemBuf
+            int itemLen = HellfeatherItemActionCodec.Encode(ItemActionsToSend[0], itemBuf)
+            if OnlineNet.Client.SendReliable(QuaxelPacketKind.ItemAction, itemBuf, itemLen) == (uint32)0 { break }
+            ItemActionsToSend -= [0]
+            OnlineNet.ItemActionsSent++
+        }
+    }
+
     OnlineClientAfterTick(QuaxelWorld& world, float deltaSeconds)
     {
         if !OnlineNet.Active { return }
         // The server's ground, once there is a world for it and she stands
         // in her own area (a co-op instance has its own ground).
-        if OnlineNet.GroundWaiting && !OnlineMenuOnly && !OnlineWorldless() && ServerOwnsGround() {
+        if OnlineNet.GroundWaiting && !OnlineMenuOnly && !OnlineWorldless() && ServerOwnsGround() && Terrain.EditScope == (uint64)0 && !TravelPending() {
             uint8 [] snapshot
             for b : OnlineNet.PendingGround { snapshot += b }
             if ApplyGroundSnapshot(world, snapshot) { OnlineNet.GroundsApplied++ }
@@ -2045,6 +2055,11 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     bool OnlineRequestLootPickup(uint32 dropId)
     {
         if !OnlineNet.Active || OnlineNet.Client.State != QuaxelNetConnectionState.Connected || dropId == (uint32)0 { return false }
+        if Royale.Active {
+            if !Royale.Playing() || !OnBreakGround() { return false }
+            LogItemAction(HellfeatherItemActionKind.GroundPickUp, (int)dropId, 0)
+            return true
+        }
         QuaxelGroundLootEvent ev
         ev.Op = QuaxelGroundLootOp.PickupRequest
         ev.DropId = dropId
@@ -2061,6 +2076,11 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     bool OnlineRequestLootDrop(HellfeatherItems item)
     {
         if !OnlineNet.Active || OnlineNet.Client.State != QuaxelNetConnectionState.Connected || item == HellfeatherItems.None { return false }
+        if Royale.Active {
+            if !Royale.Playing() || !OnBreakGround() { return false }
+            LogItemAction(HellfeatherItemActionKind.GroundDrop, (int)item, 0)
+            return true
+        }
         QuaxelGroundLootEvent ev
         ev.Op = QuaxelGroundLootOp.PlayerDrop
         ev.ItemCode = (uint16)(int)item

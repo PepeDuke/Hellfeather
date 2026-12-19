@@ -1,0 +1,301 @@
+HellfeatherPartyImpact
+{
+    bool Periodic
+}
+
+HellfeatherCoopRun
+{
+    BindSkillTargets()
+    {
+        while Game.SkillSeats.Len < Members.Len {
+            HellfeatherSkillSeat seat
+            Game.SkillSeats += seat
+        }
+        for i : 0; i < Members.Len; i++ {
+            // Teams and seat order are fixed for the life of an island.
+            if Game.SkillSeats[i].NetId != Members[i].NetId {
+                HellfeatherSkillSeat seat
+                seat.NetId = Members[i].NetId
+                int count = 0
+                for other : Members {
+                    if other.NetId == seat.NetId || !Members[i].SameTeam(other.Team) { continue }
+                    if count >= seat.Friends.Len { break }
+                    seat.Friends[count] = other.NetId
+                    count++
+                }
+                Game.SkillSeats[i] = seat
+            }
+            Game.SkillSeats[i].Active = Members[i].Contesting() && Members[i].Flight == 0
+            Game.SkillSeats[i].Position = Members[i].Position
+            Game.SkillSeats[i].Marks = Members[i].Afflictions.Marks
+        }
+    }
+}
+
+HellfeatherCoopRuns
+#{
+    -ScheduleImpulse(HellfeatherCoopRuns& runs, HellfeatherCoopRun& run, QuaxelNetServer& server, int tgt, vec3 direction, float speed)
+    {
+        QuaxelScheduledEffect kb
+        kb.Kind = QuaxelScheduledEffectKind.Knockback
+        kb.TargetNetId = run.Members[tgt].NetId
+        kb.StartTick = run.ServerTick + (uint32)(run.Members[tgt].CommandLeadTicks + 2)
+        kb.EndTick = kb.StartTick + (uint32)1
+        kb.Amount = speed
+        kb.Vector = direction
+        uint8 [256] sbuf
+        int slen = 0
+        // Kept as her client will read it, to the same millimetre.
+        QuaxelScheduledEffect read
+        if QuaxelCoopCodec.EncodeScheduledEffect(kb, sbuf, slen) && QuaxelCoopCodec.DecodeScheduledEffect(sbuf, slen, read) {
+            run.Members[tgt].ScheduledEffects.Add(read)
+            if !run.Members[tgt].Bot { server.SendReliable(run.Members[tgt].ClientId, QuaxelPacketKind.ScheduledEffect, sbuf, slen) }
+            runs.ScheduledEffectsSent++
+        }
+    }
+
+    // At most ten impulses per second per contestant, even inside a fan of
+    // arrows. The usual prediction and collision step applies the impulse.
+    -PullMembers(HellfeatherCoopRuns& runs, HellfeatherCoopRun& run, QuaxelNetServer& server)
+    {
+        if run.Projectiles.Len == 0 { return }
+        for m : (int)(run.ServerTick % (uint32)6); m < run.Members.Len; m += 6 {
+            if !run.Members[m].Contesting() || run.Members[m].Flight > 0 { continue }
+            vec3 pos = run.Members[m].Position
+            vec3 pull = vec3(0.0, 0.0, 0.0)
+            for shot : run.Projectiles {
+                if !shot.Impact.Supports.Pull || !shot.State.Active || shot.State.IsEnemyProjectile { continue }
+                if !run.Game.SkillSeats[m].Rival(shot.State.OwnerNetId) { continue }
+                vec3 offset = HellfeatherRunes.PullOffset(shot.State.Position, pos)
+                if offset.Length() < 0.1 || (pull.Length() > 0.0 && offset.Length() >= pull.Length()) { continue }
+                if run.Game.LineOpen(pos, shot.State.Position, 0.1) { pull = offset }
+            }
+            if pull.Length() < 0.1 { continue }
+            vec3 dir = Math.Normalize(pull)
+            float speed = Math.Min(HellfeatherRunes.PullSpeed, Math.Sqrt(2.0 * HellfeatherLocomotionConfig.Deceleration * pull.Length()))
+            float impulse = Math.Min(HellfeatherRunes.PullSpeed, speed - run.Members[m].Velocity.Dot(dir))
+            if impulse > 0.01 { ScheduleImpulse(runs, run, server, m, dir, impulse) }
+        }
+    }
+
+    ResolveSkillHits(HellfeatherCoopRuns& runs, HellfeatherCoopRun& run, QuaxelWorld& world, QuaxelNetServer& server)
+    {
+        if run.Game.MarksChanged {
+            for m : 0; m < run.Game.SkillSeats.Len; m++ {
+                if !run.Game.SkillSeats[m].Active || !run.Members[m].Contesting() { continue }
+                marks : run.Game.SkillSeats[m].Marks
+                if marks.FeedSeconds > run.Members[m].Afflictions.Marks.FeedSeconds {
+                    run.Members[m].Hindrance.Slow(marks.FeedSeconds, 35)
+                }
+                run.Members[m].Afflictions.Marks = marks
+                float snow = run.Game.SkillSeats[m].Snow
+                if snow > 0.0 {
+                    run.Members[m].Afflictions.SnowSeconds = Math.Max(snow, run.Members[m].Afflictions.SnowSeconds)
+                    run.Game.SkillSeats[m].Snow = 0.0
+                }
+            }
+            run.Game.MarksChanged = false
+        }
+        if run.Game.SkillHits.Len == 0 { return }
+        // A primary hit may append a blast. Those terminal contacts carry
+        // no supports, so this pass never chains a blast into another one.
+        for i : 0; i < run.Game.SkillHits.Len; i++ {
+            hit : run.Game.SkillHits[i]
+            HellfeatherPartyTarget target
+            if !TargetAt(run, hit.Seat, (int)run.Members.Len, hit.Owner, target) { continue }
+            HellfeatherPartyImpact impact
+            impact.Supports = hit.Supports
+            impact.Fire = hit.Fire
+            impact.Cold = hit.Cold
+            impact.Lightning = hit.Lightning
+            impact.ForceBurn = hit.ForceBurn
+            impact.Periodic = hit.Periodic
+            int damage = hit.Physical + hit.Fire + hit.Cold + hit.Lightning
+            ResolveStrike(runs, run, world, target, hit.Owner, hit.Origin, damage, false, impact, server)
+            if !run.Members[hit.Seat].Contesting() { run.Game.SkillSeats[hit.Seat].Active = false }
+        }
+        run.Game.SkillHits.Clear()
+    }
+}
+T{
+    RoyaleSkillsReachOnlyVisibleRivalsAndKeepTheOwnersOfDelayedContacts()
+    {
+        QuaxelModelLibrary* library()
+        QuaxelWorld world()
+        world.Library = library
+        QuaxelNetServer server
+        HellfeatherCoopRuns runs
+        HellfeatherCoopRun run
+        run.Active = true
+        run.Game.GameNetRole = QuaxelNetRole.Server
+        run.Game.PinWorldSeed = true
+        T.IsTrue(run.Game.PrepareSim(world))
+        vec3 box = BattleIsland.Chest(BattleIsland.FirstRare)
+        vec3 side = vec3(1.8, 0.0, 0.0)
+        T.IsTrue(run.Game.TravelTo(world, HellfeatherRealm.BattleRoyale, box + side, false))
+        for i : 0; i < 2000 && !run.Game.Terrain.IsReady(box); i++ { T.IsTrue(run.Game.Terrain.Stream(world, box, 100000)) }
+        run.Game.InCoopInstance = true
+        run.Game.Royale.Active = true
+        run.Game.Royale.Phase = 1
+        run.Game.Enemies.Clear()
+        vec3 origin = run.Game.PlayerPlace.Position
+        vec3 forward = vec3(0.0, 0.0, 1.0)
+        // A friend is nearest, then a rider, a grounded rival and a rival
+        // behind a locked chest. Only the grounded rival is exposed.
+        for i : 0; i < 5; i++ {
+            HellfeatherCoopMember m
+            m.Active = true
+            m.Bot = true
+            m.NetId = (uint32)(100 + i)
+            if i < 2 { m.Team = 8 }
+            if i == 2 { m.Flight = 3 }
+            m.Position = origin + forward * (0.32 * (float)i)
+            if i == 4 { m.Position = origin - side * 2.0 }
+            m.Health = 500
+            m.MaxHealth = 500
+            run.Members += ::m
+        }
+        T.IsTrue(run.Game.LineOpen(origin, run.Members[3].Position, 0.1))
+        T.IsFalse(run.Game.LineOpen(origin, run.Members[4].Position, 0.1))
+        run.BindSkillTargets()
+        uint32 source = run.Members[0].NetId
+        // A fan of pulling arrows produces one predicted impulse toward
+        // the nearest shot, and no movement through cover or from allies.
+        HellfeatherCoopShot shot
+        shot.State.OwnerNetId = source
+        shot.State.Active = true
+        shot.State.Position = origin
+        shot.Impact.Supports.Pull = true
+        run.Projectiles += shot
+        run.Projectiles += shot
+        for i : 0; i < 6; i++ {
+            run.ServerTick = (uint32)i
+            HellfeatherCoopRuns.PullMembers(runs, run, server)
+        }
+        T.AreEqual(runs.ScheduledEffectsSent, 1)
+        uint32 when = (uint32)(3 + run.Members[3].CommandLeadTicks + 2)
+        vec3 impulse = run.Members[3].ScheduledEffects.KnockbackImpulseAt(when)
+        T.IsTrue(impulse.Z < -1.0 && impulse.Length() <= HellfeatherRunes.PullSpeed + 0.001)
+        run.Projectiles.Clear()
+        // The same server commands pay ordinary stock, rune and mana costs.
+        // Obtain the feathers from a real cache, not a pre-stocked bag.
+        QuaxelLedgerService ledger
+        run.Members[0].Bot = false
+        run.Members[0].ClientId = source
+        run.LootRng.Begin((uint)557)
+        for i : 0; i < 500; i++ {
+            run.PendingRoyaleLoot.Clear()
+            run.AwardTreasure(origin, true, 0)
+            if run.PendingRoyaleLoot[1].Item == HellfeatherItems.RuneSummonCrows { break }
+        }
+        T.AreEqual(run.PendingRoyaleLoot.Len, (long)4)
+        T.AreEqual(run.PendingRoyaleLoot[1].Item, HellfeatherItems.RuneSummonCrows)
+        HellfeatherCoopRuns.FlushRoyaleLoot(runs, run, server, 1.0)
+        T.AreEqual(run.Drops[3].Item, HellfeatherItems.BlackFeather)
+        T.AreEqual(run.Drops[3].Amount, 3)
+        T.IsTrue(HellfeatherCoopRuns.ClaimDrop(runs, run, source, run.Drops[3].DropId, server, ledger, 1.0))
+        T.AreEqual(run.Members[0].Items.FeatherCount(), 3)
+        hero :: run.Members[0]
+        for i : 0; i < hero.Board.Opened.Len; i++ { hero.Board.Opened[i] = true }
+        hero.Board.Place(HellfeatherItems.RuneSummonCrows, 3, 4)
+        hero.Board.Place(HellfeatherItems.RuneCrowStrike, 4, 4)
+        hero.Board.Place(HellfeatherItems.RuneCrowsFeed, 4, 5)
+        hero.Board.Place(HellfeatherItems.RuneFlameWave, 0, 0)
+        hero.Board.Place(HellfeatherItems.RuneSummonSkeleton, 7, 7)
+        hero.Mana = 100
+        hero.MaxMana = 100
+        run.Members[0] :: hero
+        EnemyController corpse
+        corpse.Kind = 0
+        corpse.Health = 0
+        corpse.Awake = true
+        corpse.Place.Position = origin + forward * 0.4
+        run.Game.Enemies += ::corpse
+        HellfeatherAction [] actions = { HellfeatherAction.SummonCrows, HellfeatherAction.SummonSkeleton, HellfeatherAction.CrowsFeed, HellfeatherAction.CrowStrike }
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        QuaxelPlayerCommand cmd
+        for action : actions {
+            actor :: run.Members[0]
+            actor.Slots.SetKnown(action, true)
+            cmd.ActionSeq++
+            cmd.Buttons = HellfeatherCommandBuilder.ButtonsForAction(action)
+            cmd.AimDistance = (uint16)96
+            T.IsTrue(HellfeatherCoopRuns.StepCaster(actor, run.Game, world, dt, cmd, true))
+            run.Members[0] :: actor
+            HellfeatherCoopRuns.ResolveSkillHits(runs, run, world, server)
+        }
+        T.AreEqual(run.Game.Crows.Len, (long)1)
+        T.AreEqual(run.Game.Skeletons.Len, (long)1)
+        T.AreEqual(run.Members[0].Items.AmountOf(HellfeatherItems.BlackFeather), 0)
+        T.IsTrue(run.Members[3].Afflictions.Marks.FeedSeconds > 0.0)
+        T.AreEqual(run.Members[3].Hindrance.SlowNow(), 35)
+        T.IsTrue(run.Members[3].Health < 500)
+        T.AreEqual(run.Game.Crows[0].Target, (int)run.Game.Enemies.Len + 3)
+        int contacts = 0
+        for tick : 0; tick < 50; tick++ {
+            run.Game.AdvanceKeptPoses(world, dt)
+            actor :: run.Members[0]
+            HellfeatherCoopRuns.StepCaster(actor, run.Game, world, dt, cmd, false)
+            run.Members[0] :: actor
+            for hit : run.Game.SkillHits {
+                T.AreEqual(hit.Owner, source)
+                T.AreEqual(hit.Seat, 3)
+                contacts++
+            }
+            HellfeatherCoopRuns.ResolveSkillHits(runs, run, world, server)
+        }
+        T.IsTrue(contacts >= 2)
+        run.Game.DropSummons(world, source)
+        // A delayed wave can meet one victim for several frames, but can
+        // strike them only once. The caster can be gone before the impact.
+        caster :: run.Members[0]
+        caster.Slots.SetKnown(HellfeatherAction.FlameWave, true)
+        cmd.ActionSeq++
+        cmd.Buttons = HellfeatherCommandBuilder.ButtonsForAction(HellfeatherAction.FlameWave)
+        T.IsTrue(HellfeatherCoopRuns.StepCaster(caster, run.Game, world, dt, cmd, true))
+        run.Members[0] :: caster
+        T.AreEqual(run.Game.FlameRings.Len, (long)1)
+        T.AreEqual(run.Game.BurningGrounds.Len, (long)1)
+        run.Members[0].Health = 0
+        run.BindSkillTargets()
+        int waves = 0
+        int patches = 0
+        int marks = 0
+        for tick : 0; tick < 48; tick++ {
+            run.Game.StepAreaEffects(world, dt)
+            for hit : run.Game.SkillHits {
+                T.AreEqual(hit.Owner, source)
+                T.AreEqual(hit.Seat, 3)
+                if !hit.Periodic { waves++ }
+                else if hit.Fire > 0 { patches++ }
+                else { marks++ }
+            }
+            HellfeatherCoopRuns.ResolveSkillHits(runs, run, world, server)
+            T.AreEqual(run.Game.CasterNetId, (uint32)0)
+        }
+        T.AreEqual(waves, 1)
+        T.IsTrue(patches > 0 && marks > 0)
+        HellfeatherSupports mods
+        mods.Explode = true
+        mods.Snap = true
+        run.Game.CasterNetId = source
+        run.Game.RuneImpact(world, mods, origin, 20, 20)
+        run.Game.CasterNetId = (uint32)0
+        T.AreEqual(run.Game.SkillHits.Len, (long)2)
+        run.Game.StepSnow(world, 0.1)
+        HellfeatherCoopRuns.ResolveSkillHits(runs, run, world, server)
+        T.AreEqual(run.Game.SkillHits.Len, (long)0)
+        T.IsTrue(run.Members[3].Afflictions.SnowSeconds > 0.0)
+        for i : 1; i < 5; i++ {
+            if i == 3 { continue }
+            T.AreEqual(run.Members[i].Health, 500)
+            T.AreEqual(run.Members[i].Afflictions.SnowSeconds, 0.0)
+            T.AreEqual(run.Members[i].Afflictions.Marks.FeedSeconds, 0.0)
+        }
+        run.Members[3].Health = 1
+        run.Game.StepAreaEffects(world, 0.5)
+        HellfeatherCoopRuns.ResolveSkillHits(runs, run, world, server)
+        T.AreEqual(run.Members[0].Kills, 1)
+        T.IsTrue(run.Members[3].Health <= 0)
+    }
+}

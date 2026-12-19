@@ -10,6 +10,7 @@ HellfeatherHomeKit
     HellfeatherActionSlots Slots
     int Health
     int Mana
+    uint16 ItemSeq
 }
 
 HellfeatherGame : QuaxelGameInstance, HellfeatherSim
@@ -91,6 +92,9 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 
     -BeginRoyale()
     {
+        TakePanelItemLogs()
+        HomeKit.ItemSeq = ItemSeq
+        ItemSeq = (uint16)0
         HomeKit.Items = Inventory.Items.Snapshot()
         HomeKit.Board = Runes.Board.Snapshot()
         HomeKit.Tree = Passives.Tree
@@ -103,10 +107,9 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         HomeKit.Mana = PlayerMana
         Royale = HellfeatherRoyale()
         Royale.Active = true
-        ArenaRuneSeq = (uint16)0
-    Royale.Flight = 1
-    Royale.FlightHeight = HellfeatherRoyale.RavenHeight
-    ArenaPeers = HellfeatherRivals()
+        Royale.Flight = 1
+        Royale.FlightHeight = HellfeatherRoyale.RavenHeight
+        ArenaPeers = HellfeatherRivals()
         Royale.Alive = HellfeatherRoyale.Contestants
         Royale.Center = BattleIsland.Center()
         Royale.NextCenter = Royale.Center
@@ -132,9 +135,19 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     {
         if !Royale.Active { return }
         Terrain.SetHighView(world, false)
+        // No stow, drop or delayed panel action can escape to the home kit.
+        Inventory.Open = false
         CloseAllPanels()
+        TakePanelItemLogs()
+        for i : (int)ItemActionsToSend.Len - 1; i >= 0; i-- {
+            if ItemActionsToSend[i].Arena != (uint64)0 { ItemActionsToSend -= [i] }
+        }
+        ItemSeq = HomeKit.ItemSeq
         TakeServerTeleport(world)
         Inventory.Items = HomeKit.Items.Snapshot()
+        // A closed bag drops its cursor on the next play frame. Keep the
+        // cursor safe if the queue launched while moving a campaign item.
+        if Inventory.Items.Held != HellfeatherItems.None { Inventory.Open = true }
         Runes.Board = HomeKit.Board.Snapshot()
         Passives.Tree = HomeKit.Tree
         Passives.Level = HomeKit.Level
@@ -149,8 +162,10 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         DazedSeconds = 0.0
         Hindrance.Clear()
         RoyaleHolding = false
-    FlightPressed = false
-    ArenaPeers = HellfeatherRivals()
+        GildedTarget = -1
+        GildedHover = -1
+        FlightPressed = false
+        ArenaPeers = HellfeatherRivals()
         Royale = HellfeatherRoyale()
         WatchSquad(world)
     }
@@ -189,7 +204,6 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 next.FallAge[i] = (uint8)0
             }
         }
-        if next.RuneSeq == ArenaRuneSeq { SyncMatchRunes(next) }
         Royale = next
         for i : 0; i < BattleIsland.ChestCount; i++ {
             if Royale.Chests[i] && !before[i] && !Terrain.OpenIslandChest(world, i) { Royale.Chests[i] = false }
@@ -203,23 +217,12 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         }
     }
 
-    -SyncMatchRunes(HellfeatherRoyale view)
+    // This stream carries ordinary character corrections scoped to the match.
+    // The campaign stream stays parked until the departure handoff completes.
+    -HearArenaRecord(uint8 []& record, uint16 seq)
     {
-        int axe = view.CleaveCell
-        int fire = view.HasFireball ? view.FireCell | -1
-        HellfeatherItems held = HellfeatherItems.None
-        if axe < 0 { held = HellfeatherItems.RuneCleave }
-        if fire < 0 && view.HasFireball { held = HellfeatherItems.RuneFireball }
-        if held == Inventory.Items.Held && axe == Runes.Board.RuneCell(HellfeatherItems.RuneCleave) && fire == Runes.Board.RuneCell(HellfeatherItems.RuneFireball) { return }
-        // The entire kit uses unmodified runes. Reconcile from the two
-        // authoritative sockets after this client's last acknowledged edit.
-        Runes.Board.Sockets.Clear()
-        Runes.Board.Version++
-        int width = HellfeatherRuneBoard.Columns
-        if axe >= 0 { Runes.Board.Place(HellfeatherItems.RuneCleave, axe % width, axe / width) }
-        if fire >= 0 { Runes.Board.Place(HellfeatherItems.RuneFireball, fire % width, fire / width) }
-        Inventory.Items.ReplaceHeld(held)
-        Inventory.Items.HeldMods.Rune = HellfeatherRuneStone()
-        SyncRuneSkills()
+        if !Royale.Active || !InCoopInstance || OnlineMenuOnly || seq != ItemSeq || ItemActionsInFlight() { return }
+        if !HellfeatherSaves.TakeArenaScope(record, OnlineNet.CoopInstanceId) { return }
+        if LoadArenaItems(record) { OnlineNet.ItemCorrections++ }
     }
 }

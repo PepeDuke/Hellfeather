@@ -81,6 +81,23 @@ HellfeatherLoot
     }
 }
 
+// Cache rolls use the same level bands and weights as a creature's rolls.
+HellfeatherLootPool : int
+#@{
+    Any,
+    Gear,
+    Runes,
+    Cache
+}
+
+HellfeatherDrops
+#{
+    // Both reach the magic floor through the normal boosted roll. A locked
+    // chest has 40% rare gear, each piece from an island guardian has 60%.
+    float GildedBoost = 5.0
+    float IslandBossBoost = 7.5
+}
+
 EnemyTable
 {
     // One roll of a loot table among the items that drop at an area level.
@@ -93,15 +110,31 @@ EnemyTable
     // An item from a loot table at an area level, without its chance of nothing.
     HellfeatherItems PickLootWith(int loot, int level, QuaxelRandom& rolls)
     {
+        return PickFromPool(loot, level, HellfeatherLootPool.Any, rolls)
+    }
+
+    -bool FitsPool(int i, int level, HellfeatherLootPool pool)
+    {
+        if !LootItems[i].Fits(level) { return false }
+        if pool == HellfeatherLootPool.Any { return true }
+        item : LootItems[i].Item
+        if item == HellfeatherItems.None || HellfeatherItems.IsValuable(item) || HellfeatherItems.IsQuest(item) { return false }
+        if pool == HellfeatherLootPool.Runes { return HellfeatherRunes.IsRune(item) }
+        if pool == HellfeatherLootPool.Gear { return HellfeatherItemMods.GroupOf(item) != HellfeatherModGroup.None }
+        return true
+    }
+
+    -HellfeatherItems PickFromPool(int loot, int level, HellfeatherLootPool pool, QuaxelRandom& rolls)
+    {
         int first = Loots[loot].FirstItem
         int total = 0
         for i : first; i < first + Loots[loot].ItemCount; i++ {
-            if LootItems[i].Fits(level) { total += LootItems[i].Weight }
+            if FitsPool(i, level, pool) { total += LootItems[i].Weight }
         }
         if total == 0 { return HellfeatherItems.None }
         int roll = rolls.Below(total)
         for i : first; i < first + Loots[loot].ItemCount; i++ {
-            if !LootItems[i].Fits(level) { continue }
+            if !FitsPool(i, level, pool) { continue }
             roll -= LootItems[i].Weight
             if roll < 0 { return LootItems[i].Item }
         }
@@ -140,6 +173,7 @@ EnemyTable
         int wantGear = HellfeatherDrops.GearAtLeast(rank, final)
         int support = HellfeatherDrops.SupportDrops(rank, final)
         float boost = HellfeatherDrops.RarityBoost(rank, final)
+        if HellfeatherIslandBoss.IsBoss(Kinds[request.Kind].Move) { boost = HellfeatherDrops.IslandBossBoost }
         if own < 0 && wantGear == 0 && support == 0 { return loot }
         loot.Dropped = true
         int level = request.Level
@@ -173,6 +207,48 @@ EnemyTable
             if AddFound(loot, item, boost, rolls) { gear++ }
         }
         for n : 0; n < support; n++ { AddSupport(loot, level, rolls) }
+        return loot
+    }
+
+    // Island caches draw from the area's ordinary level-weighted pool. Gilded
+    // chests guarantee an enchanted piece, a rune and a potion. The supply
+    // crate has a second piece and a second flask. No keys or quest supplies.
+    HellfeatherLoot RollIslandCache(int table, int level, bool rare, int source, QuaxelRandom& rolls)
+    {
+        HellfeatherLoot loot
+        if table < 0 || table >= Loots.Len { return loot }
+        bool supply = source == 2
+        pool : rare ? HellfeatherLootPool.Gear | HellfeatherLootPool.Cache
+        if !rare && rolls.Below(4) == 0 { pool = HellfeatherLootPool.Runes }
+        item : PickFromPool(table, level, pool, rolls)
+        if item == HellfeatherItems.None { return loot }
+        if rare {
+            if source == 0 {
+                AddFound(loot, item, HellfeatherDrops.GildedBoost, rolls)
+            } else {
+                // The duck and supply crate still guarantee enchanted gear
+                // at their usual rare and unique rank odds respectively.
+                float boost = HellfeatherDrops.RarityBoost(supply ? HellfeatherEnemyRank.Unique | HellfeatherEnemyRank.Rare, false)
+                rarity : rolls.Unit() < boost * HellfeatherItemMods.RareChance ? HellfeatherRarity.Rare | HellfeatherRarity.Magic
+                mods : HellfeatherItemMods.RollAs(item, rarity, rolls.Below(2147483647))
+                mods.Unidentified = HellfeatherItemMods.DropsUnidentified(mods.Rarity)
+                loot.AddWith(item, mods)
+                if supply {
+                    second : PickFromPool(table, level, HellfeatherLootPool.Gear, rolls)
+                    AddFound(loot, second, boost, rolls)
+                }
+            }
+            if rolls.Below(4) == 0 {
+                int first = (int)HellfeatherItems.AddedCold
+                loot.AddPlain((HellfeatherItems)(first + rolls.Below((int)HellfeatherItems.ColdSnap - first + 1)))
+            } else {
+                rune : PickFromPool(table, level, HellfeatherLootPool.Runes, rolls)
+                if rune != HellfeatherItems.None { loot.AddPlain(rune) }
+            }
+            loot.AddPlain(HellfeatherItems.HealthPotion)
+            if supply { loot.AddPlain(HellfeatherItems.ManaPotion) }
+        } else { AddFound(loot, item, 1.0, rolls) }
+        loot.Dropped = loot.Drops.Len > 0
         return loot
     }
 

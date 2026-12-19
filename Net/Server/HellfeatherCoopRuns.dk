@@ -90,6 +90,26 @@ HellfeatherCoopRun
     uint32 NextBodyNetId = 70000
     uint64 KillsRecorded
     HellfeatherSim Game
+
+    // Both co-op and the island use the same seed on the wire and in
+    // the authoritative item. Stacks travel in the amount field.
+    HellfeatherCoopDrop RolledGroundDrop(HellfeatherLootDrop found)
+    {
+        HellfeatherCoopDrop drop
+        drop.Active = true
+        drop.DropId = NextDropId
+        NextDropId++
+        drop.Item = found.Item
+        drop.Mods = found.Mods
+        drop.ModSeed = (uint32)LootRng.Below(2147483647)
+        drop.Amount = Math.Max(found.Amount, found.Mods.Stack)
+        drop.Plain = found.Plain
+        if !drop.Plain && drop.Mods.Rarity != HellfeatherRarity.Common {
+            drop.Mods = HellfeatherItemMods.RollAs(drop.Item, found.Mods.Rarity, (int)drop.ModSeed)
+            drop.Mods.Unidentified = found.Mods.Unidentified
+        }
+        return drop
+    }
 }
 
 HellfeatherCoopRuns
@@ -534,22 +554,68 @@ HellfeatherCoopRuns
     bool DoItem(HellfeatherCoopRuns& runs, QuaxelWorld& sharedWorld, int slot, uint32 clientId, vec3 position, HellfeatherItemAction action)
     {
         if !IsActive(runs, slot) { return false }
-        if runs.Runs[slot].Game.Royale.Active {
-            if action.Arena != runs.Runs[slot].InstanceId || !action.MovesRune() { return false }
-            for m : 0; m < runs.Runs[slot].Members.Len; m++ {
-                if runs.Runs[slot].Members[m].ClientId == clientId && runs.Runs[slot].Members[m].Contesting() {
-                    return runs.Runs[slot].Members[m].MoveRune(action)
-                }
-            }
-            return false
-        }
-        if action.Arena != (uint64)0 { return false }
         run :: runs.Runs[slot]
         int mIdx = FindMemberIndex(run, clientId)
-        if mIdx < 0 {
-            runs.Runs[slot] :: run
-            return false
-        }
+        bool done = mIdx >= 0 && DoMemberItemAt(run, sharedWorld, mIdx, action, position)
+        runs.Runs[slot] :: run
+        if done { runs.ItemActionsDone++ }
+        else { runs.ItemActionsRefused++ }
+        return done
+    }
+
+    // Consume every authenticated attempt in order, even a refused move,
+    // so the next authoritative correction can restore the predicted cursor.
+    -bool AcceptItem(HellfeatherCoopRun& run, int m, HellfeatherItemAction action)
+    {
+        if run.Game.Royale.Active {
+            if action.Arena != run.InstanceId || !action.MatchAction() || !run.Members[m].Contesting() { return false }
+            if action.Seq != (uint16)(((uint)run.Members[m].ItemSeq + (uint)1) & (uint)65535) { return false }
+        } else if action.Arena != (uint64)0 { return false }
+        run.Members[m].ItemSeq = action.Seq
+        run.Members[m].RecordToSend = true
+        return true
+    }
+
+    bool MatchGroundAction(HellfeatherCoopRuns& runs, int slot, uint32 clientId, HellfeatherItemAction action, QuaxelNetServer& server, QuaxelLedgerService& ledger, double nowSec)
+    {
+        if !IsActive(runs, slot) || !runs.Runs[slot].Game.Royale.Active { return false }
+        run :: runs.Runs[slot]
+        int m = FindMemberIndex(run, clientId)
+        bool admitted = m >= 0 && AcceptItem(run, m, action) && run.Members[m].Flight == 0
+        bool lift = action.Kind == HellfeatherItemActionKind.GroundPickUp
+        HellfeatherItems held = HellfeatherItems.None
+        if admitted { held = run.Members[m].Items.Held }
+        runs.Runs[slot] :: run
+        if !admitted { return false }
+        if lift { return HandlePickup(runs, slot, clientId, (uint32)action.A, server, ledger, nowSec) }
+        if action.Kind != HellfeatherItemActionKind.GroundDrop || held == HellfeatherItems.None || held.Value != action.A { return false }
+        return HandlePlayerDrop(runs, slot, clientId, held, server, ledger, nowSec) != (uint32)0
+    }
+
+    // Co-op also holds a serialized copy of the character's home. An island
+    // character lives entirely in the member and needs no save or vault.
+    -BindKit(HellfeatherCoopMember& mem, HellfeatherSim& scratch)
+    {
+        scratch.Inventory.Items = mem.Items.Snapshot()
+        scratch.Passives.Level = mem.Level
+        scratch.Passives.Tree = mem.Tree
+        scratch.Quests.TitheMark = mem.TitheMark
+        scratch.Runes.Board = mem.Board.Snapshot()
+        scratch.Actions.Slots = mem.Slots
+        scratch.PlayerHealth = mem.Health
+        scratch.PlayerMana = mem.Mana
+        scratch.PlayerAfflictions = mem.Afflictions
+    }
+
+    bool DoMemberItem(HellfeatherCoopRun& run, QuaxelWorld& sharedWorld, int mIdx, HellfeatherItemAction action)
+    {
+        return DoMemberItemAt(run, sharedWorld, mIdx, action, run.Members[mIdx].Position)
+    }
+
+    -bool DoMemberItemAt(HellfeatherCoopRun& run, QuaxelWorld& sharedWorld, int mIdx, HellfeatherItemAction action, vec3 position)
+    {
+        if !AcceptItem(run, mIdx, action) { return false }
+        bool arena = run.Game.Royale.Active
         mem :: run.Members[mIdx]
         HellfeatherItemActionKind kind = action.Kind
         bool elsewhere = kind == HellfeatherItemActionKind.ChestLift || kind == HellfeatherItemActionKind.ChestPlace || kind == HellfeatherItemActionKind.ChestStore || kind == HellfeatherItemActionKind.ChestToBag || kind == HellfeatherItemActionKind.QuickStore || kind == HellfeatherItemActionKind.ShopBuy || kind == HellfeatherItemActionKind.ShopSell || kind == HellfeatherItemActionKind.ShopReroll
@@ -559,11 +625,15 @@ HellfeatherCoopRuns
             scratch.GameNetRole = QuaxelNetRole.Server
             if mem.BaseRecord.Len > 0 { scratch.LoadRecord(mem.BaseRecord) }
             if Length(mem.Nickname) > 0 { scratch.SetNickname(mem.Nickname) }
-            scratch.Inventory.Items = mem.Items.Snapshot()
-            scratch.Passives.Level = mem.Level
-            scratch.PlayerHealth = mem.Health
-            scratch.PlayerMana = mem.Mana
-            scratch.PlayerAfflictions = mem.Afflictions
+            if arena {
+                BindKit(mem, scratch)
+            } else {
+                scratch.Inventory.Items = mem.Items.Snapshot()
+                scratch.Passives.Level = mem.Level
+                scratch.PlayerHealth = mem.Health
+                scratch.PlayerMana = mem.Mana
+                scratch.PlayerAfflictions = mem.Afflictions
+            }
             // A member's scratch simulation has no map. Copy the real station
             // and the server's position so both recipes use the solo reach check.
             if kind == HellfeatherItemActionKind.RuneWeave || kind == HellfeatherItemActionKind.RuneCombine {
@@ -573,7 +643,22 @@ HellfeatherCoopRuns
                 if loom >= 0 { scratch.People.Spots += run.Game.People.Spots[loom] }
             }
             bool healing = kind == HellfeatherItemActionKind.UseAction && action.A == HellfeatherAction.HealthPotion.Value
-            if !healing || (mem.Health > 0 && mem.Items.UsableCount(HellfeatherItems.HealthPotion) > 0) {
+            bool drink = kind == HellfeatherItemActionKind.UseAction && (healing || action.A == HellfeatherAction.ManaPotion.Value)
+            if arena && kind == HellfeatherItemActionKind.Identify {
+                // Tickets belong to the arena's authority so a dropped find
+                // can be picked up and identified by any contestant.
+                previous : run.Game.Inventory.Items.Snapshot()
+                run.Game.Inventory.Items = mem.Items.Snapshot()
+                done = run.Game.IdentifyFind(action.A)
+                scratch.Inventory.Items = run.Game.Inventory.Items.Snapshot()
+                run.Game.Inventory.Items = previous.Snapshot()
+            } else if arena && drink {
+                potion : (HellfeatherAction)action.A
+                if mem.Flight == 0 && scratch.Perform(potion) {
+                    scratch.DrinkPotion(potion)
+                    done = true
+                }
+            } else if !healing || (mem.Health > 0 && mem.Items.UsableCount(HellfeatherItems.HealthPotion) > 0) {
                 // Commands spend their own ammo and feathers. The reliable item
                 // message only acknowledges the client's predicted inventory change.
                 bool paidByCast = kind == HellfeatherItemActionKind.UseAction && (action.A == HellfeatherAction.SummonCrows.Value || action.A == HellfeatherAction.CrowsFeed.Value)
@@ -584,21 +669,17 @@ HellfeatherCoopRuns
                 mem.Level = scratch.Passives.Level
                 mem.Mana = scratch.PlayerMana
                 mem.RememberSkills(scratch)
+                if arena { mem.Slots = scratch.Actions.Slots }
                 mem.MaxHealth = scratch.PlayerMaxHealth()
                 mem.Health = Math.Min(mem.MaxHealth, scratch.PlayerHealth)
                 uint8 [] updated
-                if scratch.WriteRecord(updated) {
+                if !arena && scratch.WriteRecord(updated) {
                     mem.BaseRecord.Clear()
                     for b : updated { mem.BaseRecord += b }
                 }
             }
         }
-        mem.ItemSeq = action.Seq
-        mem.RecordToSend = true
         run.Members[mIdx] :: mem
-        runs.Runs[slot] :: run
-        if done { runs.ItemActionsDone++ }
-        else { runs.ItemActionsRefused++ }
         return done
     }
 
@@ -648,6 +729,19 @@ HellfeatherCoopRuns
             ailments : runs.Runs[slot].Members[m].Afflictions
             hindrance : runs.Runs[slot].Members[m].Hindrance
             state.MaxSpeed *= ailments.MovePace() * (float)(100 - hindrance.SlowNow()) / 100.0
+            if runs.Runs[slot].Game.Royale.Active {
+                state.MaxSpeed *= (float)runs.Runs[slot].Members[m].MoveSpeed / 100.0
+                if cmd.HasButton(QuaxelCommandButtons.Ability1) && runs.Runs[slot].Game.ActionForButtons(cmd) == HellfeatherAction.Thrust && !cmd.Guessed && !state.Held && cmd.ActionSeq > runs.Runs[slot].Members[m].LastActionSeq {
+                    slots : runs.Runs[slot].Members[m].Slots
+                    slots.Tick(dt)
+                    HellfeatherActionMeans means
+                    means.Mana = runs.Runs[slot].Members[m].Mana
+                    if slots.Ready(HellfeatherAction.Thrust, means) {
+                        state.ThrustSeconds = HellfeatherRunes.ThrustBaseSeconds
+                        state.ThrustDirection = HellfeatherCommandBuilder.AimDirectionFromYaw(cmd.AimYaw)
+                    }
+                }
+            }
             if runs.Runs[slot].Members[m].Health <= 0 || ailments.Frozen() || runs.Runs[slot].Members[m].Dazed > 0.0 || hindrance.Rooted() {
                 state.Held = true
                 state.DashSeconds = 0.0
@@ -714,14 +808,18 @@ HellfeatherCoopRuns
         for m : 0; m < (int)runs.Runs[slot].Members.Len; m++ {
             if runs.Runs[slot].Members[m].Active && runs.Runs[slot].Members[m].ClientId == clientId && runs.Runs[slot].Members[m].RecordToSend {
                 mem :: runs.Runs[slot].Members[m]
-                mem.RecordToSend = false
                 outSeq = mem.ItemSeq
-                bool ok = BuildMemberRecordBytes(mem, outRecord)
-                // Her client gets it without the vault's sealed mods.
-                if ok {
-                    HellfeatherSim forClient()
+                HellfeatherSim forClient()
+                bool ok = false
+                if runs.Runs[slot].Game.Royale.Active {
+                    BindKit(mem, forClient)
+                    ok = forClient.WriteRecordForClient(outRecord)
+                    if ok { HellfeatherSaves.AddArenaScope(outRecord, runs.Runs[slot].InstanceId) }
+                } else if BuildMemberRecordBytes(mem, outRecord) {
+                    // Her client gets it without the vault's sealed mods.
                     ok = forClient.LoadRecord(mem.BaseRecord) && forClient.WriteRecordForClient(outRecord)
                 }
+                mem.RecordToSend = !ok
                 runs.Runs[slot].Members[m] :: mem
                 return ok
             }
@@ -837,7 +935,7 @@ HellfeatherCoopRuns
         }
     }
 
-    -SendGroundLootToClient(QuaxelNetServer& server, uint32 clientId, QuaxelGroundLootOp op, HellfeatherCoopDrop& drop)
+    -bool SendGroundLootToClient(QuaxelNetServer& server, uint32 clientId, QuaxelGroundLootOp op, HellfeatherCoopDrop& drop)
     {
         QuaxelGroundLootEvent ev
         ev.Op = op
@@ -855,9 +953,8 @@ HellfeatherCoopRuns
         ev.Position = drop.Position
         uint8 [256] buf
         int len = 0
-        if QuaxelCoopCodec.EncodeGroundLoot(ev, buf, len) {
-            server.SendReliable(clientId, QuaxelPacketKind.GroundLoot, buf, len)
-        }
+        if !QuaxelCoopCodec.EncodeGroundLoot(ev, buf, len) { return false }
+        return server.SendReliable(clientId, QuaxelPacketKind.GroundLoot, buf, len) != (uint32)0
     }
 
     // The one way a co-op enemy is hurt: its health, its flinch or fall (its
@@ -886,13 +983,16 @@ HellfeatherCoopRuns
         run.Game.Enemies[enemyIdx].DeathTick = run.ServerTick
         run.KillsRecorded++
         runs.Kills++
-        if run.Game.Royale.Active { return }
-
         int kindIdx = run.Game.Enemies[enemyIdx].Kind
         EnemyKind kind = run.Game.Spawner.Table.Kinds[kindIdx]
         vec3 deathPos = run.Game.Enemies[enemyIdx].Place.Position
         bool isBoss = kind.Rank == HellfeatherEnemyRank.Unique
         int rawXp = Math.Max(1, kind.Experience)
+        if run.Game.Royale.Active {
+            run.CreditDefeat(run.Game.Enemies[enemyIdx].LastCaster, deathPos, rawXp, isBoss)
+            run.RoyaleEnemyLoot(enemyIdx)
+            return
+        }
 
         // 1. Prerequisite-gated shared quest credit + capped shared XP for every active party member.
         int zoneId = run.Game.ZoneOf(enemyIdx)
@@ -933,24 +1033,8 @@ HellfeatherCoopRuns
             for d : 0; d < (int)rolled.Drops.Len; d++ {
                 HellfeatherLootDrop ld = rolled.Drops[d]
                 if ld.Item == HellfeatherItems.None { continue }
-                HellfeatherCoopDrop drop
-                drop.Active = true
-                drop.DropId = run.NextDropId
-                run.NextDropId++
+                HellfeatherCoopDrop drop = run.RolledGroundDrop(ld)
                 drop.OwnerCharacterId = run.Members[m].CharacterId
-                drop.IsPublic = false
-                drop.Item = ld.Item
-                drop.Mods = ld.Mods
-                drop.ModSeed = (uint32)run.LootRng.Below(2147483647)
-                drop.Amount = ld.Amount
-                drop.Plain = ld.Plain
-                // Its mods are the ones its seed rolls, as her client shows
-                // them, so what she sees on the ground is what she gets.
-                if !drop.Plain && drop.Mods.Rarity != HellfeatherRarity.Common {
-                    bool unidentified = drop.Mods.Unidentified
-                    drop.Mods = HellfeatherItemMods.RollAs(drop.Item, drop.Mods.Rarity, (int)drop.ModSeed)
-                    drop.Mods.Unidentified = unidentified
-                }
                 float ang = (float)(d * 2 + m) * 1.1
                 float gx = deathPos.X + Math.Cos(ang) * 0.65
                 float gz = deathPos.Z + Math.Sin(ang) * 0.65
@@ -1035,7 +1119,8 @@ HellfeatherCoopRuns
             if !sweepAll { break }
         }
 
-    SettlePartyDeaths(runs, run, server, ledger, nowSec)
+        if contestants > 0 { ResolveSkillHits(runs, run, sharedWorld, server) }
+        SettlePartyDeaths(runs, run, server, ledger, nowSec)
         runs.Runs[slot] :: run
         return hitAny
     }
@@ -1045,7 +1130,7 @@ HellfeatherCoopRuns
     // public player-dropped items (OwnerCharacterId == 0) are atomically claimed first-come.
     bool HandlePickup(HellfeatherCoopRuns& runs, int slot, uint32 clientId, uint32 dropId, QuaxelNetServer& server, QuaxelLedgerService& ledger, double nowSec)
     {
-        if !IsActive(runs, slot) || runs.Runs[slot].Game.Royale.Active || dropId == (uint32)0 { return false }
+        if !IsActive(runs, slot) || dropId == (uint32)0 { return false }
         run :: runs.Runs[slot]
         bool claimed = ClaimDrop(runs, run, clientId, dropId, server, ledger, nowSec)
         runs.Runs[slot] :: run
@@ -1071,18 +1156,26 @@ HellfeatherCoopRuns
         }
         HellfeatherCoopDrop drop = run.Drops[dIdx]
         // Personal drop isolation: another player cannot claim someone else's enemy loot.
-        if !drop.IsPublic && drop.OwnerCharacterId != run.Members[mIdx].CharacterId {
+        bool royale = run.Game.Royale.Active
+        if !drop.IsPublic && (royale || drop.OwnerCharacterId != run.Members[mIdx].CharacterId) {
             runs.DropsRefused++
             return false
         }
         float dist = Math.Hypot(run.Members[mIdx].Position.X - drop.Position.X, run.Members[mIdx].Position.Z - drop.Position.Z)
-        if dist > PickupReach {
+        if dist > PickupReach || (royale && (dist > HellfeatherGroundItems.PickupReach || !run.CanTakeRoyaleLoot(mIdx, drop.Position))) {
             runs.DropsRefused++
             return false
         }
 
-        // Claim into member's authoritative inventory & ledger.
-        if drop.Item == HellfeatherItems.Gold {
+        // The entire match inventory, including coins, is transient. AddWith
+        // either fits a whole stack (including quiver space) or changes nothing.
+        if royale {
+            if drop.Item == HellfeatherItems.Gold { run.Members[mIdx].Items.Gold += Math.Max(1, drop.Amount) }
+            else if !run.Members[mIdx].Items.AddWith(drop.Item, drop.Mods) {
+                runs.DropsRefused++
+                return false
+            }
+        } else if drop.Item == HellfeatherItems.Gold {
             int coins = Math.Max(1, drop.Amount)
             run.Members[mIdx].Items.Gold += coins
             run.Members[mIdx].LastLedgerGold = run.Members[mIdx].Items.Gold
@@ -1129,7 +1222,10 @@ HellfeatherCoopRuns
         runs.DropsClaimed++
 
         // Despawn for owner (if personal) or all party members (if public player drop).
-        if drop.IsPublic {
+        if royale {
+            // Only peers that received this drop need its removal.
+            RefreshRoyaleDrop(run, dIdx, server)
+        } else if drop.IsPublic {
             for k : 0; k < (int)run.Members.Len; k++ {
                 if run.Members[k].Active {
                     SendGroundLootToClient(server, run.Members[k].ClientId, QuaxelGroundLootOp.Despawn, drop)
@@ -1146,10 +1242,11 @@ HellfeatherCoopRuns
     // A seal refers to its owner's vault. Only identified items may be shared.
     uint32 HandlePlayerDrop(HellfeatherCoopRuns& runs, int slot, uint32 clientId, HellfeatherItems item, QuaxelNetServer& server, QuaxelLedgerService& ledger, double nowSec)
     {
-        if !IsActive(runs, slot) || runs.Runs[slot].Game.Royale.Active || item == HellfeatherItems.None || item == HellfeatherItems.Gold { return (uint32)0 }
+        if !IsActive(runs, slot) || item == HellfeatherItems.None || item == HellfeatherItems.Gold { return (uint32)0 }
         run :: runs.Runs[slot]
         int mIdx = FindMemberIndex(run, clientId)
-        if mIdx < 0 {
+        bool royale = run.Game.Royale.Active
+        if mIdx < 0 || (royale && (!run.CanHandleRoyaleLoot(mIdx) || run.Members[mIdx].Items.Held != item)) {
             runs.Runs[slot] :: run
             return (uint32)0
         }
@@ -1181,7 +1278,9 @@ HellfeatherCoopRuns
         drop.Active = true
         drop.DropId = run.NextDropId
         run.NextDropId++
-        drop.IsPublic = droppedMods.Sealed == (uint)0 && !droppedMods.Unidentified
+        // A party seal points into its owner's private record. Arena seals
+        // travel with the item and all seats use the match's own authority.
+        drop.IsPublic = royale || (droppedMods.Sealed == (uint)0 && !droppedMods.Unidentified)
         drop.OwnerCharacterId = drop.IsPublic ? (uint64)0 | run.Members[mIdx].CharacterId
         drop.Item = item
         drop.Mods = droppedMods
@@ -1189,6 +1288,10 @@ HellfeatherCoopRuns
         drop.Plain = false
         vec3 p = run.Members[mIdx].Position
         drop.Position = vec3(p.X, run.Game.Terrain.GroundY(p.X, p.Z), p.Z)
+        if royale {
+            drop.ModSeed = run.OriginalDropSeed(item, droppedMods)
+            drop.Position = run.RoyaleDropSpot(p, drop.DropId)
+        }
         drop.SpawnSeconds = nowSec
         run.Members[mIdx].RecordToSend = true
         if !drop.IsPublic { HellfeatherServerHelpers.PartyNotice(server, clientId, "Only you can pick this up. Identify it before sharing.") }
@@ -1254,9 +1357,14 @@ HellfeatherCoopRuns
                 }
             }
         }
+        if royale {
+            StepBotItems(runs, run, sharedWorld, server, ledger, nowSec)
+            run.BindSkillTargets()
+        }
         run.Game.StepSnow(sharedWorld, dt)
         run.Game.StepEnemyAfflictions(sharedWorld, dt)
         run.Game.StepAreaEffects(sharedWorld, dt)
+        if royale { ResolveSkillHits(runs, run, sharedWorld, server) }
         // 1. Wake/sleep enemies against ANY active party member, stagger AI target choice (15 Hz), step at 60 Hz.
         for i : 0; i < enemyCount; i++ {
             if run.Game.Enemies[i].Health <= 0 { continue }
@@ -1340,22 +1448,7 @@ HellfeatherCoopRuns
                         run.Game.DamageSkeleton(sharedWorld, skel, dmg)
                     } else if HitMember(run, sharedWorld, tgt, i) {
                         vec3 kbDir = dist > 0.01 ? toTarget / dist | vec3(0.0, 0.0, 1.0)
-                        QuaxelScheduledEffect kb
-                        kb.Kind = QuaxelScheduledEffectKind.Knockback
-                        kb.TargetNetId = run.Members[tgt].NetId
-                        kb.StartTick = run.ServerTick + (uint32)(run.Members[tgt].CommandLeadTicks + 2)
-                        kb.EndTick = kb.StartTick + (uint32)1
-                        kb.Amount = 4.5
-                        kb.Vector = kbDir
-                        uint8 [256] sbuf
-                        int slen = 0
-                        // Kept as her client will read it, to the same millimetre.
-                        QuaxelScheduledEffect read
-                        if QuaxelCoopCodec.EncodeScheduledEffect(kb, sbuf, slen) && QuaxelCoopCodec.DecodeScheduledEffect(sbuf, slen, read) {
-                            run.Members[tgt].ScheduledEffects.Add(read)
-                            if !run.Members[tgt].Bot { server.SendReliable(run.Members[tgt].ClientId, QuaxelPacketKind.ScheduledEffect, sbuf, slen) }
-                            runs.ScheduledEffectsSent++
-                        }
+                        ScheduleImpulse(runs, run, server, tgt, kbDir, 4.5)
                     }
                 }
             }
@@ -1414,6 +1507,10 @@ HellfeatherCoopRuns
                 run.Projectiles -= [p]
             }
         }
+        if royale {
+            ResolveSkillHits(runs, run, sharedWorld, server)
+            PullMembers(runs, run, server)
+        }
 
         // 3. Process queued member combat commands & autosave timer.
         uint32 [] attackClients
@@ -1436,9 +1533,13 @@ HellfeatherCoopRuns
             if royale { fresh = fresh && cmd.ActionSeq > hero.LastActionSeq && !cmd.Guessed }
             hero.HasPendingCommand = false
             if fresh { hero.LastActionSeq = cmd.ActionSeq }
-            bool handled = StepCaster(hero, run.Game, sharedWorld, dt, cmd, fresh && !royale)
+            if royale && (hero.Flight > 0 || !hero.Contesting()) { fresh = false }
+            int beforeStatus = hero.Health
+            bool handled = StepCaster(hero, run.Game, sharedWorld, dt, cmd, fresh)
+            if royale && hero.Health < beforeStatus { hero.Unlock = 0.0 }
             if royale && fresh && !handled { handled = !hero.AdmitCast(run.Game.ActionForButtons(cmd), cmd, run.ServerTick) }
             run.Members[m] :: hero
+            if royale { ResolveSkillHits(runs, run, sharedWorld, server) }
             if run.Members[m].Health <= 0 {
                 if royale { continue }
                 // In an instance she rises in place. The same server clock
@@ -1587,7 +1688,12 @@ HellfeatherCoopRuns
             hit : strikes[a]
             ValidatePartyStrike(runs, slot, sharedWorld, attackClients[a], hit.Origin, hit.Aim, hit.Reach, hit.Damage, attackRewinds[a], hit.Sweep, hit.Impact, server, ledger, nowSec, hc)
         }
-        if royale { runs.Runs[slot].SettleStandings() }
+        if royale {
+            finalRun :: runs.Runs[slot]
+            finalRun.SettleStandings()
+            FlushRoyaleLoot(runs, finalRun, server, nowSec)
+            runs.Runs[slot] :: finalRun
+        }
         if sendSnapshots { runs.Runs[slot].SendMemberViews(server, nowSec, outbox) }
     }
 

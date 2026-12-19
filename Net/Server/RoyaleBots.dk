@@ -6,6 +6,10 @@ HellfeatherCoopMember
     HellfeatherMoveState BotMove
     HellfeatherDashGate BotDash
     HellfeatherRoyaleBot Brain
+    // Reconsider equipment when the bag changes or a level is earned.
+    int SortedLevel
+    uint16 SortedSeq
+    uint32 SkippedDrop
 }
 
 HellfeatherCoopRuns
@@ -50,6 +54,34 @@ HellfeatherCoopRuns
             runs.Runs[slot].Members[m].BotMove = next
         }
     }
+
+    // One ordinary interaction per quarter second, staggered across seats.
+    // A pickup, lifting the item and equipping it are separate decisions.
+    StepBotItems(HellfeatherCoopRuns& runs, HellfeatherCoopRun& run, QuaxelWorld& world, QuaxelNetServer& server, QuaxelLedgerService& ledger, double nowSec)
+    {
+        if !run.Game.Royale.Playing() { return }
+        for m : (int)(run.ServerTick % (uint32)15); m < run.Members.Len; m += 15 {
+            if !run.Members[m].Bot || !run.Members[m].Contesting() || run.Members[m].Flight > 0 { continue }
+            if run.Members[m].Dazed > 0.0 || run.Members[m].Afflictions.Frozen() || run.Members[m].Unlock > 0.0 { continue }
+            uint32 drop = run.Members[m].Brain.Pickup
+            if drop != (uint32)0 && run.Members[m].Items.Held == HellfeatherItems.None {
+                uint32 client = run.Members[m].ClientId
+                if ClaimDrop(runs, run, client, drop, server, ledger, nowSec) {
+                    run.Members[m].SortedLevel = 0
+                } else { run.Members[m].SkippedDrop = drop }
+                run.Members[m].Brain.Pickup = (uint32)0
+                continue
+            }
+            hero :: run.Members[m]
+            brain : hero.Brain
+            choice : brain.ChooseItem(hero)
+            run.Members[m] :: hero
+            if choice.Kind == HellfeatherItemActionKind.None { continue }
+            choice.Arena = run.InstanceId
+            choice.Seq = (uint16)(((uint)run.Members[m].ItemSeq + (uint)1) & (uint)65535)
+            DoMemberItem(run, world, m, choice)
+        }
+    }
 }
 
 // Positive keys are contestant seats + 1. Negative keys are monsters.
@@ -82,6 +114,9 @@ HellfeatherRoyaleBot
     -bool Tap
     -float JumpLead
     -vec3 Landing
+    uint32 Pickup
+    -uint32 NoticedDrop
+    -float NoticedFor
 
     -int Target
     -vec3 LastSeen
@@ -114,7 +149,7 @@ HellfeatherRoyaleBot
     QuaxelPlayerCommand Command(uint32 tick, HellfeatherItems weapon)
     {
         HellfeatherIntent intent
-        if Action == HellfeatherAction.Fireball {
+        if AimRange > 0.0 {
             intent.TerrainAim = true
             intent.HasCursorGround = true
             intent.CursorGround = Aim * AimRange
@@ -128,12 +163,220 @@ HellfeatherRoyaleBot
 
     -vec3 Offset(vec3 at, vec3 point) { return vec3(point.X - at.X, 0.0, point.Z - at.Z) }
 
+    -bool OnBar(HellfeatherActionSlots slots, HellfeatherAction action)
+    {
+        for assigned : slots.Assigned { if assigned == action { return true } }
+        return false
+    }
+
+    // Compare the rolled properties the wearer actually gets. A cautious
+    // fighter places a little extra value on a ranged weapon.
+    -int Value(HellfeatherItems item, HellfeatherItemMods mods)
+    {
+        if item == HellfeatherItems.None { return 0 }
+        stats : HellfeatherStats.Base()
+        HellfeatherStats.AddItem(stats, item)
+        mods.ApplyTo(stats)
+        damage : stats.Damage()
+        int value = damage.Min + damage.Max + stats.FireDamage + stats.ColdDamage + stats.LightningDamage
+        value += stats.Defense + stats.Accuracy() + stats.HealOnHit * 2 + stats.SpellFire
+        value += stats.MaxHealth - HellfeatherStats.BaseHealth + (stats.MaxMana - HellfeatherStats.BaseMana) / 2
+        value += (stats.FireResist + stats.ColdResist + stats.LightningResist) / 3 + stats.MoveSpeed - 100
+        value += HellfeatherItems.BeltPockets(item) + HellfeatherItems.QuiverPockets(item)
+        if HellfeatherItems.IsBow(item) || HellfeatherItems.IsWand(item) { value += (int)((1.0 - Boldness) * 8.0) }
+        return value
+    }
+
+    -int Upgrade(HellfeatherInventory& items, HellfeatherItems item, HellfeatherItemMods mods)
+    {
+        kind : HellfeatherItems.Get(item)
+        if kind.Gear == HellfeatherGear.None || mods.Unidentified { return -1 }
+        int best = Value(item, mods)
+        int chosen = -1
+        for slot : HellfeatherSlot {
+            if HellfeatherSlot.GearOf(slot) != kind.Gear || !items.Accepts(slot, item) { continue }
+            int other = items.DisplacedBy(slot, item)
+            if other == HellfeatherSlot.MainHand.Value { continue }
+            if other >= 0 && !items.HasRoomFor(items.Equipped[other]) { continue }
+            int equipped = Value(items.Equipped[slot], items.EquippedMods[slot])
+            if equipped < best {
+                best = equipped
+                chosen = slot.Value
+            }
+        }
+        return chosen
+    }
+
+    -int RunePriority(HellfeatherCoopMember& hero, HellfeatherItems item)
+    {
+        skill : HellfeatherRunes.SkillOf(item)
+        if skill == HellfeatherAction.None || hero.Slots.Known[skill] { return 0 }
+        if !OnBar(hero.Slots, skill) && !OnBar(hero.Slots, HellfeatherAction.None) { return 0 }
+        if skill == HellfeatherAction.Fireball { return 6 }
+        if skill == HellfeatherAction.SummonCrows || skill == HellfeatherAction.CrowsFeed {
+            kind : HellfeatherAction.Get(skill)
+            if hero.Items.AmountOf(kind.Item) < kind.ItemCount { return 1 }
+            if skill == HellfeatherAction.SummonCrows { return 5 }
+            return hero.Slots.Known[HellfeatherAction.SummonCrows] || hero.Slots.Known[HellfeatherAction.CrowStrike] ? 5 | 3
+        }
+        if skill == HellfeatherAction.Cleave { return 5 }
+        if hero.Items.BowWorn() {
+            if skill == HellfeatherAction.PiercingShot { return 4 }
+            if skill == HellfeatherAction.Multishot { return 3 }
+            if skill == HellfeatherAction.Volley { return 3 }
+        }
+        if skill == HellfeatherAction.Thrust || skill == HellfeatherAction.CrowStrike { return 3 }
+        if skill == HellfeatherAction.WarCry { return 2 }
+        if skill == HellfeatherAction.Afterburn && (hero.Slots.Known[HellfeatherAction.Fireball] || hero.Slots.Known[HellfeatherAction.FlameWave]) { return 2 }
+        if skill == HellfeatherAction.FlameWave { return 2 }
+        return 0
+    }
+
+    // A legal swap can leave a larger weapon on the cursor. Check the
+    // complete sequence, including any displaced offhand, before lifting.
+    -bool CanWear(HellfeatherInventory& items, int b)
+    {
+        entry : items.Bag[b]
+        int slot = Upgrade(items, entry.Item, entry.Mods)
+        if slot < 0 { return false }
+        if items.Equipped[slot] == HellfeatherItems.None { return true }
+        trial : items.Snapshot()
+        if !trial.PickUp(entry.X, entry.Y) || !trial.ClickSlot((HellfeatherSlot)slot) { return false }
+        trial.StowHeld()
+        return trial.Held == HellfeatherItems.None
+    }
+
+    -HellfeatherItemAction Click(HellfeatherItemActionKind kind, int a, int b)
+    {
+        HellfeatherItemAction action
+        action.Kind = kind
+        action.A = a
+        action.B = b
+        return action
+    }
+
+    -bool SocketFor(HellfeatherCoopMember& hero, HellfeatherItems item, int& x, int& y)
+    {
+        if hero.Board.FirstOpenSocket(item, x, y) { return true }
+        // A vertical attack rune and a horizontal Cleave cannot both fit
+        // at level one. Carry the displaced rune until level two.
+        if item != HellfeatherItems.RuneFireball && item != HellfeatherItems.RuneSummonCrows { return false }
+        if hero.Level.Level != 1 || !hero.Items.HasRoomFor(HellfeatherItems.RuneCleave) { return false }
+        x = HellfeatherRuneBoard.Columns / 2 - 1
+        y = x
+        int occupant = hero.Board.SocketAt(x, y)
+        return occupant >= 0 && hero.Board.SkillAt(occupant) == HellfeatherAction.Cleave && hero.Board.CanPlace(item, x, y)
+    }
+
+    -HellfeatherItemAction OpenSpace(HellfeatherCoopMember& hero, HellfeatherItems item)
+    {
+        HellfeatherItemAction none
+        if item == HellfeatherItems.None || hero.Level.Level <= hero.Board.Bought + 1 { return none }
+        HellfeatherRuneScreen runes
+        runes.Level = hero.Level.Level
+        runes.Board = hero.Board.Snapshot()
+        int points = runes.Points()
+        kind : HellfeatherItems.Get(item)
+        // Buy one cell at a time toward a free rectangle. Save points
+        // until the whole footprint can fit, including square runes.
+        int best = points + 1
+        for y : 0; y + kind.Height <= HellfeatherRuneBoard.Rows; y++ | x : 0; x + kind.Width <= HellfeatherRuneBoard.Columns; x++ {
+            int cost = 0
+            int col = -1
+            int row = -1
+            for cy : y; cy < y + kind.Height; cy++ | cx : x; cx < x + kind.Width; cx++ {
+                if runes.Board.IsOpen(cx, cy) { continue }
+                cost++
+                if col < 0 && runes.Board.CanExpand(cx, cy, points) {
+                    col = cx
+                    row = cy
+                }
+            }
+            int occupied = -1
+            if cost >= best || col < 0 || runes.Board.Overlaps(item, x, y, occupied) != 0 { continue }
+            best = cost
+            none = Click(HellfeatherItemActionKind.RuneExpand, col, row)
+            if best == 1 { return none }
+        }
+        return none
+    }
+
+    // Only propose inputs. The server action path owns rolls, available
+    // points, bag space, mana, rune placement and passive prerequisites.
+    HellfeatherItemAction ChooseItem(HellfeatherCoopMember& hero)
+    {
+        HellfeatherItemAction none
+        if Holding || EvadeFor > 0.0 { return none }
+        HellfeatherItems held = hero.Items.Held
+        int x = 0
+        int y = 0
+        if held != HellfeatherItems.None {
+            if RunePriority(hero, held) > 0 && SocketFor(hero, held, x, y) {
+                return Click(HellfeatherItemActionKind.RunePlace, x, y)
+            }
+            int slot = Upgrade(hero.Items, held, hero.Items.HeldMods)
+            if slot >= 0 { return Click(HellfeatherItemActionKind.ClickSlot, slot, 0) }
+            if hero.Items.HasRoomFor(held) || (HellfeatherItems.IsArrow(held) && hero.Items.QuiverRoom(held) > 0) { return Click(HellfeatherItemActionKind.Stow, 0, 0) }
+            return none
+        }
+        HellfeatherAction drink = HellfeatherAction.None
+        if hero.Health * 3 <= hero.MaxHealth * 2 && hero.Items.UsableCount(HellfeatherItems.HealthPotion) > 0 {
+            drink = HellfeatherAction.HealthPotion
+        } else if hero.Mana < 15 && hero.Items.UsableCount(HellfeatherItems.ManaPotion) > 0 {
+            drink = HellfeatherAction.ManaPotion
+        }
+        if drink != HellfeatherAction.None && OnBar(hero.Slots, drink) {
+            HellfeatherActionMeans means
+            potion : HellfeatherAction.Get(drink)
+            means.Stock[drink] = hero.Items.UsableCount(potion.Item)
+            if hero.Slots.Ready(drink, means) { return Click(HellfeatherItemActionKind.UseAction, drink.Value, 0) }
+        }
+        if Target != 0 || (hero.SortedLevel == hero.Level.Level && hero.SortedSeq == hero.ItemSeq) { return none }
+
+        HellfeatherPassiveScreen passives
+        passives.Tree = hero.Tree
+        passives.Level = hero.Level
+        int points = passives.Points()
+        if points > 0 {
+            int corner = HellfeatherPassiveQuadrant.Vitality.Value
+            if hero.Tree.Spent() % 2 == 0 { corner = Boldness < 0.5 ? HellfeatherPassiveQuadrant.Mana.Value | HellfeatherPassiveQuadrant.Strength.Value }
+            for n : 0; n < HellfeatherPassiveTree.Count - 1; n++ {
+                int node = 1 + (corner * HellfeatherPassiveTree.PerQuadrant + n) % (HellfeatherPassiveTree.Count - 1)
+                if hero.Tree.CanAllocate(node, points) { return Click(HellfeatherItemActionKind.AllocatePassive, node, 0) }
+            }
+        }
+        int priority = 0
+        HellfeatherItems waiting = HellfeatherItems.None
+        for b : 0; b < hero.Items.Bag.Len; b++ {
+            entry : hero.Items.Bag[b]
+            if entry.Mods.Unidentified { return Click(HellfeatherItemActionKind.Identify, b, 0) }
+            int rank = RunePriority(hero, entry.Item)
+            // Carry unfunded crow runes until finding enough feathers.
+            if rank == 1 { continue }
+            if rank > 0 && !SocketFor(hero, entry.Item, x, y) {
+                if rank > RunePriority(hero, waiting) { waiting = entry.Item }
+                continue
+            }
+            if rank == 0 && priority < 4 && CanWear(hero.Items, b) { rank = 4 }
+            if HellfeatherItems.IsArrow(entry.Item) && hero.Items.QuiverRoom(entry.Item) > 0 { rank = 1 }
+            if rank <= priority { continue }
+            priority = rank
+            none = Click(HellfeatherItemActionKind.PickUp, entry.X, entry.Y)
+        }
+        if priority > 0 { return none }
+        expand : OpenSpace(hero, waiting)
+        if expand.Kind != HellfeatherItemActionKind.None { return expand }
+        hero.SortedLevel = hero.Level.Level
+        hero.SortedSeq = hero.ItemSeq
+        return none
+    }
+
     // A landing preference is only a map coordinate. Don't peek at chest
     // state, other seats' plans or landing traffic beyond sight.
     -Descend(HellfeatherCoopRun& run, int m, vec3 at)
     {
         if JumpLead == 0.0 {
-            JumpLead = Dice.Range(6.0, 24.0)
+            JumpLead = Dice.Range(3.0, 12.0)
             vec3 start = BattleIsland.Spawn(run.Members[m].LandingIndex)
             vec3 toward = Math.Normalize(Offset(start, BattleIsland.Chest(run.Members[m].LandingIndex)))
             Landing = start + toward * Dice.Range(0.0, 1.25)
@@ -146,7 +389,12 @@ HellfeatherRoyaleBot
             Tap = fromRaven.Dot(run.Game.Royale.RavenForward) <= JumpLead
             return
         }
-        if delta.Length() > 0.55 { Walk = Aim }
+        // Release the movement keys one braking distance before the mark.
+        // The glider can no longer reverse in a single input sample.
+        float control = run.Members[m].Flight == 2 ? HellfeatherRoyale.DiveControl | HellfeatherRoyale.GlideControl
+        float closing = Math.Max(0.0, run.Members[m].Velocity.Dot(Aim))
+        float stop = closing * closing / (2.0 * control)
+        if delta.Length() > stop + 0.55 { Walk = Aim }
         if run.Members[m].Flight != 2 { return }
         // Dive as long as there is still enough height to glide there.
         // Leave room for a reaction interval and a final course correction.
@@ -314,6 +562,44 @@ HellfeatherRoyaleBot
         return false
     }
 
+    // See the drop before considering its value. Only a visible, useful
+    // upgrade or supply is worth giving up a good fighting position.
+    -bool FindDrop(HellfeatherCoopRun& run, QuaxelWorld& world, int m, vec3 at, float dt, vec3& point)
+    {
+        uint32 choice = (uint32)0
+        float best = run.Game.ViewHalfExtent()
+        for drop : run.Drops {
+            if !drop.Active || drop.DropId == run.Members[m].SkippedDrop { continue }
+            if !drop.IsPublic { continue }
+            float distance = Offset(at, drop.Position).Length()
+            if distance > best || Offset(run.Game.Royale.Center, drop.Position).Length() >= run.Game.Royale.Radius { continue }
+            vec3 p = drop.Position + vec3(0.0, run.Game.PlayerRadius(), 0.0)
+            if !Visible(run.Game, world, at, p) { continue }
+            hero :: run.Members[m]
+            bool useful = drop.Mods.Unidentified || HellfeatherItems.IsPotion(drop.Item) || RunePriority(hero, drop.Item) > 0
+            if drop.Item == HellfeatherItems.BlackFeather { useful = hero.Items.AmountOf(drop.Item) < HellfeatherItems.StackMost(drop.Item) }
+            if HellfeatherItems.IsArrow(drop.Item) && hero.Items.BowWorn() { useful = true }
+            if !useful { useful = Upgrade(hero.Items, drop.Item, drop.Mods) >= 0 }
+            run.Members[m] :: hero
+            if !useful { continue }
+            best = distance
+            choice = drop.DropId
+            point = p
+        }
+        if choice != NoticedDrop {
+            NoticedDrop = choice
+            NoticedFor = 0.0
+        }
+        if choice == (uint32)0 { return false }
+        NoticedFor += dt
+        if NoticedFor < 0.28 { return false }
+        if best < HellfeatherGroundItems.PickupReach - 0.25 {
+            Pickup = choice
+            point = at
+        }
+        return true
+    }
+
     -int Supplies(HellfeatherCoopRun& run, QuaxelWorld& world, vec3 at)
     {
         int choice = -1
@@ -358,7 +644,8 @@ HellfeatherRoyaleBot
 
     -vec3 Loot(HellfeatherCoopRun& run, int m, vec3 at, int chest, vec3 p)
     {
-        if Offset(at, p).Length() > 0.01 { Aim = Math.Normalize(Offset(at, p)) }
+        AimRange = Offset(at, p).Length()
+        if AimRange > 0.01 { Aim = Math.Normalize(Offset(at, p)) }
         bool locked = chest >= 0 && BattleIsland.Rare(chest)
         float reach = locked ? HellfeatherRoyale.UnlockRange - 0.35 | run.Game.AxeReach() + 0.12
         if Offset(at, p).Length() > reach { return p - Aim * (reach - 0.35) }
@@ -371,6 +658,27 @@ HellfeatherRoyaleBot
         return at
     }
 
+    -HellfeatherAction CrowCast(HellfeatherCoopRun& run, int m, float distance, bool crowded, HellfeatherActionMeans means)
+    {
+        slots : run.Members[m].Slots
+        if !slots.Known[HellfeatherAction.SummonCrows] && !slots.Known[HellfeatherAction.CrowsFeed] { return HellfeatherAction.None }
+        int feathers = run.Members[m].Items.AmountOf(HellfeatherItems.BlackFeather)
+        if feathers <= 0 { return HellfeatherAction.None }
+        means.Stock[HellfeatherAction.SummonCrows] = feathers
+        means.Stock[HellfeatherAction.CrowsFeed] = feathers
+        // A retreating bird still occupies a place in this player's flock.
+        int flock = 0
+        for crow : run.Game.Crows { if crow.OwnerNetId == run.Members[m].NetId { flock++ } }
+        bool feed = distance <= HellfeatherRunes.CrowsFeedRadius && OnBar(slots, HellfeatherAction.CrowsFeed) && slots.Ready(HellfeatherAction.CrowsFeed, means)
+        if feed && (crowded || flock > 0) { return HellfeatherAction.CrowsFeed }
+        if distance > run.Game.AxeReach() && OnBar(slots, HellfeatherAction.SummonCrows) && slots.Ready(HellfeatherAction.SummonCrows, means) {
+            group : run.Members[m].Board.Skill(HellfeatherAction.SummonCrows)
+            if flock < HellfeatherRunes.CrowLimit(group.Runes) { return HellfeatherAction.SummonCrows }
+        }
+        if feed { return HellfeatherAction.CrowsFeed }
+        return HellfeatherAction.None
+    }
+
     -vec3 Fight(HellfeatherCoopRun& run, int m, vec3 at, int close, bool withdraw)
     {
         vec3 target = Offset(at, Tracked)
@@ -378,10 +686,13 @@ HellfeatherRoyaleBot
         vec3 toward = d < 0.01 ? Aim | target / d
         HellfeatherActionMeans means
         means.Mana = run.Members[m].Mana
+        means.HasBow = run.Members[m].Items.BowWorn()
+        weapon : run.Members[m].Items.Equipped[HellfeatherSlot.MainHand]
+        bool ranged = means.HasBow || HellfeatherItems.IsWand(weapon)
         slots : run.Members[m].Slots
-        bool spell = slots.Ready(HellfeatherAction.Fireball, means)
-        bool sweep = slots.Ready(HellfeatherAction.Cleave, means)
-        bool axe = slots.Ready(HellfeatherAction.Attack, means)
+        bool spell = OnBar(slots, HellfeatherAction.Fireball) && slots.Ready(HellfeatherAction.Fireball, means)
+        bool sweep = OnBar(slots, HellfeatherAction.Cleave) && slots.Ready(HellfeatherAction.Cleave, means)
+        bool basic = OnBar(slots, HellfeatherAction.Attack) && slots.Ready(HellfeatherAction.Attack, means)
         bool melee = d <= run.Game.AxeReach() + run.Game.PlayerRadius()
         bool crowd = close >= 2
         bool finish = run.Members[m].Combo.ReadyFor(HellfeatherAction.Cleave)
@@ -390,21 +701,53 @@ HellfeatherRoyaleBot
         // Estimate where a moving opponent will be when a bolt gets there.
         // Each cast has both a lead error and a small angular error.
         bool cast = spell && (!melee || fireFinish) && !(crowd && sweep)
-        float travel = cast ? d / HellfeatherRunes.FireballSpeed * Dice.Range(0.60, 1.0) | 0.0
+        float speed = means.HasBow ? HellfeatherRunes.ArrowSpeed | (HellfeatherItems.IsBoneWand(weapon) ? 19.0 | 16.0)
+        if cast { speed = HellfeatherRunes.FireballSpeed }
+        float travel = (cast || ranged) ? d / speed * Dice.Range(0.60, 1.0) | 0.0
         vec3 aim = target + Motion * travel
         if aim.Length() > 0.01 { Aim = QuaxelAngle.RotateTowardXZ(Aim, Math.Normalize(aim), 0.88) }
         if PressIn <= 0.0 && run.Members[m].SwingSeconds <= 0.0 && Aim.Dot(toward) > 0.86 {
-            if sweep && d <= run.Game.CleaveReach() && (crowd || finish || !cast && (!melee || Dice.Unit() < 0.6)) {
+            bool lunge = !withdraw && d > 2.3 && d < 4.1 && OnBar(slots, HellfeatherAction.Thrust) && slots.Ready(HellfeatherAction.Thrust, means)
+            if lunge {
+                vec3 end = at + Aim * (run.Members[m].BotMove.ThrustSpeed * HellfeatherRunes.ThrustBaseSeconds)
+                lunge = !BattleIsland.Lava(end.X, end.Z) && Offset(end, run.Game.Royale.Center).Length() < run.Game.Royale.Radius && run.Game.LineOpen(at, end, run.Game.PlayerRadius())
+            }
+            bool empower = cast && !fireFinish && OnBar(slots, HellfeatherAction.Afterburn) && slots.Ready(HellfeatherAction.Afterburn, means)
+            if empower {
+                buff : HellfeatherAction.Get(HellfeatherAction.Afterburn)
+                bolt : HellfeatherAction.Get(HellfeatherAction.Fireball)
+                empower = means.Mana >= buff.Mana + bolt.Mana
+            }
+            crowCast : CrowCast(run, m, d, crowd, means)
+            if crowCast != HellfeatherAction.None && !finish && !fireFinish {
+                Action = crowCast
+            } else if d <= run.Game.WarCryRadius() && OnBar(slots, HellfeatherAction.WarCry) && slots.Ready(HellfeatherAction.WarCry, means) {
+                Action = HellfeatherAction.WarCry
+            } else if (crowd || !melee || !sweep) && d < 3.75 && OnBar(slots, HellfeatherAction.FlameWave) && slots.Ready(HellfeatherAction.FlameWave, means) {
+                Action = HellfeatherAction.FlameWave
+            } else if d <= HellfeatherCombat.CrowReach && OnBar(slots, HellfeatherAction.CrowStrike) && slots.Ready(HellfeatherAction.CrowStrike, means) {
+                Action = HellfeatherAction.CrowStrike
+            } else if lunge && !finish {
+                Action = HellfeatherAction.Thrust
+            } else if sweep && d <= run.Game.CleaveReach() && (crowd || finish || !cast && (!melee || Dice.Unit() < 0.6)) {
                 Action = HellfeatherAction.Cleave
+            } else if empower {
+                Action = HellfeatherAction.Afterburn
             } else if cast {
                 Action = HellfeatherAction.Fireball
-                // Aim at the observed lead, with the same ground cursor as
-                // a person. The launch step alone decides the pitch.
-                AimRange = aim.Length()
-            } else if melee && axe {
+            } else if d > 3.0 && d <= HellfeatherRunes.VolleyMaxReach && OnBar(slots, HellfeatherAction.Volley) && slots.Ready(HellfeatherAction.Volley, means) {
+                Action = HellfeatherAction.Volley
+            } else if close >= 2 && OnBar(slots, HellfeatherAction.Multishot) && slots.Ready(HellfeatherAction.Multishot, means) {
+                Action = HellfeatherAction.Multishot
+            } else if OnBar(slots, HellfeatherAction.PiercingShot) && slots.Ready(HellfeatherAction.PiercingShot, means) {
+                Action = HellfeatherAction.PiercingShot
+            } else if (melee || ranged) && basic {
                 Action = HellfeatherAction.Attack
             }
             if Action != HellfeatherAction.None {
+                // Use the ordinary cursor distance for spells, bows and
+                // wands. The launch step alone decides the pitch.
+                AimRange = aim.Length()
                 Aim = QuaxelAngle.TurnLeftXZ(Aim, Dice.Range(-0.115, 0.115))
                 PressIn = HellfeatherRoyale.SwingDelay + Dice.Range(0.01, 0.18)
             }
@@ -412,7 +755,7 @@ HellfeatherRoyaleBot
 
         // Skirmishers keep space for bolts, bruisers step in for swings.
         // When pressed by several opponents, circle out after the sweep.
-        bool kite = crowd || (Boldness < 0.72 && (spell || fireFinish || slots.Cooldowns[HellfeatherAction.Fireball] > 0.0))
+        bool kite = ranged || crowd || (Boldness < 0.72 && (spell || fireFinish || slots.Cooldowns[HellfeatherAction.Fireball] > 0.0))
         float ideal = withdraw ? run.Game.ViewHalfExtent() + 2.0 | (kite ? 5.0 + (1.0 - Boldness) * 3.2 | 1.45)
         float closing = Math.Clamp(d - ideal, -1.0, 1.0)
         float flank = d > ideal + 2.0 ? 0.32 | 0.8
@@ -517,6 +860,8 @@ HellfeatherRoyaleBot
         }
         Holding = false
         Tap = false
+        AimRange = 0.0
+        Pickup = (uint32)0
         Action = HellfeatherAction.None
         vec3 at = run.Members[m].Position
         if run.Members[m].Flight > 0 {
@@ -538,13 +883,13 @@ HellfeatherRoyaleBot
         float outside = Offset(center, at).Length() - radius
         float gap = Offset(next, at).Length() - run.Game.Royale.NextRadius
         float pace = run.Members[m].Afflictions.MovePace() * (float)(100 - run.Members[m].Hindrance.SlowNow()) / 100.0
-        float speed = Math.Max(1.0, run.Members[m].BotMove.MaxSpeed * pace)
+        float speed = Math.Max(1.0, run.Members[m].BotMove.MaxSpeed * pace * (float)run.Members[m].MoveSpeed / 100.0)
         bool moving = run.Game.Royale.Closing
         bool small = radius < 6.0
         vec3 safe = small ? center | next
         if small && moving { safe += Offset(center, next) * Math.Clamp(0.7 / Math.Max(0.1, until), 0.0, 1.0) }
         bool rush = outside > -0.65 || (gap > -0.8 && (moving || until < gap / speed + 3.0))
-        bool hurt = run.Members[m].Health + run.Members[m].Guard < run.Members[m].MaxHealth / 2
+        bool hurt = run.Members[m].Health < run.Members[m].MaxHealth / 2
         seen : Look(run, world, m, at)
         bool fighting = Track(seen, dt)
         WatchShots(run, world, m, at, dt)
@@ -556,13 +901,15 @@ HellfeatherRoyaleBot
         // a long unlock in a fight, but finish one if a rival is still far.
         int chest = -1
         bool prize = false
+        bool pickup = false
         vec3 point
         if !rush && !falling && !boss && !hot && !blast && HideFor <= 0.0 && FallBackFor <= 0.0 {
-            bool need = hurt || !run.Members[m].Slots.Known[HellfeatherAction.Fireball]
+            bool need = hurt || (!run.Members[m].Slots.Known[HellfeatherAction.Fireball] && !run.Members[m].Items.BowWorn())
             bool unlocking = run.Members[m].Unlock > 0.65
             if !fighting {
-                prize = run.Members[m].Unlock <= 0.0 && Prize(run, world, at, point)
-                if !prize { chest = Supplies(run, world, at) }
+                pickup = run.Members[m].Unlock <= 0.0 && FindDrop(run, world, m, at, dt, point)
+                prize = !pickup && run.Members[m].Unlock <= 0.0 && Prize(run, world, at, point)
+                if !pickup && !prize { chest = Supplies(run, world, at) }
             } else if (need || unlocking) && EvadeFor <= 0.0 && seen.Rivals <= 1 && Offset(at, Tracked).Length() > 5.0 {
                 int near = Supplies(run, world, at)
                 if near >= 0 {
@@ -575,13 +922,15 @@ HellfeatherRoyaleBot
             }
         }
         vec3 goal = safe
-        if chest >= 0 || prize {
+        if pickup {
+            goal = point
+        } else if chest >= 0 || prize {
             if chest >= 0 { point = BattleIsland.Chest(chest) }
             goal = Loot(run, m, at, chest, point)
         } else if fighting {
             float range = Offset(at, Tracked).Length()
             bool crowded = seen.Rivals > 1 || seen.Close > 1
-            bool exposed = run.Members[m].Guard == 0 && !seen.Weak && Boldness < 0.7
+            bool exposed = run.Members[m].Health * 4 < run.Members[m].MaxHealth * 3 && !seen.Weak && Boldness < 0.7
             bool avoid = !small && (hurt || crowded || (exposed && range > 6.0))
             if avoid {
                 FallBackFor = 1.25

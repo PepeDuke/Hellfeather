@@ -44,6 +44,70 @@ T{
         T.AreEqual(gliding.MoveDirection().Length(), 0.0)
     }
 
+    DiveAndGlideShareRestrictedSteeringAndLanding()
+    {
+        QuaxelModelLibrary* library()
+        QuaxelWorld world()
+        world.Library = library
+        HellfeatherCoopRuns runs
+        HellfeatherCoopRun run
+        run.Active = true
+        run.Game.GameNetRole = QuaxelNetRole.Server
+        run.Game.PinWorldSeed = true
+        T.IsTrue(run.Game.PrepareSim(world))
+        vec3 at = BattleIsland.Center()
+        T.IsTrue(run.Game.TravelTo(world, HellfeatherRealm.BattleRoyale, at, false))
+        for i : 0; i < 2000 && !run.Game.Terrain.IsReady(at); i++ { T.IsTrue(run.Game.Terrain.Stream(world, at, 100000)) }
+        T.IsTrue(run.Game.Terrain.IsReady(at))
+        run.Game.Royale.Active = true
+        run.Game.Royale.Phase = 1
+        vec3 east = vec3(1.0, 0.0, 0.0)
+        run.Game.Royale.RavenForward = east
+        for i : 0; i < 2; i++ {
+            HellfeatherCoopMember hero
+            hero.Active = true
+            hero.ClientId = (uint32)(i + 1)
+            hero.Bot = i == 1
+            run.Members += ::hero
+        }
+        runs.Runs += ::run
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        HellfeatherCommandBuilder input
+        HellfeatherMoveState state
+        for stage : 2...3 {
+            float speed = stage == 2 ? HellfeatherRoyale.DiveSpeed | HellfeatherRoyale.GlideSpeed
+            state.Position = at + vec3(0.0, HellfeatherRoyale.RavenHeight, 0.0)
+            state.Velocity = east * speed
+            for i : 0; i < 2; i++ {
+                runs.Runs[0].Members[i].Flight = stage
+                runs.Runs[0].Members[i].FlightHeight = HellfeatherRoyale.RavenHeight
+            }
+            for n : 0; n < 110; n++ {
+                cmd : input.Build((uint32)(n+1), east * -1.0, east, 0.0, (uint16)0)
+                runs.Runs[0].Game.Royale.Flight = stage
+                prediction : runs.Runs[0].Game.PredictMove(state, cmd, dt)
+                runs.Runs[0].Game.Royale.Flight = 0
+                a : HellfeatherCoopRuns.MoveAndFeed(runs, world, 0, (uint32)1, state, cmd, dt, 0, 0)
+                b : HellfeatherCoopRuns.MoveAndFeed(runs, world, 0, (uint32)2, state, cmd, dt, 0, 0)
+                T.AreEqual(prediction.Next.HashExact(), a.HashExact())
+                T.AreEqual(a.HashExact(), b.HashExact())
+                T.IsTrue(Math.Abs(a.Velocity.X) <= speed + 0.001)
+                if n == 29 { T.IsTrue(a.Velocity.X > 0.0) }
+                state = a
+            }
+            T.IsTrue(state.Velocity.X (0.01)== -speed)
+        }
+        state.Position = at
+        state.Position.Y = runs.Runs[0].Game.Terrain.GroundY(at.X, at.Z) + state.PlayerRadius
+        state.Velocity = vec3(0.0, -HellfeatherRoyale.GlideFall, 0.0)
+        QuaxelPlayerCommand idle
+        a : HellfeatherCoopRuns.MoveAndFeed(runs, world, 0, (uint32)1, state, idle, dt, 0, 0)
+        b : HellfeatherCoopRuns.MoveAndFeed(runs, world, 0, (uint32)2, state, idle, dt, 0, 0)
+        T.AreEqual(a.HashExact(), b.HashExact())
+        T.AreEqual(a.Velocity.Length(), 0.0)
+        for i : 0; i < 2; i++ { T.AreEqual(runs.Runs[0].Members[i].Flight, 0) }
+    }
+
     PatrolKeepsToLocalGroundBetweenRotations()
     {
         HellfeatherRoyaleBot bot
@@ -79,6 +143,12 @@ T{
         HellfeatherCoopRun run
         HellfeatherCoopMember hero
         HellfeatherRoyale.Equip(hero.Items, hero.Slots, hero.Board)
+        hero.Bot = true
+        hero.Active = true
+        hero.TitheMark = true
+        run.Game.Royale.Active = true
+        run.Game.Royale.Phase = 1
+        run.InstanceId = (uint64)47
         hero.Mana = 100
         run.Members += ::hero
         bot.Aim = Math.Normalize(seen.At)
@@ -87,11 +157,23 @@ T{
         T.IsTrue(escape.Dot(bot.Tracked) < 0.0)
         T.AreEqual(bot.Action, HellfeatherAction.None)
         T.IsFalse(run.Members[0].Slots.Known[HellfeatherAction.Fireball])
-        QuaxelRandom roll
-        roll.Begin((uint)705)
-        run.Members[0].AwardChest(false, roll)
+        HellfeatherCoopRuns runs
+        QuaxelWorld world()
+        QuaxelNetServer server
+        QuaxelLedgerService ledger
+        // A found rune grants nothing until lifted, placed, then assigned
+        // by the ordinary action bar. Stow the displaced Cleave for later.
+        T.IsTrue(run.Members[0].Items.Add(HellfeatherItems.RuneFireball))
+        for click : 0; click < 3; click++ {
+            run.ServerTick = (uint32)(15 * click)
+            HellfeatherCoopRuns.StepBotItems(runs, run, world, server, ledger, 0.0)
+            if click == 0 { T.IsFalse(run.Members[0].Slots.Known[HellfeatherAction.Fireball]) }
+        }
+        T.AreEqual(run.Members[0].ItemSeq, (uint16)3)
+        T.AreEqual(run.Members[0].Items.Held, HellfeatherItems.None)
+        T.IsFalse(run.Members[0].Slots.Known[HellfeatherAction.Cleave])
         T.IsTrue(run.Members[0].Slots.Known[HellfeatherAction.Fireball])
-        T.AreEqual(run.Members[0].Slots.Assigned[HellfeatherActionSlot.Right], HellfeatherAction.Fireball)
+        T.IsTrue(bot.OnBar(run.Members[0].Slots, HellfeatherAction.Fireball))
         T.IsTrue(run.Members[0].Board.PowerOf(HellfeatherAction.Fireball) > 0)
         run.Members[0].Mana = 0
         bot.Fight(run, 0, at, 0, false)
@@ -110,12 +192,126 @@ T{
         released : bot.Command((uint32)21, HellfeatherItems.HandAxe)
         T.AreEqual(released.Buttons, (uint16)0)
         T.AreEqual(run.Members[0].Mana, 100)
+        // Spend the two independent points earned upon reaching level two.
+        run.Members[0].Level.Gain(HellfeatherLevel.Needed(1))
+        for click : 3; click < 7; click++ {
+            run.ServerTick = (uint32)(15 * click)
+            HellfeatherCoopRuns.StepBotItems(runs, run, world, server, ledger, 0.0)
+        }
+        T.AreEqual(run.Members[0].Board.Bought, 1)
+        T.AreEqual(run.Members[0].Tree.Spent(), 1)
+        T.IsTrue(run.Members[0].Slots.Known[HellfeatherAction.Fireball])
+        T.IsTrue(run.Members[0].Slots.Known[HellfeatherAction.Cleave])
         HellfeatherSighting gone
         T.IsFalse(bot.Track(gone, 0.1))
         T.IsFalse(bot.Track(seen, 0.1))
         T.AreEqual(bot.Motion.Length(), 0.0)
         for i : 0; i < 14; i++ { bot.Track(gone, 0.1) }
         T.AreEqual(bot.Target, 0)
+    }
+
+    FoundCrowStrikeUsesTheBarAndOrdinaryCastCommand()
+    {
+        HellfeatherCoopRuns runs
+        HellfeatherCoopRun run
+        QuaxelWorld world()
+        QuaxelNetServer server
+        QuaxelLedgerService ledger
+        HellfeatherCoopMember hero
+        hero.Bot = true
+        hero.Active = true
+        hero.TitheMark = true
+        hero.Mana = 40
+        run.InstanceId = (uint64)23
+        run.Game.Royale.Active = true
+        run.Game.Royale.Phase = 1
+        HellfeatherRoyale.Equip(hero.Items, hero.Slots, hero.Board)
+        T.IsTrue(hero.Items.Add(HellfeatherItems.RuneCrowStrike))
+        run.Members += ::hero
+        for click : 0; click < 2; click++ {
+            run.ServerTick = (uint32)(15 * click)
+            HellfeatherCoopRuns.StepBotItems(runs, run, world, server, ledger, 0.0)
+        }
+        HellfeatherRoyaleBot bot
+        bot.Tracked = vec3(0.0, 0.0, 2.0)
+        bot.Aim = Math.Normalize(bot.Tracked)
+        T.IsTrue(bot.OnBar(run.Members[0].Slots, HellfeatherAction.CrowStrike))
+        bot.Fight(run, 0, vec3(0.0, 0.0, 0.0), 1, false)
+        cmd : bot.Command((uint32)20, HellfeatherItems.HandAxe)
+        T.AreEqual(run.Game.ActionForButtons(cmd), HellfeatherAction.CrowStrike)
+        T.AreEqual(cmd.AimDistance, (uint16)200)
+    }
+
+    CrowCommandsRequireFoundRunesFeathersAndRoomInTheFlock()
+    {
+        HellfeatherCoopRuns runs
+        HellfeatherCoopRun run
+        QuaxelWorld world()
+        QuaxelNetServer server
+        QuaxelLedgerService ledger
+        HellfeatherCoopMember hero
+        hero.Bot = true
+        hero.Active = true
+        hero.NetId = (uint32)41
+        hero.TitheMark = true
+        hero.Mana = 40
+        run.InstanceId = (uint64)23
+        run.Game.Royale.Active = true
+        run.Game.Royale.Phase = 1
+        HellfeatherRoyale.Equip(hero.Items, hero.Slots, hero.Board)
+        T.IsTrue(hero.Items.Add(HellfeatherItems.RuneSummonCrows))
+        T.IsTrue(hero.Items.Add(HellfeatherItems.RuneCrowsFeed))
+        HellfeatherRoyaleBot bot
+        choice : bot.ChooseItem(hero)
+        T.AreEqual(choice.Kind, HellfeatherItemActionKind.None)
+        T.AreEqual(hero.Items.AddStack(HellfeatherItems.BlackFeather, 3), 0)
+        hero.Level.Level = 8
+        run.Members += ::hero
+        for click : 0; click < 20; click++ {
+            run.ServerTick = (uint32)(15 * click)
+            HellfeatherCoopRuns.StepBotItems(runs, run, world, server, ledger, 0.0)
+        }
+        T.IsTrue(bot.OnBar(run.Members[0].Slots, HellfeatherAction.SummonCrows))
+        T.IsTrue(bot.OnBar(run.Members[0].Slots, HellfeatherAction.CrowsFeed))
+        bot.Tracked = vec3(0.0, 0.0, 5.0)
+        bot.Aim = Math.Normalize(bot.Tracked)
+        vec3 at = vec3(0.0, 0.0, 0.0)
+        bot.Fight(run, 0, at, 1, false)
+        cmd : bot.Command((uint32)400, HellfeatherItems.HandAxe)
+        T.AreEqual(run.Game.ActionForButtons(cmd), HellfeatherAction.SummonCrows)
+        HellfeatherCrow crow
+        crow.OwnerNetId = run.Members[0].NetId
+        run.Game.Crows += crow
+        bot.PressIn = 0.0
+        bot.Fight(run, 0, at, 1, false)
+        cmd = bot.Command((uint32)460, HellfeatherItems.HandAxe)
+        T.AreEqual(run.Game.ActionForButtons(cmd), HellfeatherAction.CrowsFeed)
+        // Choosing a button never consumes stock. Only the authoritative
+        // caster does. One feather cannot pay for Feed or replace a full flock.
+        T.AreEqual(run.Members[0].Items.AmountOf(HellfeatherItems.BlackFeather), 3)
+        run.Members[0].Items = HellfeatherInventory()
+        T.IsTrue(run.Members[0].Items.Add(HellfeatherItems.BlackFeather))
+        bot.PressIn = 0.0
+        bot.Fight(run, 0, at, 1, false)
+        T.AreEqual(bot.Action, HellfeatherAction.None)
+    }
+
+    FullBagDoesNotLeaveDisplacedArmorOnTheCursor()
+    {
+        HellfeatherRoyaleBot bot
+        HellfeatherCoopMember hero
+        hero.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.KiteShield
+        HellfeatherItemMods mods
+        T.IsTrue(mods.Add(HellfeatherModKind.Defense, 20))
+        T.IsTrue(hero.Items.AddWith(HellfeatherItems.RoundShield, mods))
+        for i : 0; i < HellfeatherInventory.Columns * HellfeatherInventory.Rows - 4; i++ {
+            T.IsTrue(hero.Items.Add(HellfeatherItems.HealthPotion))
+        }
+        T.IsFalse(bot.CanWear(hero.Items, 0))
+        T.AreEqual(hero.Items.Held, HellfeatherItems.None)
+        T.AreEqual(hero.Items.Equipped[HellfeatherSlot.OffHand], HellfeatherItems.KiteShield)
+        for i : 0; i < 10; i++ { hero.Items.Consume(HellfeatherItems.HealthPotion) }
+        T.IsTrue(bot.CanWear(hero.Items, 0))
     }
 
     CoverHidesRivalsAndGildedChestsRequireContinuousInput()
@@ -237,6 +433,71 @@ T{
         bot.Think(run, world, 0, 0.1)
         released : bot.Command((uint32)200, HellfeatherItems.HandAxe)
         T.AreEqual(released.Buttons, (uint16)0)
+
+        // A rare drop must be seen, claimed, identified, lifted, and worn in
+        // order. The server alone can reveal the sealed item and its mods.
+        run.Game.Royale.Phase = 1
+        run.InstanceId = (uint64)34
+        picker :: run.Members[0]
+        picker.Bot = true
+        picker.TitheMark = true
+        picker.ClientId = (uint32)123
+        HellfeatherRoyale.Equip(picker.Items, picker.Slots, picker.Board)
+        run.Members[0] :: picker
+        HellfeatherLootDrop find
+        find.Item = HellfeatherItems.IronHelm
+        find.Mods.Unidentified = true
+        find.Mods.Rarity = HellfeatherRarity.Rare
+        run.LootRng.Begin((uint)451)
+        item : run.RolledGroundDrop(find)
+        item.Position = at + vec3(0.65, 0.0, 0.0)
+        item.IsPublic = true
+        rolled : item.Mods
+        item.Mods = run.Game.Authority.Seal(item.Item, rolled)
+        T.IsTrue(item.Mods.Unidentified && item.Mods.Count == 0 && rolled.Count > 0)
+        run.Drops += item
+        HellfeatherRoyaleBot looter
+        looter.ObserveRoofs(run.Game, at)
+        T.IsFalse(looter.FindDrop(run, world, 0, at, 0.1, prize))
+        T.IsFalse(looter.FindDrop(run, world, 0, at, 0.1, prize))
+        T.IsTrue(looter.FindDrop(run, world, 0, at, 0.1, prize))
+        T.AreEqual(looter.Pickup, item.DropId)
+        run.Members[0].Brain = looter
+        HellfeatherCoopRuns runs
+        QuaxelNetServer server
+        QuaxelLedgerService ledger
+        for click : 0; click < 4; click++ {
+            run.ServerTick = (uint32)(15 * click)
+            HellfeatherCoopRuns.StepBotItems(runs, run, world, server, ledger, 0.0)
+            T.IsFalse(run.Drops[0].Active)
+            if click == 0 { T.IsTrue(run.Members[0].Items.Bag[0].Mods.Unidentified) }
+            if click == 1 { T.AreEqual(run.Members[0].Items.Bag[0].Mods.Count, rolled.Count) }
+        }
+        T.AreEqual(run.Members[0].ItemSeq, (uint16)3)
+        T.AreEqual(run.Members[0].Items.Equipped[HellfeatherSlot.Head], item.Item)
+        T.IsFalse(run.Members[0].Items.EquippedMods[HellfeatherSlot.Head].Unidentified)
+        T.IsTrue(run.Members[0].Items.Add(HellfeatherItems.HealthPotion))
+        run.Members[0].Health = 35
+        run.ServerTick = (uint32)60
+        HellfeatherCoopRuns.StepBotItems(runs, run, world, server, ledger, 0.0)
+        T.IsTrue(run.Members[0].Health > 35)
+        T.AreEqual(run.Members[0].Items.UsableCount(HellfeatherItems.HealthPotion), 0)
+
+        HellfeatherLootDrop supply
+        supply.Item = HellfeatherItems.BlackFeather
+        supply.Mods.Stack = 3
+        feathers : run.RolledGroundDrop(supply)
+        feathers.Position = item.Position
+        run.Drops += feathers
+        T.IsFalse(looter.FindDrop(run, world, 0, at, 0.3, prize))
+        run.Drops[1].IsPublic = true
+        T.IsFalse(looter.FindDrop(run, world, 0, at, 0.1, prize))
+        T.IsTrue(looter.FindDrop(run, world, 0, at, 0.2, prize))
+        T.AreEqual(looter.Pickup, feathers.DropId)
+        run.Members[0].Brain = looter
+        run.ServerTick = (uint32)75
+        HellfeatherCoopRuns.StepBotItems(runs, run, world, server, ledger, 0.0)
+        T.AreEqual(run.Members[0].Items.AmountOf(HellfeatherItems.BlackFeather), 3)
     }
 
     MovingRingUsesTheSameStepsAsAPlayerAndStopsAtElimination()
@@ -426,7 +687,7 @@ T{
                 T.IsTrue(runs.Runs[slot].Members[m].Bot)
                 T.IsTrue(runs.Runs[slot].Members[m].Place > 0)
                 if wading[m] { wet++ }
-                if runs.Runs[slot].Members[m].HasFireball { armed++ }
+                if runs.Runs[slot].Members[m].Slots.Known[HellfeatherAction.Fireball] { armed++ }
                 if runs.Runs[slot].Members[m].Place == 1 { winners++ }
                 kills += runs.Runs[slot].Members[m].Kills
             }

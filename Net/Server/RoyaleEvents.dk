@@ -76,6 +76,249 @@ HellfeatherCoopRuns
     }
 }
 T{
+    RoyaleLootFollowsOnlyTheNearbySeatOrItsSpectator()
+    {
+        QuaxelNetServer server
+        QuaxelPacketOutbox outbox
+        QuaxelPacketWriter request
+        QuaxelPacketHeader header
+        header.Protocol = QuaxelNetConstants.ProtocolVersion
+        header.Kind = QuaxelPacketKind.ConnectRequest
+        header.Channel = QuaxelNetChannel.ReliableOrdered
+        header.Sequence = (uint32)1
+        request.WriteHeader(header)
+        request.WriteU32((uint32)10)
+        T.IsTrue(server.OnDatagram(QuaxelNetEndpoint.LoopbackV4((uint16)21552), request.Data, request.Length, 1.0, outbox))
+        HellfeatherCoopRuns runs
+        HellfeatherCoopRun run
+        run.Game.Royale.Active = true
+        int last = HellfeatherRoyale.Contestants - 1
+        for i : 0; i <= last; i++ {
+            HellfeatherCoopMember seat
+            seat.Active = true
+            seat.Bot = i != last
+            seat.Team = 2
+            if !seat.Bot {
+                seat.ClientId = (uint32)10
+                seat.Position = vec3(60.0, 0.0, 0.0)
+            }
+            run.Members += ::seat
+        }
+        HellfeatherCoopDrop drop
+        drop.DropId = (uint32)2
+        drop.Active = true
+        drop.IsPublic = true
+        drop.Item = HellfeatherItems.HealthPotion
+        HellfeatherCoopRuns.PublishGroundDrop(runs, run, drop, server)
+        T.AreEqual(run.Drops[0].ShownTo, (uint64)0)
+        run.Members[last].Position = vec3(22.0, 0.0, 0.0)
+        HellfeatherCoopRuns.RefreshRoyaleDrop(run, 0, server)
+        uint64 bit = (uint64)1 << (uint64)last
+        T.AreEqual(run.Drops[0].ShownTo, bit)
+        run.Members[last].Position = vec3(27.0, 0.0, 0.0)
+        HellfeatherCoopRuns.RefreshRoyaleDrop(run, 0, server)
+        T.AreEqual(run.Drops[0].ShownTo, bit)
+        run.Members[last].Position = vec3(34.0, 0.0, 0.0)
+        HellfeatherCoopRuns.RefreshRoyaleDrop(run, 0, server)
+        T.AreEqual(run.Drops[0].ShownTo, (uint64)0)
+        run.Members[last].Health = 0
+        HellfeatherCoopRuns.RefreshRoyaleDrop(run, 0, server)
+        T.AreEqual(run.Drops[0].ShownTo, bit)
+        run.Drops[0].Active = false
+        HellfeatherCoopRuns.RefreshRoyaleDrop(run, 0, server)
+        T.AreEqual(run.Drops[0].ShownTo, (uint64)0)
+    }
+
+    RoyaleGildedChestsAndGuardiansBoostOrdinaryGear()
+    {
+        HellfeatherEnemySpawner spawner
+        spawner.Data = HellfeatherEnemyData.Build()
+        QuaxelWorld world()
+        T.IsTrue(spawner.Load(world))
+        HellfeatherLootRequest request
+        request.AreaTable = spawner.Table.LootNamed("Duck drops")
+        request.Level = HellfeatherZoneNames.Level(HellfeatherZone.BattleRoyale.Value)
+        T.IsTrue(request.AreaTable >= 0)
+        T.IsTrue(Math.Abs(HellfeatherItemMods.RareChance * HellfeatherDrops.GildedBoost - 0.4) < 0.0001)
+        T.IsTrue(Math.Abs(HellfeatherItemMods.RareChance * HellfeatherDrops.IslandBossBoost - 0.6) < 0.0001)
+        QuaxelRandom rolls
+        rolls.Begin((uint)817)
+        int guardians = 0
+        int bossRare = 0
+        int chestRare = 0
+        for k : 0; k < spawner.Table.Kinds.Len; k++ {
+            if !HellfeatherIslandBoss.IsBoss(spawner.Table.Kinds[k].Move) { continue }
+            guardians++
+            request.Kind = k
+            for i : 0; i < 50; i++ {
+                loot : spawner.Table.RollKillLoot(request, rolls)
+                int gear = 0
+                for drop : loot.Drops {
+                    if HellfeatherItemMods.GroupOf(drop.Item) == HellfeatherModGroup.None { continue }
+                    gear++
+                    T.IsTrue(drop.Mods.Rarity != HellfeatherRarity.Common)
+                    T.AreEqual(drop.Mods.Unidentified, HellfeatherItemMods.DropsUnidentified(drop.Mods.Rarity))
+                    if drop.Mods.Rarity == HellfeatherRarity.Rare { bossRare++ }
+                }
+                T.AreEqual(gear, 2)
+                chest : spawner.Table.RollIslandCache(request.AreaTable, request.Level, true, 0, rolls)
+                T.AreEqual(chest.Drops.Len, (long)3)
+                T.IsTrue(chest.Drops[0].Mods.Rarity != HellfeatherRarity.Common)
+                T.IsTrue(HellfeatherRunes.IsRune(chest.Drops[1].Item))
+                T.AreEqual(chest.Drops[2].Item, HellfeatherItems.HealthPotion)
+                if chest.Drops[0].Mods.Rarity == HellfeatherRarity.Rare { chestRare++ }
+            }
+        }
+        // Check the actual rolled gear too, so a dropped multiplier can't pass.
+        T.AreEqual(guardians, 5)
+        T.IsTrue(chestRare >= 65 && chestRare <= 135)
+        T.IsTrue(bossRare >= 245 && bossRare <= 355)
+    }
+
+    RoyaleEnemiesRollTheirAreaPoolOnlyOnce()
+    {
+        QuaxelWorld world()
+        HellfeatherCoopRun run
+        run.Game.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(run.Game.Spawner.Load(world))
+        run.Game.Royale.Active = true
+        run.LootRng.Begin((uint)8841)
+        EnemyController boss
+        boss.Kind = run.Game.Spawner.Table.KindNamed("Kilnmaw")
+        run.Game.Enemies += ::boss
+        run.RoyaleEnemyLoot(0)
+        int gear = 0
+        for drop : run.PendingRoyaleLoot {
+            T.IsTrue(drop.IsPublic)
+            T.AreEqual(drop.Mods.Unidentified, HellfeatherItemMods.DropsUnidentified(drop.Mods.Rarity))
+            if HellfeatherItemMods.GroupOf(drop.Item) != HellfeatherModGroup.None { gear++ }
+        }
+        T.IsTrue(gear >= 2)
+        long count = run.PendingRoyaleLoot.Len
+        run.RoyaleEnemyLoot(0)
+        T.AreEqual(run.PendingRoyaleLoot.Len, count)
+        int kind = run.Game.Spawner.Table.KindNamed("SlagTick")
+        for i : 1; i <= 60; i++ {
+            EnemyController mob
+            mob.Kind = kind
+            run.Game.Enemies += ::mob
+            run.RoyaleEnemyLoot(i)
+        }
+        T.IsTrue(run.PendingRoyaleLoot.Len > count)
+    }
+
+    RoyaleGroundItemsStayPublicAndNeverEnterTheLedger()
+    {
+        QuaxelModelLibrary* library()
+        QuaxelWorld world()
+        world.Library = library
+        QuaxelNetServer server
+        QuaxelLedgerService ledger
+        HellfeatherCoopRuns runs
+        HellfeatherCoopRun run
+        run.Active = true
+        run.InstanceId = (uint64)801
+        run.Game.GameNetRole = QuaxelNetRole.Server
+        run.Game.PinWorldSeed = true
+        T.IsTrue(run.Game.PrepareSim(world))
+        int chest = BattleIsland.FirstRare
+        vec3 focus = BattleIsland.Chest(chest) + vec3(1.8, 0.0, 0.0)
+        T.IsTrue(run.Game.TravelTo(world, HellfeatherRealm.BattleRoyale, focus, false))
+        for i : 0; i < 500 && !run.Game.Terrain.IsReady(focus); i++ { T.IsTrue(run.Game.Terrain.Stream(world, focus, 1000000)) }
+        run.Game.Royale.Active = true
+        run.Game.Royale.Phase = 1
+        // Select a real sealed roll so the entire ticket and transfer path
+        // is exercised, even if the area weights are rebalanced.
+        int table = run.Game.DropTable()
+        int level = HellfeatherZoneNames.Level(HellfeatherZone.BattleRoyale.Value)
+        for seed : 1; seed < 1000; seed++ {
+            run.LootRng.Begin((uint)seed)
+            probe : run.LootRng
+            trial : run.Game.Spawner.Table.RollIslandCache(table, level, true, 0, probe)
+            if trial.Drops[0].Mods.Unidentified { break }
+        }
+        for i : 0; i < 2; i++ {
+            HellfeatherCoopMember m
+            m.Active = true
+            m.ClientId = (uint32)(10 + i)
+            m.Bot = i == 1
+            if !m.Bot { m.CharacterId = (uint64)81 }
+            m.Position = focus
+            run.Members += ::m
+        }
+        T.IsTrue(run.ClaimChest(world, 0, chest))
+        T.IsFalse(run.ClaimChest(world, 1, chest))
+        HellfeatherCoopRuns.FlushRoyaleLoot(runs, run, server, 1.0)
+        T.AreEqual(run.Drops.Len, (long)3)
+        T.AreEqual(run.Drops[0].Mods.Rarity, HellfeatherRarity.Rare)
+        T.IsTrue(run.Drops[0].Mods.Unidentified && run.Drops[0].Mods.Sealed != (uint)0)
+        T.AreEqual(run.Drops[0].Mods.Count, 0)
+        T.IsTrue(HellfeatherRunes.IsRune(run.Drops[1].Item))
+        for drop : run.Drops {
+            T.IsTrue(drop.IsPublic && drop.Active)
+            T.IsTrue(drop.LedgerItemId.Hi == (uint64)0 && drop.LedgerItemId.Lo == (uint64)0)
+            T.IsFalse(run.Game.Terrain.CircleBlocked(drop.Position.X, drop.Position.Z, 0.1))
+        }
+        uint32 id = run.Drops[0].DropId
+        uint32 bot = run.Members[1].ClientId
+        uint32 human = run.Members[0].ClientId
+        run.Members[1].Position = focus + vec3(10.0, 0.0, 0.0)
+        T.IsFalse(HellfeatherCoopRuns.ClaimDrop(runs, run, bot, id, server, ledger, 1.1))
+        run.Members[1].Position = run.Drops[0].Position
+        run.Members[1].Flight = 3
+        T.IsFalse(HellfeatherCoopRuns.ClaimDrop(runs, run, bot, id, server, ledger, 1.2))
+        run.Members[1].Flight = 0
+        run.Drops[0].IsPublic = false
+        T.IsFalse(HellfeatherCoopRuns.ClaimDrop(runs, run, bot, id, server, ledger, 1.3))
+        run.Drops[0].IsPublic = true
+        T.IsTrue(HellfeatherCoopRuns.ClaimDrop(runs, run, bot, id, server, ledger, 1.4))
+        T.AreEqual(run.Members[1].Items.Bag[0].Item, run.Drops[0].Item)
+        T.IsFalse(HellfeatherCoopRuns.ClaimDrop(runs, run, human, id, server, ledger, 1.5))
+        run.Members[1].Health = 0
+        HellfeatherCoopRuns.FlushRoyaleLoot(runs, run, server, 1.6)
+        HellfeatherCoopRuns.FlushRoyaleLoot(runs, run, server, 1.7)
+        T.AreEqual(run.Drops.Len, (long)4)
+        T.AreEqual(run.Drops[3].ModSeed, run.Drops[0].ModSeed)
+        T.AreEqual(run.Members[1].Items.Bag.Len, (long)0)
+        run.Members[0].Position = run.Drops[3].Position
+        T.IsTrue(HellfeatherCoopRuns.ClaimDrop(runs, run, human, run.Drops[3].DropId, server, ledger, 1.8))
+        HellfeatherItems found = run.Drops[3].Item
+        uint32 seed = run.Drops[3].ModSeed
+        HellfeatherItemAction identify
+        identify.Arena = run.InstanceId
+        identify.Kind = HellfeatherItemActionKind.Identify
+        identify.Seq = (uint16)1
+        T.IsTrue(HellfeatherCoopRuns.DoMemberItem(run, world, 0, identify))
+        revealed : run.Members[0].Items.Bag[0].Mods
+        T.IsFalse(revealed.Unidentified)
+        T.AreEqual(revealed.Sealed, (uint)0)
+        expected : HellfeatherItemMods.RollAs(found, HellfeatherRarity.Rare, (int)seed)
+        T.AreEqual(revealed.Count, expected.Count)
+        for i : 0; i < expected.Count; i++ {
+            T.AreEqual(revealed.Kinds[i], expected.Kinds[i])
+            T.AreEqual(revealed.Values[i], expected.Values[i])
+        }
+        T.AreEqual(run.Members[0].BaseRecord.Len, (long)0)
+        T.IsTrue(run.Members[0].Items.PickUp(0, 0))
+        HellfeatherCoopDrop coins
+        coins.Active = true
+        coins.IsPublic = true
+        coins.Item = HellfeatherItems.Gold
+        coins.Amount = 66
+        coins.DropId = run.NextDropId
+        run.NextDropId++
+        coins.Position = run.Members[0].Position
+        run.Drops += coins
+        runs.Runs += ::run
+        T.IsTrue(HellfeatherCoopRuns.HandlePickup(runs, 0, human, coins.DropId, server, ledger, 1.9))
+        T.AreEqual(runs.Runs[0].Members[0].Items.Gold, 66)
+        T.AreEqual(ledger.Ledger.GetBalance((uint64)81, (uint32)1), (long)0)
+        uint32 tossed = HellfeatherCoopRuns.HandlePlayerDrop(runs, 0, human, found, server, ledger, 2.0)
+        T.IsTrue(tossed != (uint32)0)
+        T.AreEqual(runs.Runs[0].Drops[5].ModSeed, seed)
+        T.AreEqual(runs.Runs[0].Members[0].Items.Held, HellfeatherItems.None)
+    }
+
     RoyaleEventsWaitForLandAndAnnounceBeforeDelivering()
     {
         QuaxelModelLibrary* library()

@@ -45,6 +45,59 @@ HellfeatherSim
     // Her client: bodies the server's frames brought and took away.
     int MirrorBodiesAdded
     int MirrorBodiesRemoved
+
+    // Brief bursts survive several 20 Hz snapshots. Lasting patches use
+    // the lifetime of the actual ground effect instead of a second timer.
+    -HellfeatherBodyView [] SkillBursts
+    -HellfeatherMirroredArea [] MirroredAreas
+
+    -uint32 AreaNetId()
+    {
+        if !Royale.Active || GameNetRole != QuaxelNetRole.Server { return (uint32)0 }
+        uint32 id = NextBodyNetId
+        NextBodyNetId++
+        return id
+    }
+
+    -NoteSkillBurst(HellfeatherBodyLook look, uint32 owner, vec3 at, vec3 facing, int detail)
+    {
+        uint32 id = AreaNetId()
+        if id == (uint32)0 { return }
+        HellfeatherBodyView v
+        v.NetId = id
+        v.OwnerNetId = owner
+        v.Look = look
+        v.Position = at
+        v.Facing = facing
+        v.LookArg = detail
+        SkillBursts += v
+    }
+
+    -HellfeatherBodyView ViewOfArea(int kind, int i)
+    {
+        if kind == HellfeatherSim.FrameBurst { return SkillBursts[i] }
+        HellfeatherBodyView v
+        if kind == HellfeatherSim.FrameFire {
+            v.Look = HellfeatherBodyLook.BurningGround
+            v.NetId = BurningGrounds[i].NetId
+            v.OwnerNetId = BurningGrounds[i].OwnerNetId
+            v.Position = BurningGrounds[i].Position
+        } else {
+            v.Look = HellfeatherBodyLook.Snow
+            v.NetId = Snow[i].NetId
+            v.OwnerNetId = Snow[i].OwnerNetId
+            v.Position = Snow[i].Center
+        }
+        return v
+    }
+}
+
+HellfeatherMirroredArea
+{
+    uint32 NetId
+    uint32 SeenTick
+    float UnseenSeconds
+    int Effect
 }
 
 // A raised skeleton's model, from the corpse it rose from: one value for the
@@ -131,6 +184,53 @@ HellfeatherSim
         if v.Look == HellfeatherBodyLook.Spit || v.Look == HellfeatherBodyLook.Bolt { MirrorShot(world, v, tick) }
         else if v.Look == HellfeatherBodyLook.Skeleton { MirrorSkeleton(world, v, tick) }
         else if v.Look == HellfeatherBodyLook.Crow { MirrorCrow(world, v, tick) }
+        else if InCoopInstance { MirrorArea(world, v, tick) }
+    }
+
+    // Effects only. Never run another member's cast, spend a resource,
+    // apply damage or create a local gameplay patch from an actor frame.
+    -MirrorArea(QuaxelWorld& world, HellfeatherBodyView v, uint32 tick)
+    {
+        for area : MirroredAreas {
+            if area.NetId != v.NetId { continue }
+            area.SeenTick = tick
+            area.UnseenSeconds = 0.0
+            return
+        }
+        if v.OwnerNetId == CasterNetId {
+            // Rune procs against a rival may be server-only. Keep an
+            // existing local frost patch if this hit was already predicted.
+            if v.Look != HellfeatherBodyLook.Snow { return }
+            for local : Snow { if (local.Center - v.Position).Length() < 1.0 { return } }
+        }
+        HellfeatherMirroredArea area
+        area.NetId = v.NetId
+        area.SeenTick = tick
+        vec3 up = vec3(0.0, 1.0, 0.0)
+        if v.Look == HellfeatherBodyLook.BurningGround {
+            area.Effect = ShowEffect(world, HellfeatherSkillArt.BurningGroundLook(HellfeatherRunes.FirePatchRadius), v.Position, up)
+        } else if v.Look == HellfeatherBodyLook.Snow {
+            area.Effect = ShowEffect(world, HellfeatherSkillArt.SnowLook(), v.Position, up)
+        } else if v.Look == HellfeatherBodyLook.FlameWave {
+            ShowEffect(world, v.LookArg == 1 ? HellfeatherSkillArt.FlameEcho() | HellfeatherSkillArt.FlameWaveRing(), v.Position, up)
+        } else if v.Look == HellfeatherBodyLook.CrowStrike {
+            ShowCrowStrike(world, v.Position, v.Facing, v.LookArg & 127, v.LookArg >= 128)
+        } else if v.Look == HellfeatherBodyLook.CrowsFeed {
+            ShowFeedBurst(world, v.Position)
+        } else if v.Look == HellfeatherBodyLook.RuneBlast {
+            float radius = v.LookArg == 1 ? (float)HellfeatherRunes.FrostRadius | (float)HellfeatherRunes.BlastRadius
+            ShowRuneBlast(world, v.Position, radius, v.LookArg == 1)
+        } else { return }
+        MirroredAreas += area
+    }
+
+    -EndMirroredAreas(QuaxelWorld& world, uint32 tick)
+    {
+        for -area : MirroredAreas {
+            if tick != (uint32)0 && area.SeenTick == tick { continue }
+            if area.Effect > 0 { world.StopEffect(area.Effect) }
+            MirroredAreas -= area
+        }
     }
 
     -MirrorShot(QuaxelWorld& world, HellfeatherBodyView v, uint32 tick)
@@ -256,6 +356,7 @@ HellfeatherSim
     // breaks apart as it did there.
     -CompleteMirrorBodies(QuaxelWorld& world, uint32 tick)
     {
+        EndMirroredAreas(world, tick)
         for s : (int)Shots.Len - 1; s >= 0; s-- {
             if Shots[s].MirrorSeenTick == tick { continue }
             Bodies.Free(world, Shots[s].Body)
@@ -282,6 +383,7 @@ HellfeatherSim
     // Every mirrored body goes at once (another stream).
     ForgetMirroredBodies(QuaxelWorld& world)
     {
+        EndMirroredAreas(world, (uint32)0)
         for shot : Shots { Bodies.Free(world, shot.Body) }
         Shots.Clear()
         for skel : Skeletons { Bodies.Free(world, skel.Body) }
@@ -294,6 +396,14 @@ HellfeatherSim
     // them (shots fly on by their speed, StepShots).
     -StepMirroredBodies(QuaxelWorld& world, float deltaSeconds)
     {
+        // Packet loss can prevent a complete frame. Never leave a looping
+        // patch playing indefinitely once its own updates stop arriving.
+        for -area : MirroredAreas {
+            area.UnseenSeconds += deltaSeconds
+            if area.UnseenSeconds <= 0.5 { continue }
+            if area.Effect > 0 { world.StopEffect(area.Effect) }
+            MirroredAreas -= area
+        }
         float step = deltaSeconds / HellfeatherSim.MirrorBlendSeconds
         for s : 0; s < Skeletons.Len; s++ {
             if Skeletons[s].MirrorBlend >= 1.0 { continue }
@@ -347,6 +457,49 @@ HellfeatherSim
     }
 }
 T{
+    RoyaleSkillViewsShowOnlyNearbyEffectsOnceAndNeverCreateGameplay()
+    {
+        QuaxelWorld world()
+        HellfeatherSim server()
+        server.GameNetRole = QuaxelNetRole.Server
+        server.InCoopInstance = true
+        server.Royale.Active = true
+        server.CasterNetId = (uint32)31
+        HellfeatherSim client()
+        client.GameNetRole = QuaxelNetRole.Client
+        client.InCoopInstance = true
+        client.Royale.Active = true
+        client.CasterNetId = (uint32)32
+        client.Terrain.RequestedScope = (uint64)9
+        uint32 stream = HellfeatherActorView.PartyStream(client.Terrain.RequestedScope)
+        vec3 at = vec3(1.0, 0.0, 0.0)
+        vec3 aim = vec3(0.0, 0.0, 1.0)
+        HellfeatherBurningGround fire
+        fire.NetId = server.AreaNetId()
+        fire.OwnerNetId = server.CasterNetId
+        fire.Position = at
+        server.BurningGrounds += fire
+        server.Snowfall(world, at)
+        server.NoteSkillBurst(HellfeatherBodyLook.CrowStrike, server.CasterNetId, at, aim, 130)
+        server.NoteSkillBurst(HellfeatherBodyLook.FlameWave, client.CasterNetId, at, aim, 0)
+        server.NoteSkillBurst(HellfeatherBodyLook.CrowsFeed, server.CasterNetId, at + aim * 25.0, aim, 0)
+        QuaxelGameDatagram [] frame
+        for n : 1...2 {
+            T.AreEqual(server.WriteActorFrame(stream, (uint32)(3 * n), at, 40.0, (uint16)0, frame), 1)
+            T.AreEqual(client.ApplyFrameForTest(world, frame, 1), 1)
+            T.AreEqual(client.MirroredAreas.Len, (long)3)
+            T.AreEqual(client.Snow.Len + client.BurningGrounds.Len + client.FlameRings.Len, (long)0)
+        }
+        server.SkillBursts.Clear()
+        server.Snow.Clear()
+        T.AreEqual(server.WriteActorFrame(stream, (uint32)9, at, 40.0, (uint16)0, frame), 1)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 1), 1)
+        T.AreEqual(client.MirroredAreas.Len, (long)1)
+        T.AreEqual(client.MirroredAreas[0].NetId, fire.NetId)
+        client.StepMirroredBodies(world, 0.6)
+        T.AreEqual(client.MirroredAreas.Len, (long)0)
+    }
+
     // The server's shots and summons reach her client as bodies of the same
     // look; her client runs none of their rules, makes none of its own, and
     // lets each go when a whole frame leaves it out. Her hindrance is the

@@ -29,9 +29,11 @@ HellfeatherCoopMember
             return false
         }
         bool swing = HellfeatherAction.IsSwing(action)
-        if (!swing && action != HellfeatherAction.Fireball) || (swing && SwingSeconds > 0.0001) { return false }
+        if !swing && action != HellfeatherAction.Volley && !HellfeatherAction.IsCombo(action) { return false }
+        if swing && SwingSeconds > 0.0001 { return false }
         HellfeatherActionMeans means
         means.Mana = Mana
+        means.HasBow = Items.BowWorn()
         if !Slots.Ready(action, means) { return false }
         kind : HellfeatherAction.Get(action)
         Mana -= kind.Mana
@@ -40,6 +42,31 @@ HellfeatherCoopMember
         Cue = (uint8)HellfeatherCommandBuilder.ArmedButtons(action, Items.Equipped[HellfeatherSlot.MainHand])
         CueAt = tick
         return true
+    }
+}
+
+HellfeatherCoopRun
+{
+    // A kill belongs to the attacker and nearby party members. In solo
+    // play there is no party to share with, even in a crowded final circle.
+    CreditDefeat(uint32 source, vec3 at, int experience, bool boss)
+    {
+        if source == (uint32)0 { return }
+        int team = 0
+        for m : Members { if m.NetId == source { team = m.Team } }
+        for m : Members {
+            if !m.Contesting() || m.Flight > 0 { continue }
+            int amount = experience
+            if m.NetId != source {
+                if !m.SameTeam(team) || (m.Position - at).Length() > HellfeatherCoopRuns.SharedXpRadius { continue }
+                amount = Math.Min(amount, HellfeatherCoopRuns.MaxHelperXpForLevel(m.Level.Level, boss))
+            }
+            if m.Level.Gain(amount) > 0 {
+                m.Health = m.MaxHealth
+                m.Mana = m.MaxMana
+            }
+            m.RecordToSend = true
+        }
     }
 }
 
@@ -99,20 +126,56 @@ if target.Member { dealt = Math.Max(1, (dealt * 3 + 2) / 5) }
         if target.Event > 0 {
             ev.Killed = run.HitTreasure(attacker, target.Event, dealt)
         } else if target.Member {
+            // Use the ordinary defense roll, wards and status effects for
+            // weapon and spell hits. Environmental damage has no caster.
+            int accuracy = -1
+            if attacker != (uint32)0 {
+                for source : run.Members {
+                    if source.NetId != attacker { continue }
+                    stats : source.Items.Stats()
+                    source.Tree.ApplyTo(stats)
+                    accuracy = stats.Accuracy()
+                    break
+                }
+            }
             hit :: run.Members[target.Index]
             place : run.Game.PlayerPlace
             BindFighter(hit, run.Game)
-            run.Game.TakeRivalHit(world, dealt)
+            if accuracy < 0 || impact.Periodic {
+                run.Game.TakeRivalHit(world, dealt)
+            } else if !run.Game.ShieldBlocksAttack(world, origin, dealt) {
+                int fire = impact.Fire * 3 / 5
+                int cold = impact.Cold * 3 / 5
+                int shock = impact.Lightning * 3 / 5
+                int physical = Math.Max(0, dealt - fire - cold - shock)
+                if run.Game.HitPlayerWith(world, accuracy, physical, fire, cold, shock) {
+                    run.Game.DazedSeconds = Math.Max(run.Game.DazedSeconds, impact.Stagger)
+                    if impact.ForceBurn && fire > 0 { run.Game.PlayerAfflictions.Kindle(HellfeatherStatus.Burn, (float)fire) }
+                }
+            }
+            ev.Damage = Math.Max(0, hit.Health - run.Game.PlayerHealth)
             StoreFighter(hit, run.Game)
             run.Game.PlayerPlace = place
-            hit.Unlock = 0.0
+            if ev.Damage > 0 { hit.Unlock = 0.0 }
             ev.Killed = hit.Health <= 0
             run.Members[target.Index] :: hit
+            if ev.Damage <= 0 {
+                ev.Hit = false
+                return ev }
+            if accuracy >= 0 && !impact.Periodic {
+                run.Game.CasterNetId = attacker
+                run.Game.RuneImpact(world, impact.Supports, target.Position, impact.Fire, impact.Cold)
+                run.Game.CasterNetId = (uint32)0
+            }
             if ev.Killed && attacker != target.NetId {
                 for m : run.Members { if m.NetId == attacker { m.Kills++ } }
+                int xp = HellfeatherLevel.Needed(run.Members[target.Index].Level.Level)
+                run.CreditDefeat(attacker, target.Position, xp, true)
             }
         } else {
+            run.Game.CasterNetId = attacker
             ev.Killed = PartyImpact(run.Game, world, target.Index, origin, dealt, impact)
+            run.Game.CasterNetId = (uint32)0
         }
         uint8 [256] buf
         int len = 0

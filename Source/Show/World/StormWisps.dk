@@ -1,50 +1,367 @@
+// The same reliefs follow the whole ring. They are render nodes only,
+// with no terrain edits, rigid bodies, hit volumes or particle contacts.
+HellfeatherStormArt
+{
+    int [5] Crests
+    int [3] Threads
+    int Wisp
+    bool Ready
+
+    bool Build(QuaxelWorld& world)
+    {
+        if Ready { return true }
+        for i : 0; i < Crests.Len; i++ {
+            int v = world.CreateVolume(12, 12, 9)
+            if v < 0 { return false }
+            Crests[i] = v
+            // X runs around the circle. Local +Z points into the storm.
+            // A continuous pale seam sits precisely on the damage boundary.
+            // Teeth of darker glass fan outwards and down into the bank.
+            for x : 0...11 {
+                int grain = HellfeatherArt.Hash(x / 2, i, 13)
+                for z : 4...8 {
+                    int hash = HellfeatherArt.Hash(x, i, z)
+                    int top = z == 4 ? 7 | 6 + (grain + z) % 4
+                    if z > 6 {
+                        if hash % 4 < z - 6 { continue }
+                        top = 6 + hash % 3
+                    }
+                    for y : 0; y <= top; y++ {
+                        int tint = z == 4 ? 0xdf91ff | (z < 7 ? 0xa43ef7 | 0x6a2bce)
+                        if y == top || (z == 4 && y >= 6) {
+                            tint = z == 4 ? 0xfff0ff | (z == 5 ? 0xe7a1ff | 0x9951ff)
+                        } else if y == top - 1 && z == 5 { tint = 0xffabff }
+                        world.SetVoxel(v, x, y, z, HellfeatherArt.Rgb(tint))
+                    }
+                }
+            }
+        }
+        // Open, wind-torn curls rising out of the lip. Leave most of the
+        // area between the fragments empty, even when viewed edge-on.
+        for i : 0; i < Threads.Len; i++ {
+            int v = world.CreateVolume(16, 22, 5)
+            if v < 0 { return false }
+            Threads[i] = v
+            for y : 0...21 {
+                int h = HellfeatherArt.Hash(i, y, 37)
+                if h % 7 == 0 || (y > 15 && y % 3 != 0) { continue }
+                float turn = (float)y * 0.21 + (float)i
+                int x = 4 + y / 3 + (int)Math.Round(Math.Sin(turn) * 3.0)
+                int z = 2 + (int)Math.Round(Math.Cos(turn))
+                int tint = y > 14 ? 0xfcd8ff | (y > 6 ? 0xc366ff | 0x8138de)
+                world.SetVoxel(v, x, y, z, HellfeatherArt.Rgb(tint))
+                if h % 4 == 0 { world.SetVoxel(v, x - 1, y, z, HellfeatherArt.Rgb(0xb995ff)) }
+                if h % 3 == 0 { world.SetVoxel(v, x + 2, y, z + 1, HellfeatherArt.Rgb(0xf19cff)) }
+            }
+        }
+        // A forked violet flame tapers into loose embers behind a pale tip.
+        Wisp = world.CreateVolume(26, 12, 9)
+        if Wisp < 0 { return false }
+        for x : 0...24 {
+            float t = (float)x / 24.0
+            int y = 5 + (int)Math.Round(2.4 * Math.Sin(t * 7.0) + t * 1.8)
+            int z = 4 + (int)Math.Round(1.7 * Math.Cos(t * 7.0))
+            int grain = HellfeatherArt.Hash(x, 7, 63)
+            if x < 8 && grain % 3 == 0 { continue }
+            int tone = x < 9 ? 0x9153ea | (x < 19 ? 0xd399ff | 0xffe6ff)
+            world.SetVoxel(Wisp, x, y, z, HellfeatherArt.Rgb(tone))
+            if x >= 14 && x <= 23 {
+                world.SetVoxel(Wisp, x, y - 1, z, HellfeatherArt.Rgb(0xb465ff))
+                world.SetVoxel(Wisp, x, y, z + 1, HellfeatherArt.Rgb(0xe4baff))
+            }
+            if x >= 20 && x <= 23 {
+                world.SetVoxel(Wisp, x, y + 1, z, HellfeatherArt.Rgb(0xfffaff))
+                world.SetVoxel(Wisp, x, y, z - 1, HellfeatherArt.Rgb(0xd19bff))
+                world.SetVoxel(Wisp, x - 1, y + 2, z - 1, HellfeatherArt.Rgb(0xcb88ff))
+            } else if grain % 4 != 0 {
+                world.SetVoxel(Wisp, x, 9 - y, 8 - z, HellfeatherArt.Rgb(0x8c4de6))
+            }
+        }
+        Ready = true
+        return true
+    }
+}
+
+// One growing pool per layer. Once an arc has passed, re-use its nodes
+// for the next one rather than building volumes as the storm advances.
+HellfeatherStormPool
+{
+    int [] Nodes
+    int [] Volumes
+    int Shown
+    int Used
+
+    int Put(QuaxelWorld& world, int volume, QuaxelTransform pose)
+    {
+        if Used >= Nodes.Len {
+            int node = world.CreateNode()
+            world.SetCatchesEffects(node, false)
+            world.AttachTransform(node, pose)
+            world.AttachVoxels(node, volume)
+            Nodes += node
+            Volumes += volume
+        } else {
+            int node = Nodes[Used]
+            if Used >= Shown { world.SetHidden(node, false) }
+            world.SetTransform(node, pose)
+            if Volumes[Used] != volume {
+                world.AttachVoxels(node, volume)
+                Volumes[Used] = volume
+            }
+        }
+        Used++
+        return Nodes[Used - 1]
+    }
+
+    Finish(QuaxelWorld& world)
+    {
+        for i : Used; i < Shown; i++ {
+            world.SetHidden(Nodes[i], true)
+            if world.Has(Nodes[i], QuaxelComponents.PointLight) { world.RemovePointLight(Nodes[i]) }
+        }
+        Shown = Used
+        Used = 0
+    }
+}
+
 HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 {
     -int [9] StormWisps
+    -int [9] StormLights
+    -HellfeatherStormArt StormArt
+    -HellfeatherStormPool StormLip
+    -HellfeatherStormPool StormWind
+    -HellfeatherStormPool StormField
     -bool StormLit
+    -float ShotRadius
+    -vec3 ShotCenter
 
-    // Keep a short arc of drifting embers on the storm side of the rim.
-    // Once the circle is small enough, the same emitters wrap all the way
-    // around. Moving them costs the same regardless of the island's size.
-    -StepStormWisps(QuaxelWorld& world, vec3 player)
+    -StopStormWisp(QuaxelWorld& world, int i)
     {
-        float r = Royale.Radius
-        vec3 delta = player - Royale.Center
-        float distance = Math.Hypot(delta.X, delta.Z)
-        if !Royale.Playing() || Terrain.Realm != HellfeatherRealm.BattleRoyale || r < 0.2 || Math.Abs(distance - r) > 18.0 {
-            if StormLit {
-                for i : 0; i < StormWisps.Len; i++ {
-                    if StormWisps[i] > 0 { world.StopEffect(StormWisps[i]) }
-                    StormWisps[i] = 0
-                }
-                StormLit = false
+        if StormWisps[i] > 0 { world.StopEffect(StormWisps[i]) }
+        StormWisps[i] = 0
+        if StormLights[i] > 0 { world.RemovePointLight(StormLights[i]) }
+    }
+
+    -HideStormRim(QuaxelWorld& world)
+    {
+        if !StormLit { return }
+        StormLip.Finish(world)
+        StormWind.Finish(world)
+        for i : 0; i < StormWisps.Len; i++ { StopStormWisp(world, i) }
+        StormLit = false
+    }
+
+    // Sample a fixed patch around the viewer. The wind stays anchored to
+    // the ground as the camera moves, even far behind the rim.
+    -DriftOutside(QuaxelWorld& world, vec3 center, float r, vec3 focus, float clock)
+    {
+        float spacing = 3.5
+        int cx = (int)Math.Floor(focus.X / spacing)
+        int cz = (int)Math.Floor(focus.Z / spacing)
+        for x : cx - 6; x <= cx + 6; x++ {
+            for z : cz - 6; z <= cz + 6; z++ {
+                int seed = HellfeatherArt.Hash(x, z, 32)
+                float t = Math.Mod(clock * (0.28 + (float)(seed % 11) * 0.014) + (float)(seed % 997) * 0.001, 1.0)
+                float turn = (float)(seed % 37) + clock * 0.73
+                float angle = 1.1 + 0.58 * Math.Sin(turn)
+                vec3 p = vec3(((float)x + 0.12 + (float)(seed % 79) * 0.01) * spacing, center.Y,
+                              ((float)z + 0.12 + (float)(seed % 73) * 0.01) * spacing)
+                p += vec3(Math.Cos(angle), 0.0, -Math.Sin(angle)) * ((t - 0.5) * 2.3)
+                float distance = GroundDistance(p, focus)
+                float fade = Math.Clamp((18.0 - distance) * 0.4, 0.0, 1.0)
+                if fade <= 0.0 { continue }
+                float outside = Math.Clamp(GroundDistance(p, center) - r - 0.65, 0.0, 1.0)
+                float swell = Math.Sin(t * 3.14159265) * fade * outside
+                if swell < 0.12 { continue }
+                p.Y += RimHeight(p, vec3(0.0, 0.0, 0.0)) + 0.30 + 0.72 * t + 0.13 * Math.Sin(turn * 2.0)
+                float voxel = (0.039 + (float)(seed % 9) * 0.002) * swell
+                QuaxelTransform pose = QuaxelTransform.Make(p, vec3(voxel, voxel * 1.48, voxel))
+                pose.Rotation = quat.FromAxisAngle(vec3(0.0, 1.0, 0.0), angle)
+                int node = StormField.Put(world, StormArt.Wisp, pose)
+                // One in four cells gives its immediate surroundings a soft
+                // glow. Reassign the light as the pool reuses its nodes.
+                if Fires.EmitPointLights && x % 2 == 0 && z % 2 == 0 && distance < 13.0 {
+                    QuaxelPointLight glow
+                    glow.Color = vec3(0.51, 0.135, 1.0)
+                    glow.Intensity = 4.2 * swell * Math.Min(1.0, 13.0 - distance)
+                    glow.Offset = vec3(0.0, 0.4, 0.0)
+                    glow.Radius = 2.4
+                    glow.CastShadows = false
+                    world.SetPointLight(node, glow)
+                } else if world.Has(node, QuaxelComponents.PointLight) { world.RemovePointLight(node) }
             }
+        }
+    }
+
+    -StepStormWisps(QuaxelWorld& world, vec3 focus)
+    {
+        bool island = Terrain.Realm == HellfeatherRealm.BattleRoyale
+        if ShotRadius > 0.0 {
+            if PlaysOnline() || Royale.Active { ShotRadius = 0.0 }
+            else if !island {
+                ShotRadius = 0.0
+                PlayerAfflictions.SetStorm(0)
+            } else {
+                HellfeatherRoyale preview
+                preview.Center = ShotCenter
+                preview.Radius = ShotRadius
+                PlayerAfflictions.SetStorm(preview.StormDamage(focus))
+            }
+        }
+        bool watching = Royale.Active && Royale.Phase > 0 && !Royale.Finished && (Royale.Place == 0 || Royale.Spectating != (uint32)0)
+        vec3 center = ShotRadius > 0.0 ? ShotCenter | Royale.Center
+        float r = ShotRadius > 0.0 ? ShotRadius | Royale.Radius
+        vec3 delta = focus - center
+        float distance = Math.Hypot(delta.X, delta.Z)
+        if !island || (!watching && ShotRadius <= 0.0) || r - distance > 30.0 {
+            StormField.Finish(world)
+            HideStormRim(world)
+            return
+        }
+        if !StormArt.Build(world) { return }
+        float clock = (float)((double)StepsSimulated * Quaxel.FixedDeltaSeconds())
+        if distance + 18.0 > r { DriftOutside(world, center, r, focus, clock) }
+        StormField.Finish(world)
+        if r <= 0.0 || distance - r > 30.0 {
+            HideStormRim(world)
             return
         }
         StormLit = true
-        float step = Math.Min(6.2831853 / (float)StormWisps.Len, 3.2 / r)
-        float bearing = r < 4.6 || distance < 0.1 ? 0.0 | Math.Atan2(delta.Z, delta.X)
+        float bearing = distance < 0.01 ? 0.0 | Math.Atan2(delta.X, delta.Z)
+        DrapeStorm(world, center, r, focus, distance, bearing, clock)
+        StormLip.Finish(world)
+        StormWind.Finish(world)
+        if StormLip.Shown == 0 {
+            HideStormRim(world)
+            return
+        }
+        // Use the nearest arc while the radius is large, distributing
+        // the same lights around the entire ring in the last few phases.
+        // Thin out the sparks as the last few metres close over the player.
+        int wisps = Math.Clamp((int)Math.Ceil(2.0 * r), 1, (int)StormWisps.Len)
+        float step = Math.Min(6.2831853 / (float)wisps, 5.4 / r)
+        if r < 8.0 { bearing = 0.0 }
         for i : 0; i < StormWisps.Len; i++ {
-            float angle = bearing + (float)(i - (int)StormWisps.Len / 2) * step
-            vec3 normal = vec3(Math.Cos(angle), 0.0, Math.Sin(angle))
-            vec3 p = Royale.Center + normal * (r + 0.7)
-            int height = Terrain.ColumnHeight(Terrain.ColumnAt(p.X), Terrain.ColumnAt(p.Z))
-            p.Y = (height >= 0 ? Terrain.SurfaceY(height) | player.Y - PlayerRadius()) + 0.12
+            if i >= wisps {
+                if StormWisps[i] > 0 || (StormLights[i] != 0 && world.Has(StormLights[i], QuaxelComponents.PointLight)) { StopStormWisp(world, i) }
+                continue
+            }
+            float angle = bearing + (float)(i - wisps / 2) * step
+            vec3 normal = vec3(Math.Sin(angle), 0.0, Math.Cos(angle))
+            vec3 p = center + normal * (r + 0.42)
+            p.Y += RimHeight(p, vec3(0.0, 0.0, 0.0)) + 0.12
+            if Fires.EmitPointLights {
+                if StormLights[i] == 0 {
+                    StormLights[i] = world.CreateNode()
+                    world.AttachTransform(StormLights[i], QuaxelTransform.Make(p, vec3(1.0, 1.0, 1.0)))
+                } else { world.SetTransform(StormLights[i], QuaxelTransform.Make(p, vec3(1.0, 1.0, 1.0))) }
+                QuaxelPointLight violet
+                violet.Color = vec3(0.64, 0.22, 1.0)
+                violet.Intensity = (10.0 + 1.8 * Math.Sin(clock * 2.8 + (float)i)) * Math.Clamp(r * 0.15, 0.48, 1.0)
+                violet.Offset = vec3(0.0, 1.1, 0.0)
+                violet.Radius = 5.8
+                violet.CastShadows = false
+                world.SetPointLight(StormLights[i], violet)
+            }
             if world.MoveEffect(StormWisps[i], p) { continue }
             QuaxelEffectStyle sparks = ChalkYard.ActiveRingStyle()
             sparks.Contact = QuaxelEffectContact.Pass
             sparks.VoxelSize = 0.066
             sparks.MaxParticles = 30
             sparks.Rate = 14.0
-            sparks.SpawnRadius = 1.35
-            sparks.SpeedMin = 0.5
-            sparks.SpeedMax = 1.8
+            sparks.SpawnRadius = Math.Min(0.25, 0.22 * r)
+            sparks.Spread = 4.0
+            sparks.Wander = 0.32
+            sparks.SpeedMin = 0.75
+            sparks.SpeedMax = 2.7
             sparks.SizeStart = 1.3
             sparks.ColorStart = 0xffdfff
             sparks.ColorMiddle = 0xca71ff
             sparks.ColorEnd = 0x4c1baf
             StormWisps[i] = ShowEffect(world, sparks, p, vec3(0.0, 1.0, 0.0))
         }
+    }
+
+    -DrapeStorm(QuaxelWorld& world, vec3 center, float r, vec3 focus, float distance, float bearing, float clock)
+    {
+        // Keep angular samples stationary as the radius changes. Halve
+        // the count only when a facet becomes shorter than half its span.
+        float tau = 6.2831853
+        int count = 16
+        while (float)count * 0.84 < tau * r { count *= 2 }
+        float step = tau / (float)count
+        float span = r * 2.0 * Math.Sin(step * 0.5) / Math.Cos(step * 0.5)
+        int first = 0
+        int total = count
+        // Intersect the perimeter with a generous disk around the camera
+        // target, then clip to the lens before sampling the three columns.
+        if distance + r > 30.0 && distance > 0.01 {
+            float c = Math.Clamp((distance * distance + r * r - 900.0) / (2.0 * distance * r), -1.0, 1.0)
+            float arc = Math.Atan2(Math.Sqrt(1.0 - c * c), c)
+            int half = (int)Math.Ceil(arc / step) + 1
+            total = Math.Min(count, half * 2 + 1)
+            first = (int)Math.Round(bearing / step) - half
+        }
+        QuaxelCamera lens = world.GetCamera(CameraNode)
+        int width = 0
+        int height = 0
+        if !QuaxelPlatform.GetWindowSize(width, height) || width < 1 || height < 1 {
+            width = WindowWidth()
+            height = WindowHeight()
+        }
+        lens.UpdateBounds(width, height)
+        vec3 side = lens.Right()
+        vec3 up = side.Cross(lens.Forward())
+        for n : 0; n < total; n++ {
+            int i = (first + n + count * 2) % count
+            float angle = (float)i * step
+            vec3 outward = vec3(Math.Sin(angle), 0.0, Math.Cos(angle))
+            vec3 p = center + outward * r
+            if Math.Abs((p - focus).Dot(side)) > lens.BoundsHalfWidth + 1.7 { continue }
+            p.Y += RimHeight(p, vec3(0.0, 0.0, 0.0))
+            if Math.Abs((p - focus).Dot(up)) > lens.BoundsHalfHeight + 6.0 { continue }
+            vec3 tangent = vec3(outward.Z, 0.0, -outward.X)
+            vec3 end = tangent * (0.5 * span)
+            float rise = Math.Clamp(RimHeight(p, end) - RimHeight(p, -end), -span, span)
+            float length = Math.Hypot(span, rise)
+            quat yaw = quat.FromAxisAngle(vec3(0.0, 1.0, 0.0), angle)
+            QuaxelTransform pose = QuaxelTransform.Make(p, vec3(length * 1.11 / 12.0, 0.10, Math.Min(0.074, r * 0.09)))
+            pose.Rotation = yaw * quat.FromAxisAngle(vec3(0.0, 0.0, 1.0), Math.Atan2(rise, span))
+            int hash = HellfeatherArt.Hash(i, 17, 7)
+            StormLip.Put(world, StormArt.Crests[hash % 5], pose)
+            if i % 2 != 0 || r < 0.5 || (r < 2.0 && i % 4 != 0) { continue }
+            float t = Math.Mod(clock * (0.47 + (float)(hash % 7) * 0.035) + (float)(hash % 101) * 0.01, 1.0)
+            float swell = Math.Sin(t * 3.14159265)
+            if swell < 0.09 { continue }
+            float drift = 2.7 + (float)(hash % 13) * 0.20
+            vec3 thread = p + tangent * (span * (t - 0.5)) + outward * (0.16 + 0.32 * t)
+            thread.Y += drift * t
+            float cell = 0.052 * swell
+            QuaxelTransform gust = QuaxelTransform.Make(thread, vec3(cell, cell * 1.85, cell))
+            gust.Rotation = yaw
+            StormWind.Put(world, StormArt.Threads[hash % 3], gust)
+        }
+    }
+
+    // Offline review uses a local ring and the normal storm debuff.
+    // A radius of zero ends the preview and removes the debuff.
+    -bool ShotStorm(QuaxelShotArgs& args, bool execute)
+    {
+        if !HellfeatherConsole.CheatsEnabled() { return args.Fail("storm needs a debug or playtest build") }
+        float x = 0.0
+        float z = 0.0
+        float r = 0.0
+        if args.Count() != 4 || !args.Number(1, x) || !args.Number(2, z) || !args.Number(3, r) {
+            return args.Fail("expected storm <island x> <island z> <radius>")
+        }
+        if Math.Hypot(x, z) > BattleIsland.Radius || r < 0.0 || r > BattleIsland.Radius { return args.Fail("storm out of range") }
+        if !execute { return true }
+        if Terrain.Realm != HellfeatherRealm.BattleRoyale || Royale.Active || PlaysOnline() { return args.Fail("storm needs an offline island") }
+        ShotCenter = BattleIsland.World(vec2(x, z))
+        ShotRadius = r
+        if r == 0.0 { PlayerAfflictions.SetStorm(0) }
+        return true
     }
 }
 T{
@@ -59,18 +376,99 @@ T{
         game.Royale.Phase = 1
         game.Royale.Center = player
         game.Royale.Radius = 80.0
+        game.Fires.EmitPointLights = true
         game.StepStormWisps(world, player)
         T.IsFalse(game.StormLit)
+        T.IsFalse(game.StormArt.Ready)
         game.Royale.Radius = 5.0
         game.StepStormWisps(world, player)
         int handle = game.StormWisps[0]
         T.IsTrue(game.StormLit && world.IsEffectPlaying(handle))
+        int count = game.StormLip.Shown
+        T.IsTrue(count > 30 && game.StormWind.Shown > 0)
+        T.IsTrue(game.StormField.Shown > 0)
+        for i : 0; i < game.StormField.Shown; i++ {
+            vec3 p = world.WorldPosition(game.StormField.Nodes[i])
+            T.IsTrue(game.GroundDistance(p, game.Royale.Center) >= game.Royale.Radius + 0.65)
+        }
+        int lip = game.StormLip.Nodes[0]
+        T.IsTrue(world.Has(lip, QuaxelComponents.Voxels))
+        T.IsTrue(world.Has(game.StormLights[0], QuaxelComponents.PointLight))
         game.Royale.Center.X += 1.0
         game.StepStormWisps(world, player)
         T.AreEqual(game.StormWisps[0], handle)
+        T.AreEqual(game.StormLip.Nodes[0], lip)
+        T.AreEqual((int)game.StormLip.Nodes.Len, count)
+        for i : 0; i < game.StormLip.Shown; i++ {
+            vec3 p = world.WorldPosition(game.StormLip.Nodes[i])
+            T.IsTrue(Math.Abs(game.GroundDistance(p, game.Royale.Center) - game.Royale.Radius) < 0.001)
+            T.IsTrue(Math.Abs(game.RimHeight(p, vec3(0.0, 0.0, 0.0))) < 0.001)
+        }
         game.Royale.Place = 2
         game.StepStormWisps(world, player)
         T.IsFalse(game.StormLit)
+        T.AreEqual(game.StormField.Shown, 0)
+        T.IsTrue(world.IsHidden(lip))
+        T.IsFalse(world.Has(game.StormLights[0], QuaxelComponents.PointLight))
         T.AreEqual(game.StormWisps[0], 0)
+        game.Royale.Spectating = (uint32)4
+        game.Royale.SpectatorAt = player
+        game.StepStormWisps(world, game.IslandFocus())
+        T.IsTrue(game.StormLit && !world.IsHidden(lip))
+        game.Royale.Finished = true
+        game.StepStormWisps(world, game.IslandFocus())
+        T.IsFalse(game.StormLit)
+        T.IsTrue(world.IsHidden(lip))
+        game.Royale.Finished = false
+        game.Royale.Spectating = (uint32)0
+        game.Royale.Place = 0
+        game.Royale.Flight = 3
+        game.Royale.FlightHeight = 3.0
+        game.FlightCamera(world, true)
+        game.StepStormWisps(world, player + vec3(0.0, game.Royale.FlightHeight, 0.0))
+        T.IsTrue(game.StormLit && !world.IsHidden(lip))
+        game.FlightCamera(world, false)
+        game.Royale.Flight = 0
+        game.Royale.Radius = 0.1
+        game.StepStormWisps(world, player)
+        T.AreEqual(game.StormLip.Shown, 16)
+        T.AreEqual(game.StormWind.Shown, 0)
+        T.AreEqual(game.StormWisps[1], 0)
+        T.IsTrue(Math.Abs(game.GroundDistance(world.WorldPosition(lip), game.Royale.Center) - 0.1) < 0.001)
+        game.Royale.Radius = 0.0
+        game.StepStormWisps(world, player)
+        T.IsFalse(game.StormLit)
+        T.AreEqual(game.StormLip.Shown, 0)
+        T.IsTrue(world.IsHidden(lip))
+        // When the ring is far offscreen, or has fully collapsed, unsafe
+        // ground still has wisps. Reuse them until the match ends.
+        T.IsTrue(game.StormField.Shown > 0)
+        int wisp = game.StormField.Nodes[0]
+        game.Royale.Center.X += 65.0
+        game.Royale.Radius = 8.0
+        game.StepStormWisps(world, player)
+        T.IsFalse(game.StormLit)
+        T.IsTrue(game.StormField.Shown > 0 && game.StormField.Shown < 120)
+        T.IsTrue(!world.IsHidden(wisp) && game.StormField.Nodes[0] == wisp)
+        game.Royale.Radius = 100.0
+        game.StepStormWisps(world, player)
+        T.IsTrue(world.IsHidden(wisp))
+        T.AreEqual(game.StormField.Shown, 0)
+    }
+
+    StormReviewCannotMarkAnOnlineMatch()
+    {
+        QuaxelWorld world()
+        HellfeatherGame game()
+        QuaxelShotScript script
+        T.IsTrue(script.Parse("storm 7 -6 15"))
+        QuaxelShotArgs args
+        script.Fill(0, args)
+        T.AreEqual(game.ShotValidate(args, QuaxelShotPart.Command), HellfeatherConsole.CheatsEnabled())
+        game.Terrain.Realm = HellfeatherRealm.BattleRoyale
+        game.GameNetRole = QuaxelNetRole.Client
+        T.IsFalse(game.ShotCommand(world, args))
+        T.AreEqual(game.ShotRadius, 0.0)
+        T.AreEqual(game.PlayerAfflictions.StormDps, 0)
     }
 }

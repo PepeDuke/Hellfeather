@@ -351,6 +351,14 @@ HellfeatherAfflictions
     bool Marsh
     bool Lava
     -int LavaTicks
+    int StormDps
+    -float StormCarry
+
+    SetStorm(int damagePerSecond)
+    {
+        StormDps = Math.Max(0, damagePerSecond)
+        if StormDps == 0 { StormCarry = 0.0 }
+    }
 
     IslandGround(vec3 at, bool active)
     {
@@ -449,7 +457,10 @@ HellfeatherAfflictions
     int Step(float deltaSeconds)
     {
         SnowSeconds = Math.Max(0.0, SnowSeconds - deltaSeconds)
-        int burn = 0
+        // Keep sub-point damage through a change in storm intensity.
+        StormCarry += deltaSeconds * (float)StormDps
+        int burn = (int)(StormCarry + 0.00001)
+        StormCarry = Math.Max(0.0, StormCarry - (float)burn)
         for status : HellfeatherStatus {
             if Lockout[status] > 0.0 { Lockout[status] = Math.Max(0.0, Lockout[status] - deltaSeconds) }
             // Nothing to do for a status it is free of.
@@ -602,6 +613,8 @@ HellfeatherAfflictions
     Clear(QuaxelWorld& world)
     {
         SnowSeconds = 0.0
+        Marks = HellfeatherSkillDebuffs()
+        SetStorm(0)
         IslandGround(vec3(0.0, 0.0, 0.0), false)
         for status : HellfeatherStatus {
             if Effect[status] > 0 { world.StopEffect(Effect[status]) }
@@ -613,7 +626,7 @@ HellfeatherAfflictions
 
     bool Any()
     {
-        if SnowSeconds > 0.0 || Marsh || Lava { return true }
+        if SnowSeconds > 0.0 || Marsh || Lava || StormDps > 0 { return true }
         for status : HellfeatherStatus {
             if Meter[status] > 0.0 || BurstLeft[status] > 0.0 { return true }
         }
@@ -828,7 +841,9 @@ HellfeatherSim
     StepPlayerAfflictions(QuaxelWorld& world, float deltaSeconds)
     {
         if GameNetRole != QuaxelNetRole.Server {
-            PlayerAfflictions.IslandGround(PlayerPlace.Position, Royale.Playing() && Terrain.Realm == HellfeatherRealm.BattleRoyale && PlayerHealth > 0)
+            bool grounded = Royale.Playing() && Terrain.Realm == HellfeatherRealm.BattleRoyale && PlayerHealth > 0
+            PlayerAfflictions.IslandGround(PlayerPlace.Position, grounded)
+            if Royale.Active { PlayerAfflictions.SetStorm(grounded ? Royale.StormDamage(PlayerPlace.Position) | 0) }
         }
         if PlayerHealth <= 0 {
             PlayerAfflictions.Clear(world)
@@ -888,6 +903,7 @@ HellfeatherStatusColumn
     #uint BurningGroundColor = 0xFFFF8818
     #uint MarshColor = 0xFF64E9AD
     #uint LavaColor = 0xFFFF7632
+    #uint StormColor = 0xFFE1ADFF
     #uint Border = 0x80C8B48C
     #uint Backing = 0x70100C0A
     // Atlas X positions for procedural icons, past HellfeatherStatusIcon.
@@ -895,12 +911,14 @@ HellfeatherStatusColumn
     #int BurningGroundIconX = 272
     #int MarshIconX = 284
     #int LavaIconX = 296
+    #int StormIconX = 308
     // Negative entries denote timed buffs or contact debuffs. Others are HellfeatherStatus values.
     #int WarCryEntry = -1
     #int AfterburnEntry = -2
     #int BurningGroundEntry = -3
     #int MarshEntry = -4
     #int LavaEntry = -5
+    #int StormEntry = -6
 
     // Each 9x9 glyph has one transparent pixel of padding for its outline.
     PaintBuffIcons(QuaxelUi& ui)
@@ -946,6 +964,15 @@ HellfeatherStatusColumn
         PaintRow(ui, LavaIconX, 6, "edbcecbde")
         PaintRow(ui, LavaIconX, 7, "ecdeeedce")
         PaintRow(ui, LavaIconX, 8, "cbeeeeebc")
+        PaintRow(ui, StormIconX, 0, "...bbb...")
+        PaintRow(ui, StormIconX, 1, ".bb..a.b.")
+        PaintRow(ui, StormIconX, 2, ".b..aa.b.")
+        PaintRow(ui, StormIconX, 3, "b..aa...c")
+        PaintRow(ui, StormIconX, 4, "b.aaaaa.c")
+        PaintRow(ui, StormIconX, 5, "c...aa..c")
+        PaintRow(ui, StormIconX, 6, ".c.aa..c.")
+        PaintRow(ui, StormIconX, 7, ".c.a..cc.")
+        PaintRow(ui, StormIconX, 8, "...ccc...")
     }
 
     -PaintRow(QuaxelUi& ui, int baseX, int row, string text)
@@ -955,6 +982,7 @@ HellfeatherStatusColumn
             if code == 46 { continue }
             int rgb = baseX == AfterburnIconX ? BlueFlameColor(code) | FireRingColor(code)
             if baseX == MarshIconX { rgb = ReedColor(code) }
+            if baseX == StormIconX { rgb = code == 97 ? 0xffefff | (code == 98 ? 0xdb86ff | 0x9656e8) }
             HellfeatherInventoryArt.Put(ui, baseX + 1 + column, HellfeatherStatusArt.IconY + 1 + row, rgb)
         }
     }
@@ -994,6 +1022,7 @@ HellfeatherStatusColumn
         if buffs.BurningGroundShare > 0.0 { entries += BurningGroundEntry }
         if afflictions.Marsh { entries += MarshEntry }
         if afflictions.Lava { entries += LavaEntry }
+        if afflictions.StormDps > 0 { entries += StormEntry }
         for status : HellfeatherStatus {
             if afflictions.Tier(status) > 0 { entries += status }
         }
@@ -1027,6 +1056,7 @@ HellfeatherStatusColumn
         if entry == BurningGroundEntry { return BurningGroundColor }
         if entry == MarshEntry { return MarshColor }
         if entry == LavaEntry { return LavaColor }
+        if entry == StormEntry { return StormColor }
         return BuffColor
     }
 
@@ -1056,6 +1086,7 @@ HellfeatherStatusColumn
                 if entry == BurningGroundEntry { atlas = BurningGroundIconX }
                 if entry == MarshEntry { atlas = MarshIconX }
                 if entry == LavaEntry { atlas = LavaIconX }
+                if entry == StormEntry { atlas = StormIconX }
                 ui.OverlayOutlinedSprite(inner, y + 2, atlas, HellfeatherStatusArt.IconY, HellfeatherStatusArt.Size + 2, HellfeatherStatusArt.Size + 2, HellfeatherInventoryArt.IconOutline)
             } else {
                 HellfeatherStatusArt.DrawIcon(ui, inner, y + 2, entry < 0 ? HellfeatherStatusIcon.WarCry | HellfeatherStatusArt.IconOf((HellfeatherStatus)entry))
@@ -1063,7 +1094,7 @@ HellfeatherStatusColumn
             int under = y + 2 + HellfeatherEnemyPlate.IconBox() + 1
             int startX = x + (Tile - pipsWidth) / 2
             // A downward chevron marks a debuff that lasts while she stands here.
-            if entry == MarshEntry || entry == LavaEntry {
+            if entry == MarshEntry || entry == LavaEntry || entry == StormEntry {
                 uint color = BuffColorOf(entry)
                 ui.OverlayRect(startX, under, 4, 1, color)
                 ui.OverlayRect(startX + 7, under, 4, 1, color)
@@ -1121,6 +1152,12 @@ HellfeatherStatusColumn
             lines += "Marsh"
             lines += QuaxelUi.FormatInt(HellfeatherAfflictions.MarshSlow) + "% slower movement"
             lines += "Seek dry ground"
+            return lines
+        }
+        if entry == StormEntry {
+            lines += "Storm"
+            lines += QuaxelUi.FormatInt(afflictions.StormDps) + " damage per second"
+            lines += "Get inside the ring"
             return lines
         }
         if entry == LavaEntry {

@@ -79,6 +79,7 @@ HellfeatherCombo
 EnemyController
 {
     bool CorpseRaised
+    uint32 FeedOwner
     float FeedSeconds
     int FeedDegen
     float FeedCarry
@@ -192,6 +193,7 @@ HellfeatherFlameRing
     int Damage
     bool ForceBurn
     int [32] HitEnemies
+    uint64 HitSeats
     int HitCount
 }
 
@@ -199,6 +201,7 @@ HellfeatherFlameRing
 // fire spells cast while standing on it.
 HellfeatherBurningGround
 {
+    uint32 NetId
     uint32 OwnerNetId
     vec3 Position
     float Radius
@@ -779,6 +782,17 @@ HellfeatherSkillArt
         return style
     }
 
+    QuaxelEffectStyle FlameEcho()
+    {
+        echo : FlameWaveRing()
+        echo.ColorMiddle = 0x7dc7ff
+        echo.ColorEnd = 0x4745ac
+        echo.SpeedMin = 9.5
+        echo.SpeedMax = 10.0
+        echo.Drag = 0.38
+        return echo
+    }
+
     QuaxelEffectStyle BurningGroundLook(float radius)
     {
         QuaxelEffectStyle style
@@ -1124,12 +1138,18 @@ HellfeatherSim
     // Finds the nearest living awake enemy within maxDist of a point.
     -int NearestLivingEnemy(QuaxelWorld& world, vec3 origin, float maxDist)
     {
+        return NearestSkillTarget(origin, maxDist, (int)Enemies.Len)
+    }
+
+    -int NearestSkillTarget(vec3 origin, float maxDist, int count)
+    {
         int best = -1
         float bestDist = maxDist
-        for i : 0; i < Enemies.Len; i++ {
-            if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
-            float d = GroundDistance(origin, Enemies[i].Place.Position)
-            if d < bestDist {
+        for i : 0; i < count; i++ {
+            HellfeatherSkillBody body
+            if !SkillBody(i, CasterNetId, body) { continue }
+            float d = GroundDistance(origin, body.Position)
+            if d < bestDist && SkillClear(i, origin, body.Position) {
                 bestDist = d
                 best = i
             }
@@ -1262,13 +1282,14 @@ HellfeatherSim
     -StartCrowDive(QuaxelWorld& world, int crowIndex, int enemyIndex, bool forced)
     {
         if crowIndex < 0 || crowIndex >= Crows.Len || Crows[crowIndex].Retreating { return }
-        if enemyIndex < 0 || enemyIndex >= Enemies.Len || !Enemies[enemyIndex].Awake || Enemies[enemyIndex].Health <= 0 { return }
+        HellfeatherSkillBody prey
+        if !SkillBody(enemyIndex, CasterNetId, prey) { return }
         Crows[crowIndex].State = 1
         Crows[crowIndex].Target = enemyIndex
         Crows[crowIndex].ForcedDive = forced
         Crows[crowIndex].AttackClipPlayed = false
         Crows[crowIndex].StateTimer = 2.2
-        vec3 targetPos = Enemies[enemyIndex].Place.Position
+        vec3 targetPos = prey.Position
         vec3 flat = vec3(targetPos.X - Crows[crowIndex].Position.X, 0.0, targetPos.Z - Crows[crowIndex].Position.Z)
         if flat.Length() > 0.05 { Bodies.Face(world, Crows[crowIndex].Body, Math.Normalize(flat)) }
     }
@@ -1402,6 +1423,7 @@ HellfeatherSim
         PlayCast(world, HellfeatherAction.FlameWave, vec3(0.0, 0.0, 0.0), PlayerFacing(world))
         ShowSound(world, Combo.LastEmpowered ? HellfeatherSound.FinishWave | HellfeatherSound.FlameWave)
         ShowEffect(world, HellfeatherSkillArt.FlameWaveRing(), feet, vec3(0.0, 1.0, 0.0))
+        NoteSkillBurst(HellfeatherBodyLook.FlameWave, CasterNetId, feet, vec3(0.0, 0.0, 1.0), 0)
         HellfeatherFlameRing ring
         runes : Runes.Board.Skill(HellfeatherAction.FlameWave)
         ring.Supports = runes.Supports
@@ -1437,9 +1459,10 @@ HellfeatherSim
             BurningGrounds -= [oldest]
         }
         HellfeatherBurningGround ground
+        ground.NetId = AreaNetId()
         ground.OwnerNetId = CasterNetId
         ground.Position = feet
-        ground.Radius = 4.2
+        ground.Radius = HellfeatherRunes.FirePatchRadius
         ground.Seconds = HellfeatherRunes.FlameWaveGroundSeconds(power)
         ground.MaxSeconds = ground.Seconds
         ground.Degen = HellfeatherRunes.FlameWaveDegen(power)
@@ -1449,6 +1472,10 @@ HellfeatherSim
 
     -bool RingAlreadyHit(int ringIndex, int enemyIndex)
     {
+        if enemyIndex >= Enemies.Len {
+            uint64 seat = (uint64)1 << (uint64)(enemyIndex - (int)Enemies.Len)
+            return (FlameRings[ringIndex].HitSeats & seat) != (uint64)0
+        }
         for h : 0; h < FlameRings[ringIndex].HitCount; h++ {
             if FlameRings[ringIndex].HitEnemies[h] == enemyIndex { return true }
         }
@@ -1844,6 +1871,7 @@ HellfeatherSim
         if blow <= 0 { return false }
         float stagger = Enemies[i].Afflictions.StaggerOnHit()
         float arc = Enemies[i].Afflictions.ArcShare()
+        if InCoopInstance && CasterNetId != (uint32)0 { Enemies[i].LastCaster = CasterNetId }
         Enemies[i].Health -= blow
         NoteHit(i, blow)
         bool slain = Enemies[i].Health <= 0
@@ -2015,8 +2043,10 @@ HellfeatherSim
             Skeletons[s].Cooldown = Math.Max(0.0, Skeletons[s].Cooldown - deltaSeconds)
             int body = Skeletons[s].Body
             vec3 pos = Bodies.At(body)
-            int target = NearestLivingEnemy(world, pos, 9.5)
-            if target < 0 { target = NearestLivingEnemy(world, player, 10.0) }
+            int target = NearestSkillTarget(pos, 9.5, SkillCount())
+            if target < 0 { target = NearestSkillTarget(player, 10.0, SkillCount()) }
+            HellfeatherSkillBody prey
+            bool pursuing = SkillBody(target, CasterNetId, prey)
             QuaxelAnimator anim = Bodies.PoseOf(body)
             if Bodies.Clip(world, body) == "hit" && anim.Playing {
                 s++
@@ -2026,20 +2056,20 @@ HellfeatherSim
             if attacking {
                 if !Skeletons[s].AttackLanded && anim.Frame >= 2 {
                     Skeletons[s].AttackLanded = true
-                    if target >= 0 && GroundDistance(pos, Enemies[target].Place.Position) <= Skeletons[s].Reach + Enemies[target].Radius + 0.4 {
+                    if pursuing && GroundDistance(pos, prey.Position) <= Skeletons[s].Reach + prey.Radius + 0.4 {
                         RuneHit(world, HellfeatherAction.SummonSkeleton, target, pos, Skeletons[s].Damage, Skeletons[s].BonusFire, Skeletons[s].BonusCold, Skeletons[s].BonusLightning, false)
                     }
                 }
                 s++
                 continue
             }
-            if target >= 0 {
-                vec3 enemyPos = Enemies[target].Place.Position
+            if pursuing {
+                vec3 enemyPos = prey.Position
                 vec3 toEnemy = vec3(enemyPos.X - pos.X, 0.0, enemyPos.Z - pos.Z)
                 float dist = toEnemy.Length()
                 vec3 dir = Math.Normalize(toEnemy)
                 Bodies.Face(world, body, dir)
-                if dist <= Skeletons[s].Reach + Enemies[target].Radius {
+                if dist <= Skeletons[s].Reach + prey.Radius {
                     if Skeletons[s].Cooldown <= 0.0 {
                         Bodies.Play(world, body, "attack")
                         Skeletons[s].AttackLanded = false
@@ -2072,17 +2102,17 @@ HellfeatherSim
     // Resolves a crow's swoop strike once it has flown into melee reach of the enemy.
     -CrowStrikeEnemy(QuaxelWorld& world, int crowIndex, int enemyIndex)
     {
-        if crowIndex < 0 || crowIndex >= Crows.Len || enemyIndex < 0 || enemyIndex >= Enemies.Len { return }
-        if !Enemies[enemyIndex].Awake || Enemies[enemyIndex].Health <= 0 { return }
+        HellfeatherSkillBody prey
+        if crowIndex < 0 || crowIndex >= Crows.Len || !SkillBody(enemyIndex, CasterNetId, prey) { return }
         int dmg = Crows[crowIndex].Damage
         // Crows Feed debuff adds +50% damage when a crow attacks the target.
-        if Enemies[enemyIndex].FeedSeconds > 0.0 { dmg = dmg * 150 / 100 }
+        if Fed(enemyIndex) { dmg = dmg * 150 / 100 }
         vec3 hitAt = Crows[crowIndex].Position
         ShowEffect(world, HellfeatherSkillArt.FeatherBurst(false), hitAt, vec3(0.0, 1.0, 0.0))
         stats : Stats()
         RuneHit(world, HellfeatherAction.SummonCrows, enemyIndex, hitAt, dmg, 0, stats.NecroCold, 0, false)
         // A living enemy can snap back at a swooping crow for light retaliation.
-        if Enemies[enemyIndex].Health > 0 && !Enemies[enemyIndex].Afflictions.Frozen() {
+        if enemyIndex < Enemies.Len && Enemies[enemyIndex].Health > 0 && !Enemies[enemyIndex].Afflictions.Frozen() {
             int retal = Math.Max(1, Enemies[enemyIndex].Damage / 3)
             DamageCrow(world, crowIndex, retal)
         }
@@ -2124,7 +2154,8 @@ HellfeatherSim
                 // State 1: Diving smoothly into the target enemy and playing the swoop attack clip.
                 Crows[c].StateTimer -= deltaSeconds
                 int target = Crows[c].Target
-                if target < 0 || target >= Enemies.Len || !Enemies[target].Awake || Enemies[target].Health <= 0 || Crows[c].StateTimer <= 0.0 {
+                HellfeatherSkillBody prey
+                if !SkillBody(target, CasterNetId, prey) || Crows[c].StateTimer <= 0.0 || !SkillClear(target, Crows[c].Position, prey.Position) {
                     Crows[c].State = 2
                     Crows[c].Target = -1
                     Crows[c].ForcedDive = false
@@ -2132,7 +2163,7 @@ HellfeatherSim
                     Crows[c].ExitDir = vec3(Math.Cos(Crows[c].OrbitAngle), 0.0, Math.Sin(Crows[c].OrbitAngle))
                     if Bodies.Clip(world, body) != "fly" { Bodies.Play(world, body, "fly") }
                 } else {
-                    vec3 targetPos = Enemies[target].Place.Position
+                    vec3 targetPos = prey.Position
                     vec3 strikePoint = vec3(targetPos.X, Terrain.GroundY(targetPos.X, targetPos.Z) + 0.85, targetPos.Z)
                     vec3 toTarget = strikePoint - Crows[c].Position
                     float dist = toTarget.Length()
@@ -2148,7 +2179,7 @@ HellfeatherSim
                     float step = Math.Min(dist, diveSpeed * deltaSeconds)
                     if dist > 0.001 { Crows[c].Position = Crows[c].Position + (toTarget / dist) * step }
                     float afterDist = (strikePoint - Crows[c].Position).Length()
-                    if afterDist <= 0.65 + Enemies[target].Radius {
+                    if afterDist <= 0.65 + prey.Radius {
                         if !Crows[c].AttackClipPlayed {
                             Crows[c].AttackClipPlayed = true
                             Bodies.Play(world, body, "attack")
@@ -2206,7 +2237,7 @@ HellfeatherSim
                 Crows[c].OrbitAngle += deltaSeconds * 1.9
                 Crows[c].AttackCooldown = Math.Max(0.0, Crows[c].AttackCooldown - deltaSeconds)
                 if Crows[c].AttackCooldown <= 0.0 {
-                    int target = NearestLivingEnemy(world, player, 9.5)
+                    int target = NearestSkillTarget(player, 9.5, SkillCount())
                     if target >= 0 { StartCrowDive(world, c, target, false) }
                 }
                 if Crows[c].State == 0 {
@@ -2229,25 +2260,17 @@ HellfeatherSim
 
     -StepEnemyFeedDebuffs(QuaxelWorld& world, float deltaSeconds)
     {
-        for i : 0; i < Enemies.Len; i++ {
-            if !Enemies[i].Awake || Enemies[i].Health <= 0 {
-                Enemies[i].FeedSeconds = 0.0
-                Enemies[i].FeedDegen = 0
-                Enemies[i].FeedCarry = 0.0
+        for i : 0; i < SkillCount(); i++ {
+            if !Fed(i) { continue }
+            marks : ReadMarks(i)
+            HellfeatherSkillBody body
+            if !SkillBody(i, marks.FeedOwner, body) {
+                StoreMarks(i, HellfeatherSkillDebuffs())
                 continue
             }
-            if Enemies[i].FeedSeconds <= 0.0 { continue }
-            Enemies[i].FeedSeconds = Math.Max(0.0, Enemies[i].FeedSeconds - deltaSeconds)
-            Enemies[i].FeedCarry += (float)Enemies[i].FeedDegen * deltaSeconds
-            int tick = (int)Enemies[i].FeedCarry
-            if tick > 0 {
-                Enemies[i].FeedCarry -= (float)tick
-                DamageEnemyDirect(world, i, Enemies[i].Place.Position, tick, 0, 0, 0, false)
-            }
-            if Enemies[i].FeedSeconds <= 0.0 {
-                Enemies[i].FeedDegen = 0
-                Enemies[i].FeedCarry = 0.0
-            }
+            int tick = marks.StepFeed(deltaSeconds)
+            StoreMarks(i, marks)
+            if tick > 0 { PulseMark(world, i, marks.FeedOwner, tick, 0) }
         }
     }
 
@@ -2320,23 +2343,26 @@ HellfeatherSim
             g++
         }
         if BurningGrounds.Len == 0 { return }
-        for i : 0; i < Enemies.Len; i++ {
-            if !Enemies[i].Awake || Enemies[i].Health <= 0 {
+        for i : 0; i < SkillCount(); i++ {
+            if i < Enemies.Len && (!Enemies[i].Awake || Enemies[i].Health <= 0) {
                 Enemies[i].BurnGroundCarry = 0.0
                 continue
             }
-            vec3 pos = Enemies[i].Place.Position
+            vec3 pos = i < Enemies.Len ? Enemies[i].Place.Position | SkillSeats[i - (int)Enemies.Len].Position
+            uint32 owner = (uint32)0
             int bestDegen = 0
             for patch : BurningGrounds {
-                if GroundDistance(pos, patch.Position) <= patch.Radius { bestDegen = Math.Max(bestDegen, patch.Degen) }
+                if patch.Degen <= bestDegen || GroundDistance(pos, patch.Position) > patch.Radius { continue }
+                if i >= Enemies.Len && !SkillSeats[i - (int)Enemies.Len].Rival(patch.OwnerNetId) { continue }
+                if !SkillClear(i, patch.Position, pos) { continue }
+                bestDegen = patch.Degen
+                owner = patch.OwnerNetId
             }
             if bestDegen <= 0 { continue }
-            Enemies[i].BurnGroundCarry += (float)bestDegen * deltaSeconds
-            int tick = (int)Enemies[i].BurnGroundCarry
-            if tick > 0 {
-                Enemies[i].BurnGroundCarry -= (float)tick
-                DamageEnemyDirect(world, i, pos, 0, tick, 0, 0, false)
-            }
+            marks : ReadMarks(i)
+            int tick = marks.StepPatch(bestDegen, deltaSeconds)
+            StoreMarks(i, marks)
+            if tick > 0 { PulseMark(world, i, owner, 0, tick) }
         }
     }
 }
@@ -2427,6 +2453,10 @@ HellfeatherSim
 
     StepAreaEffects(QuaxelWorld& world, float deltaSeconds)
     {
+        for -burst : SkillBursts {
+            burst.Elapsed += deltaSeconds
+            if burst.Elapsed >= 0.18 { SkillBursts -= burst }
+        }
         StepFlameRings(world, deltaSeconds)
         StepBurningGrounds(world, deltaSeconds)
         StepEnemyFeedDebuffs(world, deltaSeconds)
@@ -2493,6 +2523,22 @@ HellfeatherSim
         if landed { ShowSwing(world, HellfeatherSwing.Hit, WeaponCategory()) }
     }
 
+    -ShowCrowStrike(QuaxelWorld& world, vec3 burstAt, vec3 aimDir, int active, bool empowered)
+    {
+        vec3 ground = burstAt - vec3(0.0, 0.43, 0.0)
+        // Three crossing diagonal razor-talon slash streaks across the target.
+        vec3 right = vec3(-aimDir.Z, 0.0, aimDir.X)
+        ShowEffect(world, HellfeatherSkillArt.CrowSlashStreak(), burstAt - right * 0.65 + vec3(0.0, 0.35, 0.0), Math.Normalize(right + vec3(0.0, -0.55, 0.0) + aimDir * 0.25))
+        ShowEffect(world, HellfeatherSkillArt.CrowSlashStreak(), burstAt + right * 0.65 + vec3(0.0, 0.35, 0.0), Math.Normalize(right * -1.0 + vec3(0.0, -0.55, 0.0) + aimDir * 0.25))
+        ShowEffect(world, HellfeatherSkillArt.CrowSlashStreak(), burstAt - aimDir * 0.6 + vec3(0.0, 0.1, 0.0), Math.Normalize(aimDir + vec3(0.0, 0.25, 0.0)))
+        // High-speed radial razor-feather shockwave + upward dark feather plume.
+        ShowEffect(world, HellfeatherSkillArt.CrowExplosionRing(active, empowered), ground, vec3(0.0, 1.0, 0.0))
+        ShowEffect(world, HellfeatherSkillArt.CrowPlume(active), burstAt, vec3(0.0, 1.0, 0.0))
+        if empowered {
+            ShowEffect(world, HellfeatherSkillArt.CrowsFeedFeatherBlast(), ground, vec3(0.0, 1.0, 0.0))
+        }
+    }
+
     // Crow Strike: Combo skill that scales with active crows, forces all active
     // crows to immediately strike the target, and triggers a violent razor-feather
     // explosion AoE with crossing talon slashes, radial shockwave and audio.
@@ -2517,7 +2563,8 @@ HellfeatherSim
         }
         // Both snapping and cursor projection obey the same range limit.
         int primary = CrowTarget(origin, probe, hasMouseGround)
-        vec3 center = primary >= 0 ? Enemies[primary].Place.Position | probe
+        HellfeatherSkillBody prey
+        vec3 center = SkillBody(primary, CasterNetId, prey) ? prey.Position | probe
         vec3 aimDir = dir
         if primary >= 0 {
             vec3 toEnemy = vec3(center.X - origin.X, 0.0, center.Z - origin.Z)
@@ -2525,41 +2572,30 @@ HellfeatherSim
         }
         PlayCast(world, HellfeatherAction.CrowStrike, direction, aimDir)
         ShowSound(world, empowered ? HellfeatherSound.FinishCrow | HellfeatherSound.CrowStrike)
-        vec3 ground = vec3(center.X, Terrain.GroundY(center.X, center.Z) + 0.12, center.Z)
         vec3 burstAt = vec3(center.X, Terrain.GroundY(center.X, center.Z) + 0.55, center.Z)
-        // Three crossing diagonal razor-talon slash streaks across the target.
+        ShowCrowStrike(world, burstAt, aimDir, active, empowered)
+        NoteSkillBurst(HellfeatherBodyLook.CrowStrike, CasterNetId, burstAt, aimDir, active + (empowered ? 128 | 0))
         vec3 right = vec3(-aimDir.Z, 0.0, aimDir.X)
-        ShowEffect(world, HellfeatherSkillArt.CrowSlashStreak(), burstAt - right * 0.65 + vec3(0.0, 0.35, 0.0), Math.Normalize(right + vec3(0.0, -0.55, 0.0) + aimDir * 0.25))
-        ShowEffect(world, HellfeatherSkillArt.CrowSlashStreak(), burstAt + right * 0.65 + vec3(0.0, 0.35, 0.0), Math.Normalize(right * -1.0 + vec3(0.0, -0.55, 0.0) + aimDir * 0.25))
-        ShowEffect(world, HellfeatherSkillArt.CrowSlashStreak(), burstAt - aimDir * 0.6 + vec3(0.0, 0.1, 0.0), Math.Normalize(aimDir + vec3(0.0, 0.25, 0.0)))
-        // High-speed radial razor-feather shockwave + upward dark feather plume.
-        ShowEffect(world, HellfeatherSkillArt.CrowExplosionRing(active, empowered), ground, vec3(0.0, 1.0, 0.0))
-        ShowEffect(world, HellfeatherSkillArt.CrowPlume(active), burstAt, vec3(0.0, 1.0, 0.0))
-        if empowered {
-            ShowEffect(world, HellfeatherSkillArt.CrowsFeedFeatherBlast(), ground, vec3(0.0, 1.0, 0.0))
-        }
         // Carve crossing diagonal talon gouges + radial burst into nearby props and debris.
         ApplyWorldBreak(world, HellfeatherBreakTable.MakeCrowSlash(burstAt - right * 0.7 + vec3(0.0, 0.45, 0.0), burstAt + right * 0.7 - vec3(0.0, 0.3, 0.0), right, active, empowered))
         ApplyWorldBreak(world, HellfeatherBreakTable.MakeCrowSlash(burstAt + right * 0.7 + vec3(0.0, 0.45, 0.0), burstAt - right * 0.7 - vec3(0.0, 0.3, 0.0), right * -1.0, active, empowered))
         ApplyWorldBreak(world, HellfeatherBreakTable.MakeCrowBurst(burstAt, active, empowered))
         // Small AoE feather explosion (Crows Feed debuff boosts it by +50%).
         bool landed = false
-        for i : 0; i < Enemies.Len; i++ {
-            if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
-            if GroundDistance(center, Enemies[i].Place.Position) <= (empowered ? 3.1 | 2.4) + Enemies[i].Radius {
-                int dealt = Enemies[i].FeedSeconds > 0.0 ? aoeDmg * 150 / 100 | aoeDmg
+        for i : 0; i < SkillCount(); i++ {
+            HellfeatherSkillBody body
+            if !SkillBody(i, CasterNetId, body) { continue }
+            if GroundDistance(center, body.Position) <= (empowered ? 3.1 | 2.4) + body.Radius && SkillClear(i, origin, center) {
+                int dealt = Fed(i) ? aoeDmg * 150 / 100 | aoeDmg
                 if RuneHit(world, HellfeatherAction.CrowStrike, i, center, dealt, 0, stats.NecroCold, 0, false) {
                     landed = true
-                    if empowered && EnemiesRunHere() && Enemies[i].Health > 0 {
-                        Enemies[i].FeedSeconds = Math.Max(Enemies[i].FeedSeconds, 2.5)
-                        Enemies[i].FeedDegen = Math.Max(Enemies[i].FeedDegen, Math.Max(1, aoeDmg / 8))
-                    }
+                    if empowered && EnemiesRunHere() { MarkForCrows(i, 2.5, Math.Max(1, aoeDmg / 8)) }
                 }
             }
         }
         if landed { ShowSwing(world, HellfeatherSwing.Hit, empowered || active >= 2 ? HellfeatherWeaponCategory.Blunt | HellfeatherWeaponCategory.Sword) }
         // Command every active crow to dive-bomb the target smoothly with a visible dive trail.
-        if primary >= 0 && Enemies[primary].Health > 0 {
+        if SkillBody(primary, CasterNetId, prey) {
             for c : 0; c < Crows.Len; c++ {
                 if Crows[c].OwnerNetId == CasterNetId && !Crows[c].Retreating {
                     vec3 from = Crows[c].Position
@@ -2569,6 +2605,12 @@ HellfeatherSim
                 }
             }
         }
+    }
+
+    -ShowFeedBurst(QuaxelWorld& world, vec3 center)
+    {
+        ShowEffect(world, HellfeatherSkillArt.CrowsFeedFeatherBlast(), center - vec3(0.0, 0.3, 0.0), vec3(0.0, 1.0, 0.0))
+        ShowEffect(world, HellfeatherSkillArt.CrowsFeedFeatherCloud(), center, vec3(0.0, 1.0, 0.0))
     }
 
     // Crows Feed: spends 2 black feathers to trigger a wide explosion of black
@@ -2589,17 +2631,16 @@ HellfeatherSim
         float groundY = Terrain.GroundY(center.X, center.Z)
         center.Y = groundY + 0.55
         // Dark raven-feather explosion: wide shockwave + billowing down + 48 3D voxel feathers.
-        ShowEffect(world, HellfeatherSkillArt.CrowsFeedFeatherBlast(), vec3(center.X, groundY + 0.25, center.Z), vec3(0.0, 1.0, 0.0))
-        ShowEffect(world, HellfeatherSkillArt.CrowsFeedFeatherCloud(), center, vec3(0.0, 1.0, 0.0))
+        ShowFeedBurst(world, center)
+        NoteSkillBurst(HellfeatherBodyLook.CrowsFeed, CasterNetId, center, dir, 0)
         ApplyWorldBreak(world, HellfeatherBreakTable.MakeCrowsFeed(center, radius, power))
         BurstFeathers(world, center)
         // Apply Crows Feed slow + degen + crow damage amp across the large AoE.
-        for i : 0; i < Enemies.Len; i++ {
-            if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
-            if GroundDistance(center, Enemies[i].Place.Position) <= radius + Enemies[i].Radius {
-                Enemies[i].FeedSeconds = Math.Max(Enemies[i].FeedSeconds, seconds)
-                Enemies[i].FeedDegen = Math.Max(Enemies[i].FeedDegen, degen)
-                Enemies[i].Provoked = true
+        for i : 0; i < SkillCount(); i++ {
+            HellfeatherSkillBody body
+            if !SkillBody(i, CasterNetId, body) { continue }
+            if GroundDistance(center, body.Position) <= radius + body.Radius && SkillClear(i, origin, body.Position) {
+                MarkForCrows(i, seconds, degen)
             }
         }
         // Heal all active Necromancy summons (Skeletons & Crows).
@@ -2657,33 +2698,33 @@ HellfeatherSim
                     r++
                     continue
                 }
-                echo : HellfeatherSkillArt.FlameWaveRing()
-                echo.ColorMiddle = 0x7dc7ff
-                echo.ColorEnd = 0x4745ac
-                echo.SpeedMin = 9.5
-                echo.SpeedMax = 10.0
-                echo.Drag = 0.38
                 vec3 feet = FlameRings[r].Origin
                 feet.Y = Terrain.GroundY(feet.X, feet.Z) + 0.1
-                ShowEffect(world, echo, feet, vec3(0.0, 1.0, 0.0))
+                ShowEffect(world, HellfeatherSkillArt.FlameEcho(), feet, vec3(0.0, 1.0, 0.0))
+                NoteSkillBurst(HellfeatherBodyLook.FlameWave, FlameRings[r].OwnerNetId, feet, vec3(0.0, 0.0, 1.0), 1)
             }
             float prev = FlameRings[r].Radius
             FlameRings[r].Radius += FlameRings[r].Speed * deltaSeconds
             ApplyCasterBreak(world, HellfeatherBreakTable.MakeFlameWaveRing(FlameRings[r].Origin, Math.Max(0.0, prev - 0.35), FlameRings[r].Radius, FlameRings[r].Power), FlameRings[r].OwnerNetId, FlameRings[r].ActionSeq)
-            for i : 0; i < Enemies.Len; i++ {
-                if !Enemies[i].Awake || Enemies[i].Health <= 0 || RingAlreadyHit(r, i) { continue }
-                float dist = GroundDistance(FlameRings[r].Origin, Enemies[i].Place.Position)
-                if dist <= FlameRings[r].Radius + Enemies[i].Radius && dist + Enemies[i].Radius >= prev - 0.6 {
-                    if FlameRings[r].HitCount < 32 {
+            uint32 previous = CasterNetId
+            CasterNetId = FlameRings[r].OwnerNetId
+            for i : 0; i < SkillCount(); i++ {
+                HellfeatherSkillBody body
+                if !SkillBody(i, CasterNetId, body) || RingAlreadyHit(r, i) { continue }
+                float dist = GroundDistance(FlameRings[r].Origin, body.Position)
+                if dist <= FlameRings[r].Radius + body.Radius && dist + body.Radius >= prev - 0.6 {
+                    if i >= Enemies.Len {
+                        FlameRings[r].HitSeats |= (uint64)1 << (uint64)(i - (int)Enemies.Len)
+                    } else if FlameRings[r].HitCount < FlameRings[r].HitEnemies.Len {
                         FlameRings[r].HitEnemies[FlameRings[r].HitCount] = i
                         FlameRings[r].HitCount++
                     }
                     mods : FlameRings[r].Supports
                     int fire = FlameRings[r].Damage + mods.Fire
-                    DamageEnemyDirect(world, i, FlameRings[r].Origin, 0, fire, mods.Cold, 0, FlameRings[r].ForceBurn)
-                    RuneImpact(world, mods, Enemies[i].Place.Position, fire, mods.Cold)
+                    SkillHit(world, i, FlameRings[r].Origin, 0, fire, mods.Cold, 0, FlameRings[r].ForceBurn, mods)
                 }
             }
+            CasterNetId = previous
             if FlameRings[r].Radius >= FlameRings[r].MaxRadius {
                 FlameRings -= [r]
                 continue
@@ -2709,6 +2750,8 @@ HellfeatherSim
         ClearArrowShots(world)
         ClearGateArrows(world)
         FlameRings.Clear()
+        SkillBursts.Clear()
+        EndMirroredAreas(world, (uint32)0)
         ClearBurningGrounds(world)
         for patch : Snow { if patch.Effect > 0 { world.StopEffect(patch.Effect) } }
         Snow.Clear()

@@ -10,11 +10,14 @@ HellfeatherCoopMember
     HellfeatherHindrance Hindrance
     float Dazed
     int MaxMana
+    int MoveSpeed = 100
     int Mana
     float ManaRegen
     float AfterburnSeconds
     float AfterburnMaxSeconds
     float AfterburnCarry
+    float WarCrySeconds
+    HellfeatherShieldWall ShieldWall
 
     // Preserve mana, cooldowns and active effects across equipment changes.
     RememberSkills(HellfeatherSim& scratch)
@@ -24,6 +27,8 @@ HellfeatherCoopMember
         scratch.SyncRuneSkills()
         Slots.Known = scratch.Actions.Slots.Known
         MaxMana = scratch.PlayerMaxMana()
+        stats : scratch.Stats()
+        MoveSpeed = stats.MoveSpeed
         Mana = Math.Min(Mana, MaxMana)
     }
 }
@@ -33,13 +38,14 @@ HellfeatherCoopRuns
     -BindFighter(HellfeatherCoopMember& hero, HellfeatherSim& game)
     {
         game.CasterNetId = hero.NetId
+        game.ShieldWall = hero.ShieldWall
         game.Inventory.Items.Equipped = hero.Items.Equipped
         game.Inventory.Items.EquippedMods = hero.Items.EquippedMods
         game.Passives.Tree = hero.Tree
         game.Passives.Level = hero.Level
         game.PlayerPlace.Position = hero.Position
+        game.WarCrySeconds = hero.WarCrySeconds
         game.PlayerHealth = hero.Health
-        if game.Royale.Active { game.Royale.Guard = hero.Guard }
         game.PlayerAfflictions = hero.Afflictions
         game.Hindrance = hero.Hindrance
         game.DazedSeconds = hero.Dazed
@@ -48,10 +54,12 @@ HellfeatherCoopRuns
     -StoreFighter(HellfeatherCoopMember& hero, HellfeatherSim& game)
     {
         hero.Health = game.PlayerHealth
-        if game.Royale.Active { hero.Guard = game.Royale.Guard }
+        hero.ShieldWall = game.ShieldWall
+        game.ShieldWall = HellfeatherShieldWall()
         hero.Afflictions = game.PlayerAfflictions
         hero.Hindrance = game.Hindrance
         hero.Dazed = game.DazedSeconds
+        game.WarCrySeconds = 0.0
         game.CasterNetId = (uint32)0
     }
 
@@ -60,7 +68,8 @@ HellfeatherCoopRuns
         hero :: run.Members[target]
         place : run.Game.PlayerPlace
         BindFighter(hero, run.Game)
-        bool hit = run.Game.HitPlayer(world, enemy)
+        bool blocked = run.Game.ShieldBlocksAttack(world, run.Game.Enemies[enemy].Place.Position, run.Game.Enemies[enemy].Damage)
+        bool hit = !blocked && run.Game.HitPlayer(world, enemy)
         StoreFighter(hero, run.Game)
         run.Game.PlayerPlace = place
         run.Members[target] :: hero
@@ -88,18 +97,21 @@ HellfeatherCoopRuns
         sharedPlace : game.PlayerPlace
         BindFighter(hero, game)
         hero.Slots.Tick(dt)
+        hero.WarCrySeconds = Math.Max(0.0, hero.WarCrySeconds - dt)
         game.StepHindrance(world, dt)
         game.StepPlayerAfflictions(world, dt)
         bool handled = game.PlayerHeld()
         if game.PlayerHealth > 0 {
             action : fresh && !handled ? game.ActionForButtons(cmd) | HellfeatherAction.None
-            bool cast = action == HellfeatherAction.SummonSkeleton || action == HellfeatherAction.SummonCrows || action == HellfeatherAction.CrowsFeed || action == HellfeatherAction.CrowStrike || action == HellfeatherAction.FlameWave || action == HellfeatherAction.Afterburn
-            if cast || game.Skeletons.Len > 0 || game.Crows.Len > 0 || hero.AfterburnSeconds > 0.0 || hero.Mana < hero.MaxMana {
+            bool cast = action == HellfeatherAction.WarCry || action == HellfeatherAction.ShieldWall || action == HellfeatherAction.SummonSkeleton || action == HellfeatherAction.SummonCrows || action == HellfeatherAction.CrowsFeed || action == HellfeatherAction.CrowStrike || action == HellfeatherAction.FlameWave || action == HellfeatherAction.Afterburn
+            if cast || game.ShieldWall.Active || game.Skeletons.Len > 0 || game.Crows.Len > 0 || hero.AfterburnSeconds > 0.0 || hero.Mana < hero.MaxMana {
                 AdvanceSkills(hero, game, world, dt, cmd, cast ? action | HellfeatherAction.None)
             }
             handled = handled || cast
         } else if hero.FallenSeconds == 0.0 {
             game.DropSummons(world, hero.NetId)
+            game.ClearShieldWall(world)
+            hero.WarCrySeconds = 0.0
             game.PlayerAfflictions.Clear(world)
             game.Hindrance.Clear()
             game.DazedSeconds = 0.0
@@ -130,6 +142,11 @@ HellfeatherCoopRuns
         if cast {
             game.SteerByCommand(world, cmd, true)
             game.UseRequested(world, cmd.MoveDirection())
+            if action == HellfeatherAction.WarCry { hero.WarCrySeconds = game.WarCrySeconds }
+            if game.Royale.Active && game.Actions.Slots.Cooldowns[action] > hero.Slots.Cooldowns[action] {
+                hero.Cue = (uint8)HellfeatherCommandBuilder.ArmedButtons(action, hero.Items.Equipped[HellfeatherSlot.MainHand])
+                hero.CueAt = game.CurrentTick
+            }
             kind : HellfeatherAction.Get(action)
             if kind.Item != HellfeatherItems.None { hero.RecordToSend = true }
         }
@@ -246,7 +263,7 @@ HellfeatherCoopRuns
         ev.Speed = speed
         ev.Radius = radius
         ev.MaxRange = reach
-        ev.Damage = Math.Max(1, damage * (100 + run.Members[m].Power) / 100)
+        ev.Damage = Math.Max(1, damage)
         if run.Game.Royale.Active { run.Game.LiftIslandMissile(ev, (float)cmd.AimDistance * 0.01) }
         uint8 [256] buf
         int len = 0
@@ -334,6 +351,7 @@ HellfeatherCoopRuns
         stats : run.Members[m].Items.Stats()
         run.Members[m].Tree.ApplyTo(stats)
         range : stats.Damage()
+        if run.Members[m].WarCrySeconds > 0.0 { range = range.Times(200) }
         int base = Math.Max(1, (range.Min + range.Max) / 2)
         hit.Aim = HellfeatherCommandBuilder.AimDirectionFromYaw(cmd.AimYaw)
         hit.Origin = run.Members[m].Position
@@ -431,7 +449,6 @@ HellfeatherCoopRuns
         hit.Impact.Lightning = stats.LightningDamage
         added += stats.FireDamage + stats.ColdDamage + stats.LightningDamage
         hit.Damage = Math.Max(1, hit.Damage * percent / 100 + added)
-        if run.Game.Royale.Active { hit.Damage = hit.Damage * (100 + run.Members[m].Power) / 100 }
         return true
     }
 }

@@ -1,5 +1,7 @@
 HellfeatherRuneSnow
 {
+    uint32 NetId
+    uint32 OwnerNetId
     vec3 Center
     float Seconds
     int Effect
@@ -16,9 +18,7 @@ HellfeatherSim
         group : Runes.Board.Skill(skill)
         fire += group.Supports.Fire
         cold += group.Supports.Cold
-        if !DamageEnemyDirect(world, enemy, origin, physical, fire, cold, lightning, burn) { return false }
-        RuneImpact(world, group.Supports, Enemies[enemy].Place.Position, fire, cold)
-        return true
+        return SkillHit(world, enemy, origin, physical, fire, cold, lightning, burn, group.Supports)
     }
 
     RuneImpact(QuaxelWorld& world, HellfeatherSupports mods, vec3 at, int fire, int cold)
@@ -30,24 +30,32 @@ HellfeatherSim
         }
     }
 
-    RuneBlast(QuaxelWorld& world, vec3 at, float radius, int fire, int cold)
+    -ShowRuneBlast(QuaxelWorld& world, vec3 at, float radius, bool cold)
     {
         burst : HellfeatherSkillArt.FireballBurst()
         burst.SpawnRadius = radius * 0.7
         burst.Burst = 72
         burst.SpeedMin = 2.5
         burst.SpeedMax = 6.0
-        if cold > 0 {
+        if cold {
             burst.ColorStart = 0xffffff
             burst.ColorMiddle = 0x86e5ff
             burst.ColorEnd = 0x344e88
         }
         ShowEffect(world, burst, at, vec3(0.0, 1.0, 0.0))
+    }
+
+    RuneBlast(QuaxelWorld& world, vec3 at, float radius, int fire, int cold)
+    {
+        ShowRuneBlast(world, at, radius, cold > 0)
         if !EnemiesRunHere() { return }
-        for i : 0; i < Enemies.Len; i++ {
-            if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
-            if (Enemies[i].Place.Position - at).Length() <= radius {
-                DamageEnemyDirect(world, i, at, 0, fire, cold, 0, false)
+        NoteSkillBurst(HellfeatherBodyLook.RuneBlast, CasterNetId, at, vec3(0.0, 0.0, 1.0), cold > 0 ? 1 | 0)
+        HellfeatherSupports none
+        for i : 0; i < SkillCount(); i++ {
+            HellfeatherSkillBody body
+            if !SkillBody(i, CasterNetId, body) { continue }
+            if (body.Position - at).Length() <= radius {
+                SkillHit(world, i, at, 0, fire, cold, 0, false, none)
             }
         }
     }
@@ -56,6 +64,7 @@ HellfeatherSim
     {
         vec3 center = vec3(at.X, Terrain.GroundY(at.X, at.Z) + 0.08, at.Z)
         for patch : Snow {
+            if SkillSeats.Len > 0 && patch.OwnerNetId != CasterNetId { continue }
             if (patch.Center - center).Length() < 1.0 {
                 patch.Seconds = HellfeatherRunes.SnowDuration
                 return
@@ -65,20 +74,12 @@ HellfeatherSim
             if Snow[0].Effect > 0 { world.StopEffect(Snow[0].Effect) }
             Snow -= [0]
         }
-        frost : HellfeatherSkillArt.BurningGroundLook((float)HellfeatherRunes.FrostRadius)
-        frost.ColorStart = 0xe6fcff
-        frost.ColorMiddle = 0x9fe5ff
-        frost.ColorEnd = 0x487aba
-        frost.Flicker = false
-        frost.SpawnRadius = (float)HellfeatherRunes.FrostRadius - 0.1
-        frost.SpeedMax = 0.45
-        frost.LifeMin = 0.9
-        frost.LifeMax = 1.6
-        frost.Gravity = 0.5
         HellfeatherRuneSnow patch
+        patch.NetId = AreaNetId()
+        patch.OwnerNetId = CasterNetId
         patch.Center = center
         patch.Seconds = HellfeatherRunes.SnowDuration
-        patch.Effect = ShowEffect(world, frost, center, vec3(0.0, 1.0, 0.0))
+        patch.Effect = ShowEffect(world, HellfeatherSkillArt.SnowLook(), center, vec3(0.0, 1.0, 0.0))
         Snow += patch
     }
 
@@ -92,10 +93,14 @@ HellfeatherSim
                 continue
             }
             if !EnemiesRunHere() { continue }
-            for i : 0; i < Enemies.Len; i++ {
-                if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
-                if (Enemies[i].Place.Position - patch.Center).Length() <= (float)HellfeatherRunes.FrostRadius {
-                    Enemies[i].Afflictions.SnowSeconds = 0.3
+            for i : 0; i < SkillCount(); i++ {
+                HellfeatherSkillBody body
+                if !SkillBody(i, patch.OwnerNetId, body) { continue }
+                if (body.Position - patch.Center).Length() > (float)HellfeatherRunes.FrostRadius { continue }
+                if i < Enemies.Len { Enemies[i].Afflictions.SnowSeconds = 0.3 }
+                else if SkillClear(i, patch.Center, body.Position) {
+                    SkillSeats[i - (int)Enemies.Len].Snow = 0.3
+                    MarksChanged = true
                 }
             }
         }
@@ -108,12 +113,11 @@ HellfeatherSim
         for i : 0; i < Enemies.Len; i++ {
             if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
             pose : Enemies[i].Place
-            vec3 offset = at - pose.Position
-            if offset.Length() > 4.0 { continue }
-            offset.Y = 0.0
+            vec3 offset = HellfeatherRunes.PullOffset(at, pose.Position)
             float distance = offset.Length()
             if distance < 0.1 { continue }
-            pose.Position = Walk(pose.Position, offset / distance, 6.0, Enemies[i].Radius, Math.Min(delta, distance / 6.0))
+            float speed = HellfeatherRunes.PullSpeed
+            pose.Position = Walk(pose.Position, offset / distance, speed, Enemies[i].Radius, Math.Min(delta, distance / speed))
             PlaceEnemy(world, i, pose)
         }
     }
@@ -154,8 +158,37 @@ HellfeatherSim
     }
 }
 
+HellfeatherSkillArt
+#{
+    QuaxelEffectStyle SnowLook()
+    {
+        frost : BurningGroundLook((float)HellfeatherRunes.FrostRadius)
+        frost.ColorStart = 0xe6fcff
+        frost.ColorMiddle = 0x9fe5ff
+        frost.ColorEnd = 0x487aba
+        frost.Flicker = false
+        frost.SpawnRadius = (float)HellfeatherRunes.FrostRadius - 0.1
+        frost.SpeedMax = 0.45
+        frost.LifeMin = 0.9
+        frost.LifeMax = 1.6
+        frost.Gravity = 0.5
+        return frost
+    }
+}
+
 HellfeatherRunes
 #{
+    #float FirePatchRadius = 4.2
+    #float PullSpeed = 6.0
+
+    vec3 PullOffset(vec3 at, vec3 from)
+    {
+        vec3 offset = at - from
+        if offset.Length() > 4.0 { return vec3(0.0, 0.0, 0.0) }
+        offset.Y = 0.0
+        return offset
+    }
+
     Tend(HellfeatherRuneSkill group, float delta, int& hp, int& maximum, int& extra, float& carry)
     {
         if hp <= 0 { return }

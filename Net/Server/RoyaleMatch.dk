@@ -10,71 +10,16 @@ HellfeatherCoopMember
     float FlightHeight
     int LandingIndex
     uint32 FlightPress
-    bool HasFireball
-
-    // The cursor belongs to this match. The item codec tags each move
-    // with its instance so a late lift can never reach a campaign bag.
-    bool MoveRune(HellfeatherItemAction action)
-    {
-        if !action.MovesRune() || action.Seq != (uint16)(((uint)ItemSeq + (uint)1) & (uint)65535) { return false }
-        ItemSeq = action.Seq
-        if !Board.InBoard(action.A, action.B) { return false }
-        HellfeatherRuneScreen screen
-        screen.Board = Board.Snapshot()
-        screen.Held = Items.Held
-        if !screen.DoAt(action.Kind, action.A, action.B) { return false }
-        Board = screen.Board.Snapshot()
-        Items.ReplaceHeld(screen.Held)
-        Slots.SetKnown(HellfeatherAction.Cleave, Board.PowerOf(HellfeatherAction.Cleave) > 0)
-        Slots.SetKnown(HellfeatherAction.Fireball, Board.PowerOf(HellfeatherAction.Fireball) > 0)
-        return true
-    }
     int Kills
-    int Power
-    int Guard
     float Unlock
     int UnlockChest = -1
     float SwingSeconds
     float ReturnIn
-    float LootSeconds
-    bool RareLoot
-    int LootSource
-    int LootPower
-    int LootGuard
-    int LootHeal
     uint8 Cue
     uint32 CueAt
 
     bool Contesting() { return Active && Place == 0 && Health > 0 }
 
-    AwardChest(bool rare, QuaxelRandom& rng)
-    {
-        AwardTreasure(rare, 0, rng)
-    }
-
-    AwardTreasure(bool rare, int source, QuaxelRandom& rng)
-    {
-        if !HasFireball && Board.GrantFireball() {
-            HasFireball = true
-            Slots.SetKnown(HellfeatherAction.Fireball, true)
-        }
-        RareLoot = rare
-        LootSource = source
-        LootSeconds = 2.4
-        int beforePower = Power
-        int beforeGuard = Guard
-        int beforeHealth = Health
-        int rolls = source == 2 ? 2 | 1
-        for i : 0; i < rolls; i++ {
-            bool weapon = rng.Below(2) == 0
-            Power = Math.Min(60, Power + (rare ? 14 + rng.Below(6) | (weapon ? 6 + rng.Below(5) | 0)))
-            Guard = Math.Min(75, Guard + (rare ? 24 + rng.Below(9) | (weapon ? 0 | 10 + rng.Below(7))))
-            Health = Math.Min(MaxHealth, Health + (rare ? 30 | 12))
-        }
-        LootPower = Power - beforePower
-        LootGuard = Guard - beforeGuard
-        LootHeal = Health - beforeHealth
-    }
 }
 
 HellfeatherCoopRun
@@ -119,13 +64,7 @@ HellfeatherCoopRun
             Game.Royale.Drop = 3
         }
         bool broken = kind == 2 || Game.Royale.DuckHealth == 0
-        for m : Members {
-            if m.NetId != attacker || !m.Contesting() { continue }
-            QuaxelRandom roll = LootRng
-            m.AwardTreasure(broken, kind, roll)
-            LootRng = roll
-            break
-        }
+        AwardTreasure(kind == 1 ? Game.Royale.DuckAt | Game.Royale.DropAt, broken, kind)
         return broken
     }
 
@@ -134,32 +73,32 @@ HellfeatherCoopRun
     bool ClaimChest(QuaxelWorld& world, int m, int chest)
     {
         if chest < 0 || chest >= BattleIsland.ChestCount || Game.Royale.Chests[chest] { return false }
+        if BattleIsland.Rare(chest) && (m < 0 || m >= Members.Len || !Members[m].Contesting()) { return false }
+        vec3 at = Game.Terrain.ChestPosition(chest)
         if !Game.Terrain.OpenIslandChest(world, chest) { return false }
         Game.Royale.Chests[chest] = true
-        if m >= 0 && Members[m].Contesting() {
-            QuaxelRandom roll = LootRng
-            Members[m].AwardChest(BattleIsland.Rare(chest), roll)
-            LootRng = roll
+        // An open gilded chest still has a solid base. Scatter from the
+        // near face used for the unlock, not from inside its collision.
+        if BattleIsland.Rare(chest) {
+            vec3 delta = Members[m].Position - at
+            float distance = Math.Hypot(delta.X, delta.Z)
+            at = at + delta * (1.0 / Math.Max(1.0, distance))
         }
+        AwardTreasure(at, BattleIsland.Rare(chest), 0)
         return true
     }
 
     SettleChests(QuaxelWorld& world, float dt)
     {
-        for broken : Game.BrokenChests {
-            for m : 0; m < Members.Len; m++ {
-                if Members[m].NetId != broken.Source { continue }
-                ClaimChest(world, m, broken.Index)
-                break
-            }
-        }
+        // Even a projectile from a fallen player can spill a wooden chest.
+        for broken : Game.BrokenChests { ClaimChest(world, -1, broken.Index) }
         Game.BrokenChests.Clear()
         for m : 0; m < Members.Len; m++ {
             int chest = -1
             cmd : Members[m].PendingCommand
             // A missing command never contributes time. Preserve progress on
             // a guessed tick so a single packet loss need not cancel a hold.
-        if Members[m].Flight > 0 || (Members[m].Contesting() && cmd.Guessed) { continue }
+            if Members[m].Flight > 0 || (Members[m].Contesting() && cmd.Guessed) { continue }
             if Members[m].Contesting() && cmd.Buttons == (uint16)QuaxelCommandButtons.Interact && Members[m].Velocity.Length() < 0.1 && Members[m].SwingSeconds <= 0.0 && !Members[m].Afflictions.Frozen() && Members[m].Dazed <= 0.0 {
                 chest = Game.ReachableGilded(Members[m].Position)
             }
@@ -178,18 +117,15 @@ HellfeatherCoopRun
     StepStorm(float dt)
     {
         HellfeatherRoyale ring = Game.Royale
-        int damage = Storm.Step(ring, dt)
+        Storm.Step(ring, dt)
     if ring.Phase > 0 { ring.RavenSeconds = Math.Min(HellfeatherRoyale.RavenDuration, ring.RavenSeconds + dt) }
         Game.Royale = ring
         for m : Members {
             if m.Place > 0 { m.ReturnIn = Math.Max(0.0, m.ReturnIn - dt) }
+            bool exposed = ring.Playing() && m.Contesting() && m.Flight == 0
+            m.Afflictions.SetStorm(exposed ? ring.StormDamage(m.Position) | 0)
             if !m.Contesting() { continue }
-            m.LootSeconds = Math.Max(0.0, m.LootSeconds - dt)
             m.SwingSeconds = Math.Max(0.0, m.SwingSeconds - dt)
-            if damage > 0 && Math.Hypot(m.Position.X - Game.Royale.Center.X, m.Position.Z - Game.Royale.Center.Z) >= Game.Royale.Radius {
-                m.Health = Math.Max(0, m.Health - damage)
-                m.Unlock = 0.0
-            }
         }
     }
 
@@ -251,6 +187,7 @@ HellfeatherCoopRun
             rival.Pose.Velocity = m.Velocity
             rival.Pose.Yaw = m.Yaw
             rival.Health = m.Health
+            rival.MaxHealth = m.MaxHealth
             if ServerTick - m.CueAt < (uint32)QuaxelNetConstants.RemoteActionTicks {
                 rival.Buttons = m.Cue
                 rival.Age = (uint8)(ServerTick - m.CueAt)
@@ -271,21 +208,9 @@ HellfeatherCoopRun
             view.Flight = Members[i].Flight
             view.FlightHeight = Members[i].FlightHeight
             view.Kills = Members[i].Kills
-            view.Power = Members[i].Power
-            view.Guard = Members[i].Guard
             view.Unlock = Members[i].Unlock
             view.MaxHealth = Members[i].MaxHealth
             view.Mana = Members[i].Mana
-            view.LootSeconds = Members[i].LootSeconds
-            view.LootPower = Members[i].LootPower
-            view.LootGuard = Members[i].LootGuard
-            view.LootHeal = Members[i].LootHeal
-            view.RareLoot = Members[i].RareLoot
-            view.LootSource = Members[i].LootSource
-            view.HasFireball = Members[i].HasFireball
-            view.RuneSeq = Members[i].ItemSeq
-            view.CleaveCell = Members[i].Board.RuneCell(HellfeatherItems.RuneCleave)
-            view.FireCell = Members[i].Board.RuneCell(HellfeatherItems.RuneFireball)
             if view.Place > 0 { view.Seconds = Members[i].ReturnIn }
             RoyaleRivalsFor(i, view, others)
             QuaxelGameDatagram packet

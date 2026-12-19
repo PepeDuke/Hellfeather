@@ -1,0 +1,199 @@
+// The skill simulation owns cast geometry, movement and timers. A party
+// server lends it the positions of contestants, then resolves the contacts
+// against real members after returning the current caster to the party.
+HellfeatherSkillBody
+{
+    vec3 Position
+    float Radius
+}
+
+HellfeatherSkillSeat
+{
+    uint32 NetId
+    uint32 [4] Friends
+    bool Active
+    vec3 Position
+    HellfeatherSkillDebuffs Marks
+    float Snow
+
+    bool Rival(uint32 source)
+    {
+        if !Active || source == (uint32)0 || NetId == source { return false }
+        for ally : Friends { if ally == source { return false } }
+        return true
+    }
+}
+
+HellfeatherSkillHit
+{
+    uint32 Owner
+    int Seat
+    vec3 Origin
+    int Physical
+    int Fire
+    int Cold
+    int Lightning
+    bool ForceBurn
+    bool Periodic
+    HellfeatherSupports Supports
+}
+
+// Keep fractional damage and ownership on the victim, never on a caster
+// borrowed by another seat. Overlapping pools deal only the strongest tick.
+HellfeatherAfflictions
+{
+    HellfeatherSkillDebuffs Marks
+}
+
+HellfeatherSkillDebuffs
+{
+    float FeedSeconds
+    int FeedDegen
+    float FeedCarry
+    uint32 FeedOwner
+    float BurnCarry
+
+    Feed(uint32 owner, float seconds, int damage)
+    {
+        FeedSeconds = Math.Max(FeedSeconds, seconds)
+        if damage < FeedDegen { return }
+        FeedDegen = damage
+        FeedOwner = owner
+    }
+
+    int StepFeed(float delta)
+    {
+        if FeedSeconds <= 0.0 { return 0 }
+        FeedSeconds = Math.Max(0.0, FeedSeconds - delta)
+        FeedCarry += (float)FeedDegen * delta
+        int tick = (int)FeedCarry
+        FeedCarry -= (float)tick
+        if FeedSeconds <= 0.0 {
+            FeedDegen = 0
+            FeedCarry = 0.0
+        }
+        return tick
+    }
+
+    int StepPatch(int damage, float delta)
+    {
+        BurnCarry += (float)damage * delta
+        int tick = (int)BurnCarry
+        BurnCarry -= (float)tick
+        return tick
+    }
+}
+
+HellfeatherSim
+{
+    HellfeatherSkillSeat [] SkillSeats
+    HellfeatherSkillHit [] SkillHits
+    bool MarksChanged
+
+    // Keep monster indices intact. Island seats occupy the tail, even when
+    // down or in flight, so a diving crow cannot retarget a different seat.
+    -int SkillCount() { return (int)Enemies.Len + (int)SkillSeats.Len }
+
+    -bool SkillBody(int i, uint32 source, HellfeatherSkillBody& body)
+    {
+        if i < 0 { return false }
+        if i < Enemies.Len {
+            if !Enemies[i].Awake || Enemies[i].Health <= 0 { return false }
+            body.Position = Enemies[i].Place.Position
+            body.Radius = Enemies[i].Radius
+            return true
+        }
+        int seat = i - (int)Enemies.Len
+        if seat >= SkillSeats.Len || !SkillSeats[seat].Rival(source) { return false }
+        body.Position = SkillSeats[seat].Position
+        body.Radius = PlayerRadius()
+        return true
+    }
+
+    -bool SkillClear(int i, vec3 origin, vec3 point)
+    {
+        return i < Enemies.Len || LineOpen(origin, point, 0.1)
+    }
+
+    -bool SkillHit(QuaxelWorld& world, int i, vec3 origin, int physical, int fire, int cold, int lightning, bool burn, HellfeatherSupports mods)
+    {
+        if i < 0 { return false }
+        if i < Enemies.Len {
+            if !DamageEnemyDirect(world, i, origin, physical, fire, cold, lightning, burn) { return false }
+            if mods.Explode || mods.Snap { RuneImpact(world, mods, Enemies[i].Place.Position, fire, cold) }
+            return true
+        }
+        HellfeatherSkillBody body
+        if !SkillBody(i, CasterNetId, body) || !SkillClear(i, origin, body.Position) { return false }
+        HellfeatherSkillHit hit
+        hit.Owner = CasterNetId
+        hit.Seat = i - (int)Enemies.Len
+        hit.Origin = origin
+        hit.Physical = physical
+        hit.Fire = fire
+        hit.Cold = cold
+        hit.Lightning = lightning
+        hit.ForceBurn = burn
+        hit.Supports = mods
+        SkillHits += hit
+        return true
+    }
+
+    -bool Fed(int i)
+    {
+        if i < Enemies.Len { return Enemies[i].FeedSeconds > 0.0 }
+        return SkillSeats[i - (int)Enemies.Len].Marks.FeedSeconds > 0.0
+    }
+
+    // Monster marks are also mirrored in actor frames. Keep that layout,
+    // sharing the same application, stacking and pulse rules with players.
+    -HellfeatherSkillDebuffs ReadMarks(int i)
+    {
+        if i >= Enemies.Len { return SkillSeats[i - (int)Enemies.Len].Marks }
+        HellfeatherSkillDebuffs marks
+        marks.FeedSeconds = Enemies[i].FeedSeconds
+        marks.FeedDegen = Enemies[i].FeedDegen
+        marks.FeedCarry = Enemies[i].FeedCarry
+        marks.FeedOwner = Enemies[i].FeedOwner
+        marks.BurnCarry = Enemies[i].BurnGroundCarry
+        return marks
+    }
+
+    -StoreMarks(int i, HellfeatherSkillDebuffs marks)
+    {
+        if i >= Enemies.Len {
+            SkillSeats[i - (int)Enemies.Len].Marks = marks
+            MarksChanged = true
+            return
+        }
+        Enemies[i].FeedSeconds = marks.FeedSeconds
+        Enemies[i].FeedDegen = marks.FeedDegen
+        Enemies[i].FeedCarry = marks.FeedCarry
+        Enemies[i].FeedOwner = marks.FeedOwner
+        Enemies[i].BurnGroundCarry = marks.BurnCarry
+    }
+
+    -MarkForCrows(int i, float seconds, int damage)
+    {
+        if i < Enemies.Len {
+            if Enemies[i].Health <= 0 { return }
+            Enemies[i].Provoked = true
+        }
+        marks : ReadMarks(i)
+        marks.Feed(CasterNetId, seconds, damage)
+        StoreMarks(i, marks)
+    }
+
+    -PulseMark(QuaxelWorld& world, int i, uint32 owner, int physical, int fire)
+    {
+        HellfeatherSkillBody body
+        if !SkillBody(i, owner, body) { return }
+        uint32 previous = CasterNetId
+        CasterNetId = owner
+        HellfeatherSupports none
+        if SkillHit(world, i, body.Position, physical, fire, 0, 0, false, none) && i >= Enemies.Len {
+            SkillHits[SkillHits.Len - 1].Periodic = true
+        }
+        CasterNetId = previous
+    }
+}
