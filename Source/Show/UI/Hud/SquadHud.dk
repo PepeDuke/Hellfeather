@@ -1,0 +1,192 @@
+// The same gem identifies an ally on the chart, in the world and beside
+// their health. A down or disconnected teammate keeps their original color.
+HellfeatherSquad
+#{
+    uint Ink(int colorIndex)
+    {
+        if colorIndex == 1 { return 0xFF66C9FF }
+        if colorIndex == 2 { return 0xFFFF80B9 }
+        if colorIndex == 3 { return 0xFFA3EB62 }
+        if colorIndex == 4 { return 0xFFC29CFF }
+        return 0xFFFFBA42
+    }
+
+    Gem(QuaxelUi& ui, int cx, int cy, int colorIndex)
+    {
+        uint tint = Ink(colorIndex)
+        for i : -3...3 {
+            int w = 3 - Math.Abs(i)
+            ui.OverlayRect(cx - w, cy + i, 1 + w * 2, 1, 0xFF150E15)
+            if w > 0 { ui.OverlayRect(cx - w + 1, cy + i, w * 2 - 1, 1, tint) }
+        }
+        ui.OverlayRect(cx - 1, cy - 1, 2, 1, 0xFFFFF3D0)
+        ui.OverlayRect(cx, cy + 1, 2, 1, 0x66452131)
+    }
+}
+
+HellfeatherAutoMap
+{
+    int LeftEdge() { return ViewX }
+}
+
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    -uint SquadInk(uint32 id)
+    {
+        int i = Squad.Find(id)
+        return i >= 0 ? HellfeatherSquad.Ink(Squad.Members[i].ColorIndex) | HellfeatherFriends.Mint
+    }
+
+    -string SquadName(uint32 id)
+    {
+        for row : Friends.View.Rows {
+            if row.NetId == id && !row.Self && Length(row.Name) > 0 { return row.Name }
+        }
+        string nick = OnlineSquadName(id)
+        return Length(nick) > 0 ? nick | "Hero#" + QuaxelUi.FormatInt((int)id)
+    }
+
+    -DrawSquadHud(QuaxelUi& ui, int wide)
+    {
+        if Friends.Open || Console.Open || WaypointWindow.Open || QuayBoard.Open || Talk.Open { return }
+        if Royale.Active && (Royale.Finished || (Royale.Phase == 0 && !AutoMap.Open)) { return }
+        // Fit beside the map even when panning it toward the health column.
+        int w = Math.Min(104, wide / 2 - 12)
+        if AutoMap.Open { w = Math.Min(w, AutoMap.LeftEdge() - 8) }
+        if w < 68 { return }
+        for i : 0; i < Squad.Count; i++ {
+            mate : Squad.Members[i]
+            bool watching = Royale.Active && Royale.Spectating == mate.NetId
+            string nick = SquadName(mate.NetId)
+            mate.DrawMeter(ui, 4, 21 + i * 21, w, nick, watching)
+        }
+    }
+}
+T{
+    SquadHudDrawsOnlyTeammatesAndMatchesTheirChartColors()
+    {
+        HellfeatherGame game()
+        QuaxelUi ui()
+        game.ConfigureUi(ui)
+        HellfeatherSocialRow stranger
+        stranger.NetId = (uint32)99
+        stranger.Name = "Bystander"
+        game.Friends.View.Rows += stranger
+        game.DrawSquadHud(ui, 480)
+        ui.Layout(960, 540, 0, 0, false)
+        int baseCount = ui.CommandCount
+        for i : 0...3 {
+            HellfeatherSquadMember mate
+            mate.NetId = (uint32)(i + 1)
+            mate.Health = 120 - 40 * i
+            mate.MaxHealth = 120
+            mate.ColorIndex = i + 1
+            mate.Online = true
+            game.Squad.Members[i] = mate
+            game.Squad.Count++
+            T.IsTrue(game.SquadInk(mate.NetId) == HellfeatherSquad.Ink(i + 1))
+            for other : 0; other <= i; other++ {
+                T.IsTrue(game.SquadInk(mate.NetId) != HellfeatherSquad.Ink(other))
+            }
+        }
+        HellfeatherSocialRow known
+        known.NetId = (uint32)3
+        known.Name = "WWWWWWWWWWWWWWWWWWWW"
+        game.Friends.View.Rows += known
+        T.IsTrue(game.SquadName(known.NetId) == known.Name)
+        game.DrawSquadHud(ui, 480)
+        ui.Layout(960, 540, 0, 0, false)
+        T.IsTrue(ui.CommandCount > baseCount)
+        int bars = 0
+        for i : baseCount; i < ui.CommandCount; i++ {
+            cmd : ui.GetCommand(i)
+            T.IsTrue(cmd.X >= 0 && cmd.X + cmd.Width <= 216 && cmd.Y >= 42 && cmd.Y + cmd.Height <= 208)
+            if cmd.Height == 8 && cmd.Color == HellfeatherSquad.Ink(bars + 1) {
+                T.AreEqual(cmd.Width, 192 - bars * 64)
+                bars++
+            }
+        }
+        T.AreEqual(bars, 3)
+        ui.ClearOverlay()
+        game.AutoMap.Open = true
+        game.DrawSquadHud(ui, 200)
+        ui.Layout(960, 540, 0, 0, false)
+        T.AreEqual(ui.CommandCount, baseCount)
+    }
+}
+
+HellfeatherSquadMember
+{
+    int MeterFill(int wide)
+    {
+        if !Online || Health <= 0 || MaxHealth <= 0 { return 0 }
+        return Math.Clamp((int)((long)wide * Health / MaxHealth), 1, wide)
+    }
+
+    string MeterValue()
+    {
+        if !Online { return "Away" }
+        if Health <= 0 { return "Out" }
+        if MaxHealth <= 0 { return "..." }
+        return QuaxelUi.FormatInt(Health) + "/" + QuaxelUi.FormatInt(MaxHealth)
+    }
+
+    DrawMeter(QuaxelUi& ui, int x, int y, int w, string nick, bool watching)
+    {
+        uint ink = HellfeatherSquad.Ink(ColorIndex)
+        uint trim = watching ? ink | 0xFF785032
+        ui.OverlayRect(x + 2, y + 1, w - 2, 19, 0x6B0D090D)
+        ui.OverlayRect(x, y + 1, w, 17, 0xD3140E15)
+        ui.OverlayRect(x + 1, y, w - 2, 1, trim)
+        ui.OverlayRect(x + 1, y + 18, w - 2, 1, 0xFF20151A)
+        ui.OverlayRect(x, y + 1, 1, 17, trim)
+        ui.OverlayRect(x + 1, y + 1, 2, 1, 0xFFFAD185)
+        ui.OverlayRect(x + w - 3, y + 1, 2, 1, 0xFFC08853)
+        HellfeatherSquad.Gem(ui, x + 7, y + 6, ColorIndex)
+        string value = MeterValue()
+        if QuaxelCompactFont.Width(value) > w - 30 { value = QuaxelUi.FormatInt(Health) }
+        int tx = x + w - 4 - QuaxelCompactFont.Width(value)
+        int budget = tx - x - 15
+        if QuaxelCompactFont.Width(nick) > budget {
+            int used = QuaxelCompactFont.Width("..")
+            long n = 0
+            while n < Length(nick) {
+                uint first = 0
+                uint last = 0
+                used += QuaxelCompactFont.Glyph(CodeUnitAt(nick, n), first, last) + 1
+                if used > budget { break }
+                n++
+            }
+            nick = HellfeatherTextEdit.Slice(nick, 0, n) + ".."
+        }
+        int fill = MeterFill(w - 8)
+        ui.OverlayCompactText(x + 12, y + 4, nick, fill > 0 ? 0xFFFFF0D8 | 0xFFC1A6A1)
+        ui.OverlayCompactText(tx, y + 4, value, fill > 0 ? ink | 0xFFC1A6A1)
+        ui.OverlayRect(x + 3, y + 11, w - 6, 6, 0xFF0F0A10)
+        ui.OverlayRect(x + 4, y + 12, w - 8, 4, 0xFF4A3435)
+        if fill > 0 {
+            ui.OverlayRect(x + 4, y + 12, fill, 4, ink)
+            ui.OverlayRect(x + 4, y + 12, fill, 1, 0x68FFF5E7)
+            ui.OverlayRect(x + 4, y + 15, fill, 1, 0x70401329)
+        }
+        for k : 1...3 { ui.OverlayRect(x + 4 + k * (w - 8) / 4, y + 12, 1, 4, 0x77120B12) }
+    }
+}
+T{
+    SquadMeterShowsEveryLivingTeammateAndClearsWhenAway()
+    {
+        HellfeatherSquadMember mate
+        mate.Online = true
+        mate.MaxHealth = 210
+        mate.Health = 1
+        T.AreEqual(mate.MeterFill(96), 1)
+        T.IsTrue(mate.MeterValue() == "1/210")
+        mate.Health = 0
+        T.AreEqual(mate.MeterFill(96), 0)
+        T.IsTrue(mate.MeterValue() == "Out")
+        mate.Health = 140
+        mate.Online = false
+        T.AreEqual(mate.MeterFill(96), 0)
+        T.IsTrue(mate.MeterValue() == "Away")
+    }
+}

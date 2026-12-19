@@ -38,6 +38,7 @@ hold {direction} for 0.3s
 wait until net brflight below 1 max 22s
 wait until net brnearby above 0 max 8s
 wait until net models above 0 max 8s
+check net squad below 1
 wait 0.6s
 net report landed
 wait 1s

@@ -9,6 +9,8 @@ T{
         T.AreEqual((int)BattleIsland.Starts.Len, HellfeatherRoyale.Contestants)
         T.AreEqual((int)(BattleIsland.Starts.Len + BattleIsland.Stores.Len), BattleIsland.ChestCount)
         T.AreEqual((int)BattleIsland.Sites.Len, BattleIsland.LandmarkCount)
+        T.AreEqual((int)BattleIsland.Halls.Len, BattleIsland.HallCount)
+        T.AreEqual(BattleIsland.HallCount, BattleIsland.ChestCount - BattleIsland.FirstRare)
         for i : 0; i < HellfeatherRoyale.Contestants; i++ {
             vec3 p = BattleIsland.Spawn(i)
             T.IsTrue(BattleIsland.OnLand(p.X, p.Z))
@@ -34,6 +36,40 @@ T{
         }
     }
 
+    BattleIslandPatrolsCommitToTheStrikeFrame()
+    {
+        QuaxelWorld world()
+        HellfeatherSim game()
+        game.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(game.PrepareSim(world))
+        vec3 center = BattleIsland.Center()
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.BattleRoyale, center, false))
+        for t : 0; t < 2000 && !game.Terrain.IsReady(center); t++ { T.IsTrue(game.Terrain.Stream(world, center, 100000)) }
+        T.IsTrue(game.Terrain.IsReady(center))
+        for i : 0; i < game.Enemies.Len; i++ {
+            if game.Spawner.Table.Kinds[game.Enemies[i].Kind].Name != "SunScarab" { continue }
+            T.IsTrue(game.Spawner.EnsureModel(world, game.Enemies[i].Kind))
+            for attempt : 0...2 {
+                game.WakeEnemyData(world, i)
+                game.Enemies[i].Place.Position = center
+                game.Enemies[i].Cooldown = 0.0
+                int contacts = 0
+                for step : 0; step < 55; step++ {
+                    float side = step < 6 || attempt == 0 ? 1.0 | (attempt == 1 ? -1.0 | 3.0)
+                    vec3 target = center + vec3(side, 0.0, 0.0)
+                    if game.StepIslandMelee(world, i, target, 1.0 / 60.0) {
+                        T.IsTrue(step >= 20)
+                        contacts++
+                    }
+                    game.AdvanceEnemyPoses(world, 1.0 / 60.0)
+                }
+                T.AreEqual(contacts, attempt == 0 ? 1 | 0)
+            }
+            return
+        }
+        T.IsTrue(false)
+    }
+
     BattleIslandStreamsAllSeatsAndKeepsChestEdits()
     {
         QuaxelWorld world()
@@ -43,10 +79,28 @@ T{
         T.IsTrue(game.TravelTo(world, HellfeatherRealm.BattleRoyale, BattleIsland.Center(), false))
         T.AreEqual((int)game.Enemies.Len, 40)
         int unique = 0
+        int [5] guardians
+        int [5] wildlife
+        string [] creatures = {"SunScarab", "SlagTick", "ReedSkipper", "PotHermit", "PineMoth"}
         for enemy : game.Enemies {
-            if game.Spawner.Table.Kinds[enemy.Kind].Rank == HellfeatherEnemyRank.Unique { unique++ }
+            kind : game.Spawner.Table.Kinds[enemy.Kind]
+            int zone = BattleIsland.ZoneAt(enemy.Home.X, enemy.Home.Z)
+            if kind.Rank == HellfeatherEnemyRank.Unique {
+                T.IsTrue(HellfeatherIslandBoss.IsBoss(enemy.Move))
+                T.IsTrue(kind.Model == "Assets/" + kind.Name + ".qvox")
+                T.IsTrue(Length(kind.StandIn) == 0)
+                T.IsTrue(BattleIsland.Apart(enemy.Home, BattleIsland.ZoneCenter(zone)) < 0.1)
+                T.AreEqual(enemy.Move.Value, HellfeatherMove.Solwarden.Value + zone)
+                guardians[zone]++
+                unique++
+            }
+            if kind.Name == creatures[zone] { wildlife[zone]++ }
         }
         T.AreEqual(unique, BattleIsland.ZoneCount)
+        for zone : 0; zone < BattleIsland.ZoneCount; zone++ {
+            T.AreEqual(guardians[zone], 1)
+            T.AreEqual(wildlife[zone], 5)
+        }
         for i : 0; i < HellfeatherRoyale.Contestants; i++ {
             game.Terrain.AddServerView(BattleIsland.Spawn(i))
         }
@@ -56,7 +110,14 @@ T{
             T.IsTrue(game.Terrain.Stream(world, p, 0))
         }
         float radius = game.PlayerRadius()
-        for enemy : game.Enemies { T.IsFalse(game.Terrain.CircleBlocked(enemy.Home.X, enemy.Home.Z, enemy.Radius)) }
+        for enemy : game.Enemies {
+            bool blocked = game.Terrain.CircleBlocked(enemy.Home.X, enemy.Home.Z, enemy.Radius)
+            if blocked {
+                vec3 local = enemy.Home - BattleIsland.Center()
+                Print("Blocked home for " + game.Spawner.Table.Kinds[enemy.Kind].Name + " near " + QuaxelUi.FormatInt((int)local.X) + ", " + QuaxelUi.FormatInt((int)local.Z))
+            }
+            T.IsFalse(blocked)
+        }
         for i : 0; i < HellfeatherRoyale.Contestants; i++ {
             vec3 p = BattleIsland.Spawn(i)
             T.IsTrue(game.Terrain.IsReady(p))
@@ -80,6 +141,47 @@ T{
                 if !BattleIsland.Rare(i) || game.ReachableGilded(at) == i { approaches++ }
             }
             T.IsTrue(approaches >= 3)
+            if !BattleIsland.InHall(p.X, p.Z) {
+                // Every outdoor cache belongs to a cargo, camp or relief
+                // site. A chest on its own in the open is a placement bug.
+                T.IsFalse(BattleIsland.Rare(i))
+                int nearby = 0
+                for j : BattleIsland.ChestCount + BattleIsland.FallCount; j < game.Terrain.Island.FirstRoom; j++ {
+                    if BattleIsland.Apart(p, game.Terrain.PlacementPosition(j)) <= 5.25 { nearby++ }
+                }
+                T.IsTrue(nearby >= 2)
+            }
+        }
+        // The halls are solid cover with open routes from the porch through
+        // both flanks. Every sealed chest has a matching breakable cache.
+        for i : 0; i < BattleIsland.HallCount; i++ {
+            vec3 p = BattleIsland.World(BattleIsland.Halls[i])
+            T.IsTrue(game.LineOpen(p, p + vec3(0.0, 0.0, 5.75), radius))
+            if i % 2 == 1 { T.IsTrue(game.LineOpen(p, p - vec3(0.0, 0.0, 5.0), radius)) }
+            for side : 0...1 {
+                float sign = side == 0 ? -1.0 | 1.0
+                vec3 exit = p + vec3(sign * 6.0, 0.0, 0.0)
+                T.IsTrue(game.LineOpen(p + vec3(sign * 3.5, 0.0, 0.0), exit, radius))
+                // Use the ordinary walker to find a way around the two
+                // intact chests, without breaking either of them first.
+                vec3 walker = p
+                for n : 0...3 {
+                    if game.LineOpen(walker, exit, radius) { break }
+                    vec3 step = walker
+                    T.IsTrue(game.PlanStep(walker, exit, radius, 0.0, HellfeatherPathScratch.Span, HellfeatherPathScratch.MaxExpanded, step))
+                    T.IsTrue(game.LineOpen(walker, step, radius))
+                    walker = step
+                }
+                T.IsTrue(game.LineOpen(walker, exit, radius))
+                T.IsTrue(game.Terrain.CircleBlocked(p.X + sign * 3.0, p.Z + 3.75, radius))
+                int chest = (side == 0 ? HellfeatherRoyale.Contestants | BattleIsland.FirstRare) + i
+                vec3 box = BattleIsland.Chest(chest)
+                vec3 local = box - BattleIsland.Center()
+                T.AreEqual(BattleIsland.HallAt(local.X, local.Z), i)
+                vec3 approach = box + Math.Normalize(p - box) * 1.6
+                T.IsTrue(game.LineOpen(p, approach, radius))
+                if BattleIsland.Rare(chest) { T.AreEqual(game.ReachableGilded(approach), chest) }
+            }
         }
         // The major sites that the map advertises must actually be present.
         for i : 0; i < BattleIsland.LandmarkCount; i++ {
@@ -162,5 +264,117 @@ T{
         T.IsTrue(game.TravelTo(world, HellfeatherRealm.BattleRoyale, far, false))
         T.IsTrue(game.Terrain.CircleBlocked(broken.X, broken.Z, radius))
         T.AreEqual((int)game.Enemies.Len, 40)
+    }
+}
+
+BattleIsland
+#{
+    -int SurveyHeight(vec2 p)
+    {
+        return Elevation(p.X, p.Y, Math.Hypot(p.X, p.Y))
+    }
+}
+T{
+    BattleIslandHallsAreLevelThroughTheirEntrances()
+    {
+        for i : 0; i < HallCount; i++ {
+            vec2 p = Halls[i]
+            int base = SurveyHeight(p)
+            for u : -11...11 | v : -9...11 {
+                vec2 at = p + vec2((float)u * 0.5, (float)v * 0.5)
+                T.AreEqual(SurveyHeight(at), base)
+                T.AreEqual(District(at.X, at.Y), i / 4)
+                T.IsFalse(ShoreWet(at.X, at.Y))
+            }
+        }
+        vec3 center = Center()
+        for i : 0; i < ChestCount; i++ {
+            vec3 p = Chest(i)
+            T.IsFalse(ShoreWet(p.X - center.X, p.Z - center.Z))
+            T.IsFalse(Lava(p.X, p.Z))
+        }
+    }
+
+    BattleIslandRoutesAndLandingsAvoidTheHazards()
+    {
+        for i : 0; i < Starts.Len; i++ {
+            vec3 p = Spawn(i)
+            T.IsFalse(Wading(p.X, p.Z))
+            T.IsFalse(Lava(p.X, p.Z))
+        }
+        int pools = 0
+        int hot = 0
+        int bridges = 0
+        vec3 center = Center()
+        for u : -95...95 | v : -95...95 {
+            float x = center.X + (float)u
+            float z = center.Z + (float)v
+            if !OnLand(x, z) { continue }
+            bool wet = Wading(x, z)
+            bool molten = Lava(x, z)
+            if wet || molten {
+                T.AreEqual(ZoneAt(x, z), wet ? 2 | 1)
+                T.IsFalse(OnRoad(x, z))
+                if wet { pools++ } else { hot++ }
+            }
+            if OnRoad(x, z) && ZoneAt(x, z) == 2 { bridges++ }
+        }
+        T.IsTrue(pools > 500 && hot > 25 && bridges > 200)
+    }
+
+    BattleIslandCraterAndBothChannelsMeetMagma()
+    {
+        for i : 0; i < VentCount; i++ {
+            vec3 vent = Vent(i)
+            vec3 spill = Fissure(i)
+            vec3 end = FissureEnd(i)
+            T.IsTrue(Lava(vent.X, vent.Z))
+            T.IsTrue(Lava(spill.X, spill.Z))
+            T.IsTrue(Lava(end.X, end.Z))
+            T.IsTrue(vent.Y > end.Y + 1.0)
+            T.AreEqual(SurveyHeight(Craters[i]), (int)Math.Round(vent.Y / QuaxelTerrain.Cell))
+        }
+    }
+
+    BattleIslandFireballsLeaveLiquidAndDeckHeightsIntact()
+    {
+        QuaxelWorld world()
+        HellfeatherSim game()
+        game.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(game.PrepareSim(world))
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.BattleRoyale, Center(), false))
+        for s : HellfeatherSurface.IslandFixed {
+            QuaxelDestructibleMaterial profile = game.Terrain.MaterialOfTerrain(s, QuaxelTerrainKind.Open)
+            T.IsTrue(profile.Indestructible)
+        }
+        QuaxelDestructibleMaterial earth = game.Terrain.MaterialOfTerrain(HellfeatherSurface.Silt, QuaxelTerrainKind.Open)
+        T.IsFalse(earth.Indestructible)
+
+        // Use the real terrain carver on the caldera, a raft of duckweed
+        // and a landing. The last two also exercise IDs above 63.
+        game.Terrain.ForceRadius = 0
+        for i : 0...2 {
+            vec3 p = Vent(0)
+            int kind = HellfeatherSurface.Magma
+            if i == 1 {
+                kind = HellfeatherSurface.Duckweed
+                p = World(vec2(72.0, 9.0))
+                for u : -8...8 | v : -8...8 {
+                    vec3 at = World(vec2(72.0 + (float)u * 0.5, 9.0 + (float)v * 0.5))
+                    if SurfaceAt(at.X, at.Z) == kind { p = at }
+                }
+            }
+            if i == 2 {
+                kind = HellfeatherSurface.Timber
+                p = World(FieldStores[14] + vec2(0.0, 1.125))
+            }
+            T.IsTrue(game.Terrain.Stream(world, p, 0))
+            T.AreEqual(game.Terrain.SurfaceAt(p.X, p.Z), kind)
+            p.Y = game.Terrain.TerrainHeightAt(p.X, p.Z)
+            QuaxelBreakRequest blast = HellfeatherBreakTable.MakeFireballImpact(p, 100, false)
+            game.ApplyWorldBreak(world, blast)
+            T.AreEqual(game.Terrain.SurfaceAt(p.X, p.Z), kind)
+            T.AreEqual(game.Terrain.TerrainHeightAt(p.X, p.Z), p.Y)
+        }
     }
 }

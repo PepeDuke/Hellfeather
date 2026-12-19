@@ -1,0 +1,145 @@
+// The membership frozen at admission, shared by private chat and the map.
+// A dead player still has a seat. A disconnected player keeps only its color
+// reserved so other teammates never change colors mid-match.
+HellfeatherCoopRun
+{
+    bool SameSide(int a, int b)
+    {
+        return !Game.Royale.Active || a == b || Members[b].SameTeam(Members[a].Team)
+    }
+
+    -bool SquadPacketFor(int seat, QuaxelGameDatagram& packet)
+    {
+        if !Members[seat].Active || Members[seat].Bot { return false }
+        if Game.Royale.Active && Members[seat].Team <= 0 { return false }
+        HellfeatherSquad squad
+        int color = 0
+        for i : 0; i < Members.Len && color < HellfeatherCoopRuns.MaxPartyMembers; i++ {
+            if Members[i].Bot || !SameSide(seat, i) { continue }
+            if squad.Count == squad.Members.Len { break }
+            int slot = color
+            color++
+            if i == seat || !Members[i].Active { continue }
+            HellfeatherSquadMember mate
+            mate.NetId = Members[i].NetId
+            mate.Position = Members[i].Position
+            mate.MaxHealth = Math.Max(1, Members[i].MaxHealth)
+            mate.Health = Math.Clamp(Members[i].Health, 0, mate.MaxHealth)
+            mate.ColorIndex = slot
+            mate.Online = true
+            squad.Members[squad.Count] = mate
+            squad.Count++
+        }
+        // Keep sending an empty snapshot when the last teammate leaves.
+        return HellfeatherActorView.WriteSquad(HellfeatherActorView.PartyStream(InstanceId), ServerTick, squad, packet)
+    }
+
+    // Same cadence as actor frames, but teammate positions are independent
+    // of camera focus, distance, landing state and line of sight.
+    SendMemberViews(QuaxelNetServer& server, double nowSec, QuaxelPacketOutbox& outbox)
+    {
+        if Game.Royale.Active { SendRoyaleViews(server, nowSec, outbox) }
+        if Members.Len < 2 { return }
+        for i : 0; i < Members.Len; i++ {
+            QuaxelGameDatagram packet
+            if SquadPacketFor(i, packet) {
+                server.SendGameUdp(Members[i].ClientId, packet, nowSec, outbox)
+            }
+        }
+    }
+}
+T{
+    SquadPacketsShowOnlyAlliesAcrossTheIslandAndKeepTheirColors()
+    {
+        HellfeatherCoopRun run
+        run.Game.Royale.Active = true
+        run.InstanceId = (uint64)1073741825
+        run.ServerTick = (uint32)41
+        // Interleave five allies, a duo, two solos and a bot. Seat 4 watches
+        // after elimination. Seat 8 is still on the raven across the island.
+        for i : 0; i < 10; i++ {
+            HellfeatherCoopMember m
+            m.Active = true
+            m.NetId = (uint32)(71 + i)
+            m.Bot = i == 9
+            if i % 2 == 0 { m.Team = 21 }
+            if i == 5 || i == 7 { m.Team = 32 }
+            m.Position = BattleIsland.Center() + vec3((float)(i * 20 - 80), 0.0, 0.0)
+            m.MaxHealth = 120 + i
+            m.Health = i == 4 ? 0 | 30 + i
+            if i == 8 { m.Flight = 1 }
+            run.Members += ::m
+        }
+        uint32 stream = HellfeatherActorView.PartyStream(run.InstanceId)
+        QuaxelGameDatagram packet
+        T.IsFalse(run.SquadPacketFor(1, packet))
+        T.IsFalse(run.SquadPacketFor(3, packet))
+        T.IsFalse(run.SquadPacketFor(9, packet))
+        for seat : 0; seat < 10; seat += 2 {
+            HellfeatherSquad received
+            T.IsTrue(run.SquadPacketFor(seat, packet))
+            T.IsTrue(HellfeatherActorView.ReadSquad(packet, stream, run.Members[seat].NetId, received))
+            T.AreEqual(received.Tick, run.ServerTick)
+            T.AreEqual(received.Count, 4)
+            for i : 0; i < 10; i++ {
+                int index = received.Find(run.Members[i].NetId)
+                if i == seat || i % 2 != 0 { T.AreEqual(index, -1) }
+                else {
+                    T.IsTrue(index >= 0)
+                    mate : received.Members[index]
+                    T.IsTrue(mate.Online)
+                    T.AreEqual(mate.ColorIndex, i / 2)
+                    T.AreEqual(mate.Health, run.Members[i].Health)
+                    T.AreEqual(mate.MaxHealth, run.Members[i].MaxHealth)
+                    T.IsTrue(mate.Position (0.01)== run.Members[i].Position)
+                }
+            }
+        }
+        HellfeatherSquad duo
+        T.IsTrue(run.SquadPacketFor(7, packet))
+        T.IsTrue(HellfeatherActorView.ReadSquad(packet, stream, run.Members[7].NetId, duo))
+        T.AreEqual(duo.Count, 1)
+        T.AreEqual(duo.Members[0].NetId, run.Members[5].NetId)
+        run.Members[5].Active = false
+        run.ServerTick++
+        T.IsFalse(run.SquadPacketFor(5, packet))
+        T.IsTrue(run.SquadPacketFor(7, packet))
+        T.IsTrue(HellfeatherActorView.ReadSquad(packet, stream, run.Members[7].NetId, duo))
+        T.AreEqual(duo.Count, 0)
+    }
+
+    SquadPacketsFollowCoopRespawnsAndDepartures()
+    {
+        HellfeatherCoopRun run
+        run.InstanceId = (uint64)127
+        run.ServerTick = (uint32)71
+        for i : 0; i < 3; i++ {
+            HellfeatherCoopMember m
+            m.Active = true
+            m.NetId = (uint32)(91 + i)
+            m.Health = i == 2 ? 0 | 55
+            run.Members += ::m
+        }
+        uint32 stream = HellfeatherActorView.PartyStream(run.InstanceId)
+        QuaxelGameDatagram packet
+        HellfeatherSquad received
+        T.IsTrue(run.SquadPacketFor(1, packet))
+        T.IsTrue(HellfeatherActorView.ReadSquad(packet, stream, run.Members[1].NetId, received))
+        T.AreEqual(received.Count, 2)
+        T.AreEqual(received.Members[1].ColorIndex, 2)
+        T.AreEqual(received.Members[1].Health, 0)
+        run.Members[0].Active = false
+        run.Members[2].Health = 100
+        run.ServerTick++
+        T.IsTrue(run.SquadPacketFor(1, packet))
+        T.IsTrue(HellfeatherActorView.ReadSquad(packet, stream, run.Members[1].NetId, received))
+        T.AreEqual(received.Count, 1)
+        T.AreEqual(received.Members[0].ColorIndex, 2)
+        T.AreEqual(received.Members[0].Health, 100)
+        run.Members[2].Active = false
+        run.ServerTick++
+        T.IsTrue(run.SquadPacketFor(1, packet))
+        T.IsTrue(HellfeatherActorView.ReadSquad(packet, stream, run.Members[1].NetId, received))
+        T.AreEqual(received.Count, 0)
+    }
+}

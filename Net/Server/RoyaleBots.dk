@@ -76,6 +76,7 @@ HellfeatherRoyaleBot
     -float DashIn
     -vec3 Walk
     -vec3 Aim
+    -float AimRange
     -HellfeatherAction Action
     -bool Holding
     -bool Tap
@@ -105,6 +106,7 @@ HellfeatherRoyaleBot
     -float CheckCoverIn
     -float HideFor
     -float FallBackFor
+    -bool [20] HallOpen
     -vec3 Waypoint
     -vec3 PathGoal
     -float ReplanIn
@@ -112,6 +114,11 @@ HellfeatherRoyaleBot
     QuaxelPlayerCommand Command(uint32 tick, HellfeatherItems weapon)
     {
         HellfeatherIntent intent
+        if Action == HellfeatherAction.Fireball {
+            intent.TerrainAim = true
+            intent.HasCursorGround = true
+            intent.CursorGround = Aim * AimRange
+        }
         uint16 buttons = (Holding || Tap) ? (uint16)QuaxelCommandButtons.Interact | HellfeatherCommandBuilder.ArmedButtons(Action, weapon)
         float range = HellfeatherCommandBuilder.AimMeters(Action, intent)
         Tap = false
@@ -147,13 +154,28 @@ HellfeatherRoyaleBot
         Tap = reach < delta.Length() + 4.0 + (1.0 - Boldness) * 4.0
     }
 
+    // Doors can give a straight shot into a room before the camera reveals
+    // its contents. Keep the same cutaway and porch hysteresis as a player.
+    -ObserveRoofs(HellfeatherSim& game, vec3 at)
+    {
+        int first = game.Terrain.Island.FirstRoom
+        if first < 0 { return }
+        for i : 0; i < HallOpen.Len; i++ {
+            vec3 center = game.Terrain.PlacementPosition(first + i)
+            HallOpen[i] = BattleIsland.RoofOpen(at, center, HallOpen[i])
+        }
+    }
+
     // Isometric camera, so no facing cone. Use the inscribed 10 m circle of
     // the same view as the player, with a stricter ground and cover check.
     -bool Visible(HellfeatherSim& game, QuaxelWorld& world, vec3 at, vec3 point)
     {
+        vec3 local = point - BattleIsland.Center()
+        int hall = BattleIsland.HallAt(local.X, local.Z)
+        if hall >= 0 && !HallOpen[hall] { return false }
         if !game.LineOpen(at, point, HellfeatherRoyale.SightRadius) { return false }
-        vec3 eye = vec3(0.0, 0.7, 0.0)
-        return !game.ProjectileHitsPlacement(world, at + eye, point + eye, 0.05)
+        vec3 eye = vec3(0.0, HellfeatherMissile.LaunchOffset, 0.0)
+        return !game.IslandShotBlocked(world, at + eye, point + eye, 0.1)
     }
 
     -Consider(HellfeatherCoopRun& run, QuaxelWorld& world, vec3 at, HellfeatherPartyTarget rival, HellfeatherSighting& best)
@@ -180,6 +202,7 @@ HellfeatherRoyaleBot
 
     -HellfeatherSighting Look(HellfeatherCoopRun& run, QuaxelWorld& world, int m, vec3 at)
     {
+        ObserveRoofs(run.Game, at)
         HellfeatherSighting best
         int seats = (int)run.Members.Len
         uint32 source = run.Members[m].NetId
@@ -230,7 +253,10 @@ HellfeatherRoyaleBot
             if !shot.Active || shot.OwnerNetId == run.Members[m].NetId { continue }
             if run.AlliedSource(m, shot.OwnerNetId) { continue }
             float d = Offset(at, shot.Position).Length()
-            if d >= range || !Visible(run.Game, world, at, shot.Position) { continue }
+            // A missile is already at its flight height. Don't raise its
+            // apparent position a second time when checking the sightline.
+            vec3 below = shot.Position - vec3(0.0, HellfeatherMissile.LaunchOffset, 0.0)
+            if d >= range || !Visible(run.Game, world, at, below) { continue }
             nearest = i
             range = d
         }
@@ -372,6 +398,9 @@ HellfeatherRoyaleBot
                 Action = HellfeatherAction.Cleave
             } else if cast {
                 Action = HellfeatherAction.Fireball
+                // Aim at the observed lead, with the same ground cursor as
+                // a person. The launch step alone decides the pitch.
+                AimRange = aim.Length()
             } else if melee && axe {
                 Action = HellfeatherAction.Attack
             }
@@ -508,7 +537,8 @@ HellfeatherRoyaleBot
         float until = run.Game.Royale.Seconds
         float outside = Offset(center, at).Length() - radius
         float gap = Offset(next, at).Length() - run.Game.Royale.NextRadius
-        float speed = Math.Max(1.0, run.Members[m].BotMove.MaxSpeed)
+        float pace = run.Members[m].Afflictions.MovePace() * (float)(100 - run.Members[m].Hindrance.SlowNow()) / 100.0
+        float speed = Math.Max(1.0, run.Members[m].BotMove.MaxSpeed * pace)
         bool moving = run.Game.Royale.Closing
         bool small = radius < 6.0
         vec3 safe = small ? center | next
@@ -518,13 +548,16 @@ HellfeatherRoyaleBot
         seen : Look(run, world, m, at)
         bool fighting = Track(seen, dt)
         WatchShots(run, world, m, at, dt)
+        bool boss = WatchBoss(run.Game, world, at, dt)
         bool falling = WatchFalls(run.Game, world, at, dt)
+        bool hot = BattleIsland.Lava(at.X, at.Z)
+        bool blast = WatchMagma(run.Game, at, dt)
         // Take an opening for the first rune or a quick heal. Don't begin
         // a long unlock in a fight, but finish one if a rival is still far.
         int chest = -1
         bool prize = false
         vec3 point
-        if !rush && !falling && HideFor <= 0.0 && FallBackFor <= 0.0 {
+        if !rush && !falling && !boss && !hot && !blast && HideFor <= 0.0 && FallBackFor <= 0.0 {
             bool need = hurt || !run.Members[m].Slots.Known[HellfeatherAction.Fireball]
             bool unlocking = run.Members[m].Unlock > 0.65
             if !fighting {
@@ -573,23 +606,26 @@ HellfeatherRoyaleBot
             }
         }
         if EvadeFor > 0.0 && !Holding { goal = at + Evade * 2.0 }
-        if rush { goal = safe }
+        if rush && !blast { goal = safe }
         vec3 before = Walk
         Walk = Route(run.Game, at, goal)
         if !rush && Walk.Length() > 0.0 && Offset(center, at + Walk * 1.1).Length() > radius {
             Walk = Route(run.Game, at, safe)
         }
+        Walk = SkirtHazards(run.Game, at, Walk, hot, rush)
         if !fighting && !Holding && Action == HellfeatherAction.None && Walk.Length() > 0.0 { Aim = Walk }
 
         // Dash along an established stride only. The normal server gate
         // still checks the mark, edge of the press, and actual ready tick.
-        bool escape = (rush && Offset(at, safe).Length() > 4.5) || (hurt && seen.Close > 0)
+        bool escape = hot || blast || boss || (rush && Offset(at, safe).Length() > 4.5) || (hurt && seen.Close > 0)
         bool charge = fighting && chest < 0 && !hurt && !rush && FallBackFor <= 0.0 && Boldness > 0.76 && Offset(at, Tracked).Dot(Walk) > 5.0
         if (!escape && !charge) || DashIn > 0.0 || Holding || Action != HellfeatherAction.None { return }
         if before.Dot(Walk) < 0.9 || run.Members[m].Velocity.Dot(Walk) < speed * 0.7 { return }
         if !run.Members[m].TitheMark || run.Members[m].Afflictions.Hobbled() || run.Members[m].Hindrance.Rooted() { return }
         vec3 end = at + Walk * (HellfeatherDash.Speed * HellfeatherDash.Duration)
         if Offset(center, end).Length() > radius + Math.Max(0.0, outside) { return }
+        if BattleIsland.Lava(end.X, end.Z) { return }
+        if MarkedVent >= 0 && SawMarkFor >= 0.25 && Offset(end, run.Game.Royale.Magma[MarkedVent].Target).Length() < HellfeatherMagma.Radius { return }
         if !run.Game.LineOpen(at, end, run.Game.PlayerRadius()) { return }
         Aim = Walk
         Action = HellfeatherAction.Dash

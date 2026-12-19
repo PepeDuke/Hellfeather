@@ -1,0 +1,123 @@
+// Private teammate snapshots travel separately from the local actor window.
+// Membership and health come from the server. Nothing here spawns a remote
+// avatar or grants interest in a distant enemy.
+HellfeatherSquadMember
+{
+    uint32 NetId
+    vec3 Position
+    int Health
+    int MaxHealth
+    int ColorIndex
+    bool Online
+}
+
+HellfeatherSquad
+{
+    int Count
+    HellfeatherSquadMember [4] Members
+    uint32 Tick
+    uint32 Stream
+
+    int Find(uint32 id)
+    {
+        for i : 0; i < Count; i++ { if Members[i].NetId == id { return i } }
+        return -1
+    }
+}
+
+HellfeatherActorView
+#{
+    #int Teammates = 4
+
+    bool WriteSquad(uint32 stream, uint32 tick, HellfeatherSquad& squad, QuaxelGameDatagram& packet)
+    {
+        if squad.Count < 0 || squad.Count > squad.Members.Len { return false }
+        QuaxelPacketWriter w
+        w.WriteU8((uint8)Version)
+        w.WriteU8((uint8)Teammates)
+        w.WriteU32(stream)
+        w.WriteU32(tick)
+        w.WriteU8((uint8)squad.Count)
+        for i : 0; i < squad.Count; i++ {
+            mate : squad.Members[i]
+            w.WriteU32(mate.NetId)
+            w.WriteU8((uint8)(mate.ColorIndex + (mate.Online ? 8 | 0)))
+            WriteSpot(w, mate.Position)
+            w.WriteI32(mate.Health)
+            w.WriteI32(mate.MaxHealth)
+        }
+        // Put appends. A reused output must contain only this recipient's view.
+        packet.Length = 0
+        packet.Kind = QuaxelPacketKind.GameState
+        return !w.Overflow && packet.Put(w.Data, w.Length)
+    }
+
+    bool ReadSquad(QuaxelGameDatagram& packet, uint32 stream, uint32 selfId, HellfeatherSquad& squad)
+    {
+        QuaxelPacketReader r
+        r.Begin(packet.Length)
+        if r.ReadU8(packet.Data) != (uint8)Version || r.ReadU8(packet.Data) != (uint8)Teammates { return false }
+        HellfeatherSquad next
+        next.Stream = r.ReadU32(packet.Data)
+        next.Tick = r.ReadU32(packet.Data)
+        if next.Stream != stream || (squad.Stream == stream && next.Tick <= squad.Tick) { return false }
+        int count = (int)r.ReadU8(packet.Data)
+        if count > next.Members.Len { return false }
+        int used = 0
+        for i : 0; i < count; i++ {
+            HellfeatherSquadMember mate
+            mate.NetId = r.ReadU32(packet.Data)
+            int flags = (int)r.ReadU8(packet.Data)
+            mate.ColorIndex = flags & 7
+            mate.Online = (flags & 8) != 0
+            int bit = 1 << mate.ColorIndex
+            if flags > 15 || mate.ColorIndex > 4 || (used & bit) != 0 { return false }
+            used |= bit
+            if mate.NetId == selfId || mate.NetId == (uint32)0 || next.Find(mate.NetId) >= 0 { return false }
+            mate.Position = ReadSpot(r, packet.Data)
+            mate.Health = r.ReadI32(packet.Data)
+            mate.MaxHealth = r.ReadI32(packet.Data)
+            if mate.MaxHealth < 1 || mate.Health < 0 || mate.Health > mate.MaxHealth { return false }
+            next.Members[i] = mate
+            next.Count++
+        }
+        if r.Failed || r.Cursor != packet.Length { return false }
+        squad = next
+        return true
+    }
+}
+T{
+    TeammatesAreCompleteOrderedAndScopedToThisInstance()
+    {
+        HellfeatherSquad squad
+        squad.Count = 4
+        for i : 0; i < squad.Count; i++ {
+            squad.Members[i].NetId = (uint32)(i + 11)
+            squad.Members[i].ColorIndex = i + 1
+            squad.Members[i].Online = true
+            squad.Members[i].Position = BattleIsland.Center() + vec3(70.0, 0.0, 14.0)
+            squad.Members[i].Health = 200 * i
+            squad.Members[i].MaxHealth = 601
+        }
+        uint32 stream = HellfeatherActorView.PartyStream((uint64)47)
+        QuaxelGameDatagram packet
+        T.IsTrue(HellfeatherActorView.WriteSquad(stream, (uint32)23, squad, packet))
+        HellfeatherSquad received
+        T.IsFalse(HellfeatherActorView.ReadSquad(packet, (uint32)0, (uint32)10, received))
+        T.IsFalse(HellfeatherActorView.ReadSquad(packet, stream, (uint32)12, received))
+        packet.Length--
+        T.IsFalse(HellfeatherActorView.ReadSquad(packet, stream, (uint32)10, received))
+        T.AreEqual(received.Count, 0)
+        packet.Length++
+        T.IsTrue(HellfeatherActorView.ReadSquad(packet, stream, (uint32)10, received))
+        T.AreEqual(received.Count, 4)
+        T.AreEqual(received.Members[0].Health, 0)
+        T.AreEqual(received.Members[3].Health, 600)
+        T.IsTrue(received.Members[3].Position (0.01)== squad.Members[3].Position)
+        T.IsFalse(HellfeatherActorView.ReadSquad(packet, stream, (uint32)10, received))
+        squad.Count = 0
+        T.IsTrue(HellfeatherActorView.WriteSquad(stream, (uint32)24, squad, packet))
+        T.IsTrue(HellfeatherActorView.ReadSquad(packet, stream, (uint32)10, received))
+        T.AreEqual(received.Count, 0)
+    }
+}

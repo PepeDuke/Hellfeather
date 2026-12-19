@@ -1,0 +1,425 @@
+HellfeatherCoopRuns
+#{
+}
+T{
+    IslandBossWarningsShareTheirTimingAndSafeEdges()
+    {
+        vec3 at = vec3(2.0, 3.0, -4.0)
+        vec3 aim = vec3(0.0, 0.0, 1.0)
+        int kinds = 0
+        for move : HellfeatherMove {
+            if !HellfeatherIslandBoss.IsBoss(move) { continue }
+            int first = HellfeatherIslandBoss.Attack(move, 0, false, 3.0)
+            int second = HellfeatherIslandBoss.Attack(move, 1, false, 3.0)
+            T.IsTrue(first != second)
+            T.AreEqual(HellfeatherIslandBoss.Attack(move, 2, true, 3.0), second)
+            T.IsFalse(HellfeatherMoves.IsActTwo(move))
+            kinds++
+        }
+        T.AreEqual(kinds, 5)
+        for phase : HellfeatherIslandBoss.Sweep; phase <= HellfeatherIslandBoss.Antlers; phase++ {
+            int marks = HellfeatherIslandBoss.Count(phase)
+            T.IsTrue(marks > 0)
+            float previous = 0.95
+            for n : 0; n < marks; n++ {
+                mark : HellfeatherIslandBoss.Mark(phase, at, aim, n)
+                T.IsTrue(mark.Strike >= previous)
+                T.IsTrue(mark.Strike < HellfeatherIslandBoss.Duration(phase))
+                previous = mark.Strike
+                vec3 contact = mark.To + vec3(0.0, 0.0, mark.Inner)
+                T.IsTrue(mark.Contains(contact))
+                T.IsFalse(mark.Contains(at - aim * 10.0))
+                if mark.Inner > 0.0 { T.IsFalse(mark.Contains(mark.To)) }
+            }
+        }
+        opening : HellfeatherIslandBoss.Mark(HellfeatherIslandBoss.Pincers, at, aim, 0)
+        T.IsFalse(opening.Contains(at + aim))
+        T.IsTrue(opening.Contains(at + aim * 4.5))
+    }
+
+    IslandBossLocksTelegraphAndRollsOncePerGroundedMember()
+    {
+        QuaxelModelLibrary* library()
+        QuaxelWorld world()
+        world.Library = library
+        HellfeatherCoopRun run
+        run.Game.GameNetRole = QuaxelNetRole.Server
+        run.Game.PinWorldSeed = true
+        T.IsTrue(run.Game.PrepareSim(world))
+        vec3 at = BattleIsland.ZoneCenter(0)
+        T.IsTrue(run.Game.TravelTo(world, HellfeatherRealm.BattleRoyale, at, false))
+        for t : 0; t < 2000 && !run.Game.Terrain.IsReady(at); t++ { T.IsTrue(run.Game.Terrain.Stream(world, at, 100000)) }
+        T.IsTrue(run.Game.Terrain.IsReady(at))
+        int i = -1
+        for e : 0; e < run.Game.Enemies.Len; e++ {
+            if run.Game.Enemies[e].Move == HellfeatherMove.Solwarden { i = e }
+        }
+        T.IsTrue(i >= 0)
+        run.Game.WakeEnemyData(world, i)
+        at.Y = run.Game.Terrain.GroundY(at.X, at.Z) + run.Game.Enemies[i].Radius
+        run.Game.Enemies[i].Place.Position = at
+        run.Game.Enemies[i].PhaseTime = 0.5
+        run.Game.Enemies[i].Cooldown = 0.0
+        run.Game.Royale.Active = true
+        run.Game.Royale.Phase = 1
+        vec3 front = at + vec3(2.6, 0.0, 0.0)
+        front.Y = run.Game.Terrain.GroundY(front.X, front.Z) + run.Game.PlayerRadius()
+        for m : 0; m < 4; m++ {
+            HellfeatherCoopMember hero
+            hero.Active = true
+            hero.NetId = (uint32)(m + 1)
+            hero.Position = front
+            hero.Bot = m == 1
+            if m == 2 { hero.Guard = 50 }
+            if m == 3 { hero.Flight = 3 }
+            run.Members += ::hero
+        }
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        HellfeatherCoopRuns.StepPartyBoss(run, world, i, 0, dt)
+        T.AreEqual(run.Game.Enemies[i].Phase, HellfeatherIslandBoss.Sweep)
+        run.Members[0].Position = at - vec3(2.6, 0.0, 0.0)
+        for n : 0; n < 60; n++ { HellfeatherCoopRuns.StepPartyBoss(run, world, i, 0, dt) }
+        for hero : run.Members { T.AreEqual(hero.Health, 100) }
+        T.IsTrue(run.Game.Enemies[i].Aim.X > 0.99)
+        for n : 0; n < 65; n++ { HellfeatherCoopRuns.StepPartyBoss(run, world, i, 0, dt) }
+        T.AreEqual(run.Members[0].Health, 100)
+        T.IsTrue(run.Members[1].Health < 100)
+        T.AreEqual(run.Members[2].Health, 100)
+        T.IsTrue(run.Members[2].Guard < 50)
+        T.AreEqual(100 - run.Members[1].Health, 50 - run.Members[2].Guard)
+        T.AreEqual(run.Members[3].Health, 100)
+        T.AreEqual(run.Game.Enemies[i].BossHits, (uint64)6)
+
+        // A stone pillar between the target and the beam stops contact.
+        vec3 stone = BattleIsland.FallPoint(0)
+        vec3 from = stone - vec3(1.7, 0.0, 0.0)
+        vec3 behind = stone + vec3(1.7, 0.0, 0.0)
+        from.Y = run.Game.Terrain.GroundY(from.X, from.Z) + run.Game.Enemies[i].Radius
+        behind.Y = run.Game.Terrain.GroundY(behind.X, behind.Z) + run.Game.PlayerRadius()
+        run.Game.Enemies[i].Place.Position = from
+        run.Game.Enemies[i].BossPulses = 1 << 3
+        T.IsFalse(run.Game.IslandBossHit(world, i, behind, 49))
+        run.Game.Enemies[i].Stagger = 0.5
+        HellfeatherCoopRuns.StepPartyBoss(run, world, i, 0, dt)
+        T.AreEqual(run.Game.Enemies[i].Phase, 0)
+        T.AreEqual(run.Game.Enemies[i].BossPulses, 0)
+    }
+
+    MagmaVolleyLocksItsWarningThenChecksFeetOnceAtImpact()
+    {
+        QuaxelModelLibrary* library()
+        QuaxelWorld world()
+        world.Library = library
+        QuaxelNetServer server
+        HellfeatherCoopRuns runs
+        HellfeatherCoopRun run
+        run.Game.GameNetRole = QuaxelNetRole.Server
+        run.Game.PinWorldSeed = true
+        T.IsTrue(run.Game.PrepareSim(world))
+        vec3 focus = BattleIsland.ZoneCenter(1)
+        T.IsTrue(run.Game.TravelTo(world, HellfeatherRealm.BattleRoyale, focus, false))
+        for i : 0; i < 2000 && !run.Game.Terrain.IsReady(focus); i++ { T.IsTrue(run.Game.Terrain.Stream(world, focus, 100000)) }
+        T.IsTrue(run.Game.Terrain.IsReady(focus))
+        run.HitRng.Begin((uint)835)
+        run.Game.Royale.Active = true
+        run.Game.Royale.Radius = 105.0
+        run.VentDelay = 1
+        for i : 0; i < 6; i++ {
+            HellfeatherCoopMember hero
+            hero.Active = true
+            hero.Bot = i == 1
+            hero.NetId = (uint32)(i + 1)
+            hero.Position = focus
+            if i > 0 { hero.Flight = 3 }
+            run.Members += ::hero
+        }
+        HellfeatherCoopRuns.StepMagma(runs, run, world, server)
+        T.AreEqual(run.Game.Royale.Magma[0].Age, 0)
+        run.Game.Royale.Phase = 1
+        HellfeatherCoopRuns.StepMagma(runs, run, world, server)
+        ball : run.Game.Royale.Magma[0]
+        T.AreEqual(ball.Age, 1)
+        T.AreEqual(run.LastMagmaTarget, run.Members[0].NetId)
+        T.IsTrue(Math.Hypot(ball.Target.X - focus.X, ball.Target.Z - focus.Z) < 1.2)
+        vec3 crest = ball.At(0, 79.0)
+        vec3 vent = BattleIsland.Vent(0)
+        T.IsTrue(crest.Y > vent.Y + 4.0)
+        T.IsTrue(ball.At(0, (float)HellfeatherMagma.ImpactTick) (0.01)== ball.Target + vec3(0.0, 0.52, 0.0))
+
+        // Running clear beats the shot. A bot at the center takes the same
+        // blow as a person, a guard absorbs it, and the rim hurts less.
+        vec3 feet = ball.Target + vec3(0.0, run.Game.PlayerRadius(), 0.0)
+        for i : 0; i < 5; i++ {
+            run.Members[i].Position = feet
+            run.Members[i].Flight = 0
+        }
+        run.Members[5].Position = feet
+        run.Members[3].Guard = 11
+        run.Members[4].Position.X += 2.45
+        for tick : 2; tick < HellfeatherMagma.ImpactTick; tick++ {
+            HellfeatherCoopRuns.StepMagma(runs, run, world, server)
+        }
+        for hero : run.Members { T.AreEqual(hero.Health, 100) }
+        run.Members[0].Position.X -= HellfeatherMagma.Radius + 0.15
+        T.IsTrue(run.Game.Enemies.Len > 0)
+        run.Game.WakeEnemyData(world, 0)
+        run.Game.Enemies[0].Place.Position = feet
+        run.Game.Enemies[0].Health = 100
+        HellfeatherCoopRuns.StepMagma(runs, run, world, server)
+        T.IsTrue(run.Game.Royale.Magma[0].Target (0.01)== ball.Target)
+        T.AreEqual(run.Members[0].Health, 100)
+        T.AreEqual(run.Members[1].Health, 64)
+        T.AreEqual(run.Members[2].Health, run.Members[1].Health)
+        T.AreEqual(run.Members[3].Health, 75)
+        T.AreEqual(run.Members[3].Guard, 0)
+        T.IsTrue(run.Members[4].Health > 75 && run.Members[4].Health < 100)
+        T.AreEqual(run.Members[5].Health, 100)
+        T.IsTrue(run.Game.Enemies[0].Health > 0 && run.Game.Enemies[0].Health < 100)
+        run.Game.Royale.Radius = 5.0
+        for tick : HellfeatherMagma.ImpactTick; tick <= HellfeatherMagma.LastTick; tick++ {
+            HellfeatherCoopRuns.StepMagma(runs, run, world, server)
+        }
+        T.AreEqual(run.Game.Royale.Magma[0].Age, 0)
+        T.AreEqual(run.Game.Royale.Magma[1].Age, 0)
+        T.AreEqual(run.Members[1].Health, 64)
+        for hero : run.Members { T.AreEqual(hero.Kills, 0) }
+
+        vec3 porch = BattleIsland.World(BattleIsland.Halls[5]) + vec3(0.0, 0.0, 3.0)
+        T.IsTrue(BattleIsland.InHall(porch.X, porch.Z))
+        run.Members[0].Position = porch
+        HellfeatherCoopRuns.MagmaImpact(runs, run, world, server, porch + vec3(0.0, 0.0, 1.5))
+        T.AreEqual(run.Members[0].Health, 100)
+    }
+
+    MagmaContactNeedsContinuousTimeOnMoltenFloor()
+    {
+        QuaxelWorld world()
+        QuaxelNetServer server
+        HellfeatherCoopRuns runs
+        HellfeatherCoopRun run
+        run.Game.GameNetRole = QuaxelNetRole.Server
+        run.Game.Royale.Active = true
+        run.Game.Royale.Phase = 1
+        vec3 dry = BattleIsland.ZoneCenter(1)
+        vec3 hot = BattleIsland.Vent(0)
+        T.IsTrue(BattleIsland.Lava(hot.X, hot.Z))
+        T.IsFalse(BattleIsland.Lava(dry.X, dry.Z))
+        for i : 0; i < 6; i++ {
+            HellfeatherCoopMember hero
+            hero.Active = true
+            hero.NetId = (uint32)(i + 1)
+            hero.Position = hot
+            hero.Bot = i == 1
+            if i == 2 { hero.Flight = 2 }
+            if i == 4 {
+                hero.Guard = 5
+                hero.Unlock = 0.75
+            }
+            if i == 5 { hero.Health = 5 }
+            run.Members += ::hero
+        }
+        for tick : 1; tick < HellfeatherMagma.ContactTicks; tick++ { HellfeatherCoopRuns.StepGroundAfflictions(runs, run, world, server) }
+        T.AreEqual(runs.HitsConfirmed, 0)
+        T.IsTrue(run.Members[0].Afflictions.Lava)
+        T.IsTrue(run.Members[1].Afflictions.Lava)
+        T.IsFalse(run.Members[2].Afflictions.Lava)
+        run.Members[3].Position = dry
+        HellfeatherCoopRuns.StepGroundAfflictions(runs, run, world, server)
+        T.AreEqual(run.Members[0].Health, 95)
+        T.AreEqual(run.Members[1].Health, 95)
+        T.AreEqual(run.Members[2].Health, 100)
+        T.AreEqual(run.Members[3].Health, 100)
+        T.IsFalse(run.Members[3].Afflictions.Lava)
+        T.AreEqual(run.Members[4].Health, 100)
+        T.AreEqual(run.Members[4].Guard, 0)
+        T.AreEqual(run.Members[4].Unlock, 0.0)
+        T.AreEqual(run.Members[5].Health, 0)
+        for hero : run.Members { T.AreEqual(hero.Kills, 0) }
+        run.Members[3].Position = hot
+        run.Members[0].Position = dry
+        run.Members[4].Active = false
+        for tick : 1; tick < HellfeatherMagma.ContactTicks; tick++ { HellfeatherCoopRuns.StepGroundAfflictions(runs, run, world, server) }
+        T.AreEqual(run.Members[3].Health, 100)
+        HellfeatherCoopRuns.StepGroundAfflictions(runs, run, world, server)
+        T.AreEqual(run.Members[3].Health, 95)
+        T.AreEqual(run.Members[0].Health, 95)
+        T.AreEqual(run.Members[1].Health, 90)
+        T.IsFalse(run.Members[4].Afflictions.Lava)
+        T.IsFalse(run.Members[5].Afflictions.Lava)
+    }
+
+    MarshPaceMatchesPredictedBotAndHumanStepsWithoutStacking()
+    {
+        QuaxelModelLibrary* library()
+        QuaxelWorld world()
+        world.Library = library
+        HellfeatherCoopRuns runs
+        HellfeatherCoopRun run
+        run.Active = true
+        run.Game.GameNetRole = QuaxelNetRole.Server
+        run.Game.PinWorldSeed = true
+        T.IsTrue(run.Game.PrepareSim(world))
+        vec3 shore = BattleIsland.World(vec2(78.0, 9.0))
+        vec3 deck = BattleIsland.World(vec2(78.0, 3.0))
+        T.IsTrue(run.Game.TravelTo(world, HellfeatherRealm.BattleRoyale, shore, false))
+        for i : 0; i < 2000 && !run.Game.Terrain.IsReady(shore); i++ { T.IsTrue(run.Game.Terrain.Stream(world, shore, 100000)) }
+        T.IsTrue(run.Game.Terrain.IsReady(shore))
+        // Pick a clear stride. Reeds and willow trunks are solid obstacles,
+        // so running against one would test collision instead of water drag.
+        vec3 pool
+        bool clear = false
+        for x : -5...5 {
+            for z : -3...5 {
+                vec3 p = shore + vec3((float)x, 0.0, (float)z)
+                if run.Game.Terrain.CircleBlocked(p.X, p.Z, 1.25) { continue }
+                if !BattleIsland.Wading(p.X, p.Z) || !BattleIsland.Wading(p.X, p.Z + 0.3) || !BattleIsland.Wading(p.X, p.Z + 0.6) { continue }
+                pool = p
+                clear = true
+                break
+            }
+            if clear { break }
+        }
+        T.IsTrue(clear)
+        T.IsFalse(BattleIsland.Wading(deck.X, deck.Z))
+        T.IsTrue(BattleIsland.OnRoad(deck.X, deck.Z))
+        T.IsTrue(BattleIsland.SwampWater(run.Game.Terrain.SurfaceAt(pool.X, pool.Z)))
+        T.AreEqual(HellfeatherSounds.Footing(run.Game.Terrain.SurfaceAt(pool.X, pool.Z), false), HellfeatherFooting.Water)
+        T.AreEqual(HellfeatherSounds.Footing(run.Game.Terrain.SurfaceAt(deck.X, deck.Z), false), HellfeatherFooting.Wood)
+        run.Game.Royale.Active = true
+        run.Game.Royale.Phase = 1
+        for i : 0; i < 2; i++ {
+            HellfeatherCoopMember hero
+            hero.Active = true
+            hero.ClientId = (uint32)(i + 1)
+            hero.NetId = hero.ClientId
+            hero.Bot = i == 1
+            run.Members += ::hero
+        }
+        runs.Runs += ::run
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        HellfeatherCommandBuilder input
+        vec3 dir = vec3(0.0, 0.0, 1.0)
+        QuaxelPlayerCommand cmd = input.Build((uint32)1, dir, dir, 3.0, (uint16)0)
+        HellfeatherMoveState state
+        state.Position = pool
+        state.Velocity = dir * (state.MaxSpeed * 0.66)
+        for i : 0; i < 12; i++ {
+            cmd.Tick++
+            predict : runs.Runs[0].Game.PredictMove(state, cmd, dt)
+            human : HellfeatherCoopRuns.MoveAndFeed(runs, world, 0, (uint32)1, state, cmd, dt, 0, 0)
+            bot : HellfeatherCoopRuns.MoveAndFeed(runs, world, 0, (uint32)2, state, cmd, dt, 0, 0)
+            T.AreEqual(human.HashExact(), predict.Next.HashExact())
+            T.AreEqual(human.HashExact(), bot.HashExact())
+            T.AreEqual(human.MaxSpeed, 4.0)
+            T.IsTrue(human.Velocity.Z (0.01)== 4.0 * 0.66)
+            T.IsTrue(runs.Runs[0].Members[0].Afflictions.Marsh)
+            T.IsTrue(runs.Runs[0].Members[1].Afflictions.Marsh)
+            state = human
+        }
+        state.DashSeconds = 0.1
+        state.DashDirection = dir
+        dash : runs.Runs[0].Game.PredictMove(state, cmd, dt)
+        T.IsTrue(dash.Next.Position.Z (0.01)== state.Position.Z + state.DashSpeed * dt)
+        state.Position = deck
+        state.DashSeconds = 0.0
+        state.Velocity = dir * state.MaxSpeed
+        fast : runs.Runs[0].Game.PredictMove(state, cmd, dt)
+        T.AreEqual(fast.Next.Velocity.Z, 4.0)
+        walk : HellfeatherCoopRuns.MoveAndFeed(runs, world, 0, (uint32)1, state, cmd, dt, 0, 0)
+        T.AreEqual(walk.HashExact(), fast.Next.HashExact())
+        T.IsFalse(runs.Runs[0].Members[0].Afflictions.Marsh)
+
+        QuaxelNetServer server
+        battle :: runs.Runs[0]
+        T.IsTrue(battle.Game.Enemies.Len > 0)
+        battle.Game.WakeEnemyData(world, 0)
+        battle.Game.Enemies[0].Place.Position = pool
+        battle.Game.Enemies[0].Health = 100
+        HellfeatherCoopRuns.StepGroundAfflictions(runs, battle, world, server)
+        T.IsTrue(battle.Game.Enemies[0].Afflictions.Marsh)
+        T.IsTrue(battle.Game.Unslowed(0) (0.001)== 0.66)
+        battle.Game.Enemies[0].Place.Position = BattleIsland.Vent(0)
+        for i : 0; i < HellfeatherMagma.ContactTicks; i++ {
+            HellfeatherCoopRuns.StepGroundAfflictions(runs, battle, world, server)
+        }
+        T.IsFalse(battle.Game.Enemies[0].Afflictions.Marsh)
+        T.IsTrue(battle.Game.Enemies[0].Afflictions.Lava)
+        T.IsTrue(battle.Game.Enemies[0].Health < 100)
+        battle.Game.Enemies[0].Awake = false
+        HellfeatherCoopRuns.StepGroundAfflictions(runs, battle, world, server)
+        T.IsFalse(battle.Game.Enemies[0].Afflictions.Lava)
+    }
+}
+
+HellfeatherRoyaleBot
+{
+}
+T{
+    IslandBossChargeMovesBeforeContactAndAllowsSidestepping()
+    {
+        QuaxelModelLibrary* library()
+        QuaxelWorld world()
+        world.Library = library
+        HellfeatherSim game
+        game.GameNetRole = QuaxelNetRole.Server
+        game.PinWorldSeed = true
+        T.IsTrue(game.PrepareSim(world))
+        vec3 home = BattleIsland.ZoneCenter(4)
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.BattleRoyale, home, false))
+        for t : 0; t < 2000 && !game.Terrain.IsReady(home); t++ { T.IsTrue(game.Terrain.Stream(world, home, 100000)) }
+        T.IsTrue(game.Terrain.IsReady(home))
+        int i = -1
+        for e : 0; e < game.Enemies.Len; e++ {
+            if game.Enemies[e].Move == HellfeatherMove.Thornhart { i = e }
+        }
+        T.IsTrue(i >= 0)
+        game.WakeEnemyData(world, i)
+        home.Y = game.Terrain.GroundY(home.X, home.Z) + game.Enemies[i].Radius
+        game.Enemies[i].Place.Position = home
+        game.Enemies[i].PhaseTime = 0.5
+        game.Enemies[i].Cooldown = 0.0
+        vec3 front = home + vec3(2.6, 0.0, 0.0)
+        front.Y = game.Terrain.GroundY(front.X, front.Z) + game.PlayerRadius()
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        T.IsFalse(game.StepIslandBoss(world, i, front, dt))
+        T.AreEqual(game.Enemies[i].Phase, HellfeatherIslandBoss.Charge)
+
+        HellfeatherRoyaleBot bot
+        bot.Side = 1.0
+        int contacts = 0
+        for n : 0; n < 125; n++ {
+            if n % 6 == 0 && n <= 18 {
+                bool reacting = bot.WatchBoss(game, world, front, 0.1)
+                T.AreEqual(reacting, n == 18)
+            }
+            vec3 safe = front + bot.Evade * 1.7
+            if !game.StepIslandBoss(world, i, safe, dt) { continue }
+            T.IsTrue(n >= 71)
+            T.IsFalse(game.IslandBossHit(world, i, safe, 0))
+            if game.IslandBossHit(world, i, front, 49) {
+                T.IsTrue(game.Enemies[i].Place.Position.X > home.X + 1.5)
+                contacts++
+            }
+        }
+        T.IsTrue(Math.Abs(bot.Evade.Z) > 0.95)
+        T.AreEqual(contacts, 1)
+        T.IsTrue(game.Enemies[i].Place.Position.X <= home.X + HellfeatherIslandBoss.ChargeLength + 0.01)
+    }
+
+    MagmaDodgeRequiresAVisibleWarningAndTimeToReact()
+    {
+        HellfeatherSim game
+        HellfeatherRoyaleBot bot
+        vec3 at = BattleIsland.ZoneCenter(1)
+        game.Royale.Magma[0].Target = at + vec3(14.0, 0.0, 0.0)
+        game.Royale.Magma[0].Age = 75
+        for i : 0; i < 4; i++ { T.IsFalse(bot.WatchMagma(game, at, 0.1)) }
+        game.Royale.Magma[0].Target = at + vec3(0.8, 0.0, 0.0)
+        for i : 0; i < 3; i++ { T.IsFalse(bot.WatchMagma(game, at, 0.1)) }
+        T.IsTrue(bot.WatchMagma(game, at, 0.1))
+        T.IsTrue(bot.Evade.X < -0.95)
+        game.Royale.Magma[0].Age = HellfeatherMagma.ImpactTick
+        T.IsFalse(bot.WatchMagma(game, at, 0.1))
+        T.AreEqual(bot.MarkedVent, -1)
+    }
+}

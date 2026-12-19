@@ -1,0 +1,112 @@
+HellfeatherCoopRun
+{
+    // One cadence shared across the district. Adjacent vents cannot stack
+    // several simultaneous impacts around a lone contestant.
+    int VentDelay = 420
+    int NextVent
+    uint32 LastMagmaTarget
+}
+
+HellfeatherCoopRuns
+#{
+    // Take one snapshot of exposed feet. Running clear, dashing, or stepping
+    // into a building after that moment all work. No homing or hit rewind.
+    -bool Erupt(HellfeatherCoopRun& run, int vent)
+    {
+        vec3 mouth = BattleIsland.Vent(vent)
+        int pick = -1
+        int choices = 0
+        for i : 0; i < run.Members.Len; i++ {
+            if !run.Members[i].Contesting() || run.Members[i].Flight > 0 { continue }
+            if run.Members[i].NetId == run.LastMagmaTarget { continue }
+            vec3 p = run.Members[i].Position
+            if Math.Hypot(p.X - mouth.X, p.Z - mouth.Z) > 42.0 { continue }
+            if BattleIsland.ZoneAt(p.X, p.Z) != 1 || BattleIsland.InHall(p.X, p.Z) { continue }
+            choices++
+            if run.HitRng.Below(choices) == 0 { pick = i }
+        }
+        run.LastMagmaTarget = (uint32)0
+        for n : 0; n < 12; n++ {
+            float angle = run.HitRng.Range(0.0, QuaxelAngle.TwoPi)
+            vec3 dir = vec3(Math.Cos(angle), 0.0, Math.Sin(angle))
+            bool aimed = pick >= 0 && n < 5
+            vec3 at
+            if aimed {
+                at = run.Members[pick].Position + dir * run.HitRng.Range(0.25, 1.15)
+            } else {
+                // Even a quiet volcano occasionally spits stone on open land.
+                at = mouth + dir * run.HitRng.Range(7.5, 23.0)
+            }
+            if BattleIsland.ZoneAt(at.X, at.Z) != 1 || !BattleIsland.OnLand(at.X, at.Z) { continue }
+            if BattleIsland.InHall(at.X, at.Z) || !run.Game.Terrain.IsReadyWithin(at, 0) { continue }
+            if run.Game.Terrain.BlocksFlight(at.X, at.Z) || run.Game.Terrain.CircleBlocked(at.X, at.Z, 0.38) { continue }
+            at.Y = run.Game.Terrain.GroundY(at.X, at.Z)
+            HellfeatherMagma ball
+            ball.Target = at
+            ball.Age = 1
+            if aimed { run.LastMagmaTarget = run.Members[pick].NetId }
+            run.Game.Royale.Magma[vent] = ball
+            return true
+        }
+        return false
+    }
+
+    -MagmaImpact(HellfeatherCoopRuns& runs, HellfeatherCoopRun& run, QuaxelWorld& world, QuaxelNetServer& server, vec3 point)
+    {
+        int seats = (int)run.Members.Len
+        HellfeatherPartyImpact impact
+        impact.Stagger = 0.35
+        for n : 0; n < seats + run.Game.Enemies.Len; n++ {
+            HellfeatherPartyTarget target
+            if !TargetAt(run, n, seats, (uint32)0, target) { continue }
+            vec3 p = target.Position
+            float distance = Math.Hypot(point.X - p.X, point.Z - p.Z)
+            // Measure to the feet, matching the outer rim of the warning.
+            if distance > HellfeatherMagma.Radius || BattleIsland.InHall(p.X, p.Z) { continue }
+            if !run.Game.LineOpen(point, p, HellfeatherRoyale.SightRadius) { continue }
+            vec3 blast = point + vec3(0.0, 0.55, 0.0)
+            if run.Game.ProjectileHitsPlacement(world, blast, p, 0.06) { continue }
+            // Normal arena scaling and guard apply. No player receives a kill.
+            int damage = 60 - (int)Math.Round(40.0 * distance / HellfeatherMagma.Radius)
+            ResolveStrike(runs, run, world, target, (uint32)0, point, damage, false, impact, server)
+        }
+    }
+
+    // Movement samples footing before a step. Only the server advances a
+    // contact debuff, once per tick at the final position, even on idle peers.
+    -StepGroundAfflictions(HellfeatherCoopRuns& runs, HellfeatherCoopRun& run, QuaxelWorld& world, QuaxelNetServer& server)
+    {
+        int seats = (int)run.Members.Len
+        for i : 0; i < seats + run.Game.Enemies.Len; i++ {
+            HellfeatherPartyTarget body
+            bool active = TargetAt(run, i, seats, (uint32)0, body)
+            int damage = i < seats ? run.Members[i].Afflictions.StepGround(body.Position, active) | run.Game.Enemies[i - seats].Afflictions.StepGround(body.Position, active)
+            if damage <= 0 { continue }
+            // Environmental ticks respect guard and interrupt unlocking,
+            // without crediting the last contestant who attacked.
+            HellfeatherPartyImpact impact
+            ResolveStrike(runs, run, world, body, (uint32)0, body.Position, damage, false, impact, server)
+        }
+    }
+
+    -StepMagma(HellfeatherCoopRuns& runs, HellfeatherCoopRun& run, QuaxelWorld& world, QuaxelNetServer& server)
+    {
+        if !run.Game.Royale.Playing() { return }
+        for i : 0; i < BattleIsland.VentCount; i++ {
+            if run.Game.Royale.Magma[i].Advance() {
+                vec3 at = run.Game.Royale.Magma[i].Target
+                MagmaImpact(runs, run, world, server, at)
+            }
+        }
+
+        // Always leave room to sidestep. An eruption already telegraphed
+        // still lands if the next storm stage begins before impact.
+        if run.Game.Royale.Radius < 7.0 { return }
+        run.VentDelay--
+        if run.VentDelay > 0 { return }
+        int vent = run.NextVent
+        run.NextVent = (vent + 1) % BattleIsland.VentCount
+        if Erupt(run, vent) { run.VentDelay = 162 + run.HitRng.Below(61) }
+        else { run.VentDelay = 90 }
+    }
+}

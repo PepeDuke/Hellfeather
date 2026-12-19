@@ -2,6 +2,145 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 {
 }
 T{
+    RoyaleClientReplaysOneAuthoritativeFireballUpTheCourtSteps()
+    {
+        QuaxelWorld world()
+        HellfeatherGame game()
+        game.GameNetRole = QuaxelNetRole.Client
+        game.Screen = HellfeatherScreen.Playing
+        T.IsTrue(game.Prepare(world))
+        vec3 start = BattleIsland.World(vec2(0.0, 19.0))
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.BattleRoyale, start, false))
+        start.Y = game.Terrain.GroundY(start.X, start.Z) + game.PlayerRadius()
+        net : game.OnlineNet
+        net.Client.LocalNetId = (uint32)17
+        game.InCoopInstance = true
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        game.FireballCastTimer = 0.001
+        game.StepCasterSkills(world, dt)
+        T.AreEqual(game.PlayerShots.Len, (long)1)
+        game.ClearPlayerShots(world)
+
+        game.Royale.Active = true
+        game.Royale.Phase = 1
+        game.FireballCastTimer = 0.001
+        game.StepCasterSkills(world, dt)
+        T.AreEqual(game.PlayerShots.Len, (long)0)
+        T.AreEqual(net.RemoteShots.Len, (long)0)
+        QuaxelProjectileSpawnEvent ev
+        ev.ProjectileNetId = (uint32)50000
+        ev.OwnerNetId = net.Client.LocalNetId
+        ev.Origin = start + vec3(0.0, 0.7, 0.0)
+        ev.Speed = 16.0
+        ev.Radius = 0.45
+        ev.MaxRange = 14.0
+        ev.Direction = vec3(0.0, 0.0, -1.0)
+        game.LiftIslandMissile(ev, 7.0)
+        T.IsTrue(ev.Direction.Y > 0.1)
+        game.HearRemoteShot(world, ev)
+        T.AreEqual(net.RemoteShots.Len, (long)1)
+        int node = net.RemoteShots[0].Node
+        T.IsTrue(world.Exists(node))
+
+        // A friend, a rider and an opponent above the shot are all spared.
+        // Its first valid impact is the fourth rival at the top landing.
+        game.ArenaPeers.Nearby = 4
+        for i : 0...3 {
+            vec3 p = start - vec3(0.0, 0.0, (float)(i == 3 ? 7 | i + 2))
+            p.Y = game.Terrain.GroundY(p.X, p.Z) + game.PlayerRadius()
+            HellfeatherRival peer
+            peer.NetId = (uint32)(i + 1)
+            peer.Health = 50
+            peer.Ally = i == 0
+            peer.Flight = i == 1 ? 1 | 0
+            if i == 2 { p.Y += 4.0 }
+            peer.Pose.Position = p
+            game.ArenaPeers.Rivals[i] = peer
+        }
+        T.AreEqual(game.ArenaPeers.Rivals[3].Health, 50)
+        for n : 1...18 { game.StepRemoteShots(world, dt) }
+        T.IsTrue(world.Exists(node))
+        vec3 expected = ev.Origin + ev.Direction * (ev.Speed * dt * 18.0)
+        T.IsTrue((world.GetPosition(node) - expected).Length() < 0.02)
+        for n : 1...8 { game.StepRemoteShots(world, dt) }
+        T.AreEqual(net.RemoteShots.Len, (long)0)
+        T.IsFalse(world.Exists(node))
+        T.AreEqual(net.RemoteShotsBurst, 1)
+        T.AreEqual(game.ArenaPeers.Rivals[3].Health, 50)
+
+        // A level cast into these same stairs stops before the upper lane.
+        game.ArenaPeers.Nearby = 0
+        ev.ProjectileNetId++
+        ev.Direction = vec3(0.0, 0.0, -1.0)
+        ev.Speed = 16.0
+        game.HearRemoteShot(world, ev)
+        for n : 1...24 { game.StepRemoteShots(world, dt) }
+        T.AreEqual(net.RemoteShots.Len, (long)0)
+        T.AreEqual(net.RemoteShotsBurst, 2)
+
+        // A friend's cast still passes through us when the shooter has
+        // left the nearby actor list. The rival's identical cast bursts.
+        ev.ProjectileNetId++
+        ev.OwnerNetId = game.ArenaPeers.Rivals[0].NetId
+        ev.Origin = game.PlayerPlace.Position + vec3(0.0, 0.7, 1.6)
+        game.ArenaPeers.Nearby = 1
+        game.HearRemoteShot(world, ev)
+        game.ArenaPeers.Nearby = 0
+        for n : 1...6 { game.StepRemoteShots(world, dt) }
+        T.AreEqual(net.RemoteShots.Len, (long)1)
+        net.ClearRemoteShots(world)
+        ev.ProjectileNetId++
+        ev.OwnerNetId = (uint32)42
+        game.HearRemoteShot(world, ev)
+        for n : 1...6 { game.StepRemoteShots(world, dt) }
+        T.AreEqual(net.RemoteShots.Len, (long)0)
+        T.AreEqual(net.RemoteShotsBurst, 3)
+    }
+
+    SquadPositionsExpireAndCannotFollowPlayersAcrossWorlds()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        HellfeatherSquad roster
+        roster.Count = 1
+        roster.Members[0].NetId = (uint32)4
+        roster.Members[0].Health = 44
+        roster.Members[0].MaxHealth = 100
+        roster.Members[0].Online = true
+        QuaxelGameDatagram packet
+        T.IsTrue(HellfeatherActorView.WriteSquad((uint32)0, (uint32)60, roster, packet))
+        game.Terrain.Realm = HellfeatherRealm.OrrasCrossing
+        game.HearGameState(world, packet, 0.0)
+        T.AreEqual(game.Squad.Count, 0)
+        HellfeatherSocialRow mate
+        mate.Online = true
+        mate.NetId = (uint32)4
+        mate.Member = true
+        game.Friends.View.Rows += mate
+        game.HearGameState(world, packet, 0.1)
+        T.AreEqual(game.Squad.Count, 1)
+        game.Friends.View.Rows[0].Member = false
+        game.ExpireSquad(0.2)
+        T.AreEqual(game.Squad.Count, 0)
+        game.InCoopInstance = true
+        game.OnlineNet.CoopInstanceId = (uint64)9
+        game.OnlineNet.CoopRealm = game.Terrain.Realm.Value
+        game.Terrain.EditScope = (uint64)9
+        game.HearGameState(world, packet, 0.3)
+        T.AreEqual(game.Squad.Count, 0)
+        T.IsTrue(HellfeatherActorView.WriteSquad(HellfeatherActorView.PartyStream((uint64)9), (uint32)1, roster, packet))
+        game.HearGameState(world, packet, 0.4)
+        T.AreEqual(game.Squad.Count, 1)
+        T.AreEqual(game.Squad.Members[0].Health, 44)
+        game.ExpireSquad(2.0)
+        T.AreEqual(game.Squad.Count, 0)
+        game.HearGameState(world, packet, 2.1)
+        T.AreEqual(game.Squad.Count, 0)
+        game.OnlineClientReset()
+        T.AreEqual(game.Squad.Tick, (uint32)0)
+        T.AreEqual(game.Squad.Stream, (uint32)0)
+    }
+
     RoyaleReturnAcceptsThePrizeOnEitherSideOfTheDeparturePacket()
     {
         HellfeatherSim home()

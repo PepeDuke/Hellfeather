@@ -105,6 +105,8 @@ T{
         T.AreEqual(bot.Action, HellfeatherAction.Fireball)
         cmd : bot.Command((uint32)20, HellfeatherItems.HandAxe)
         T.AreEqual(run.Game.ActionForButtons(cmd), HellfeatherAction.Fireball)
+        T.IsTrue((float)cmd.AimDistance * 0.01 (0.01)== bot.AimRange)
+        T.IsTrue(bot.AimRange > bot.Tracked.Length() && bot.AimRange < 6.0)
         released : bot.Command((uint32)21, HellfeatherItems.HandAxe)
         T.AreEqual(released.Buttons, (uint16)0)
         T.AreEqual(run.Members[0].Mana, 100)
@@ -159,11 +161,35 @@ T{
         run.Members[1].Position = at + vec3(0.0, 0.0, run.Game.ViewHalfExtent() + 1.0)
         seen = bot.Look(run, world, 0, at)
         T.AreEqual(seen.Key, 0)
+        // The south doorway has clear projectile LOS even with the roof
+        // closed. Approaching opens it, backing out keeps the room visible
+        // briefly, and then only the last seen position can be pursued.
+        HellfeatherRoyaleBot scout
+        T.AreEqual((int)scout.HallOpen.Len, BattleIsland.HallCount)
+        vec3 room = BattleIsland.World(BattleIsland.Halls[0])
+        room.Y = run.Game.Terrain.GroundY(room.X, room.Z) + run.Game.PlayerRadius()
+        run.Members[1].Position = room
+        vec3 porch = room + vec3(0.0, 0.0, 6.1)
+        T.IsTrue(run.Game.LineOpen(porch, room, HellfeatherRoyale.SightRadius))
+        seen = scout.Look(run, world, 0, porch)
+        T.AreEqual(seen.Key, 0)
+        T.IsFalse(scout.Visible(run.Game, world, porch, room))
+        seen = scout.Look(run, world, 0, porch - vec3(0.0, 0.0, 0.7))
+        T.AreEqual(seen.Key, 2)
+        scout.Track(seen, 0.1)
+        seen = scout.Look(run, world, 0, porch)
+        T.AreEqual(seen.Key, 2)
+        seen = scout.Look(run, world, 0, porch + vec3(0.0, 0.0, 0.6))
+        T.AreEqual(seen.Key, 0)
+        T.IsFalse(scout.Track(seen, 0.1))
+        T.IsTrue(scout.LastSeen (0.01)== room)
+        T.AreEqual(scout.Target, 2)
         run.Members[1].Position = box - side
         seen = bot.Look(run, world, 0, at)
         T.AreEqual(seen.Key, 0)
         T.AreEqual(run.Game.ReachableGilded(at), chest)
         HellfeatherRoyaleBot watch
+        watch.ObserveRoofs(run.Game, at)
         HellfeatherCoopShot shot
         shot.State.OwnerNetId = run.Members[1].NetId
         shot.State.Active = true
@@ -306,6 +332,13 @@ T{
             int opened = 0
             int dropped = 0
             int [50] priorFlight
+            bool [50] unlocking
+            bool [50] wading
+            int attempts = 0
+            int eruptions = 0
+            int aimed = 0
+            int clear = 0
+            int inside = 0
             float widest = 0.0
             int close = 0
             int activeTicks = 0
@@ -323,6 +356,28 @@ T{
                 HellfeatherCoopRuns.StepTick(runs, slot, world, dt, i % 3 == 0, server, ledger, (double)i * (double)dt, outbox)
                 double ms = HellfeatherServerHelpers.SecondsSince(start, freq) * 1000.0
                 cost += ms
+                // Observe after timing. Count actual feet at impact separately
+                // from damage, since walls, roofs and guard can absorb a hit.
+                for vent : 0; vent < BattleIsland.VentCount; vent++ {
+                    ball : runs.Runs[slot].Game.Royale.Magma[vent]
+                    if ball.Age == 1 { eruptions++ }
+                    if ball.Age != HellfeatherMagma.ImpactTick || runs.Runs[slot].LastMagmaTarget == (uint32)0 { continue }
+                    aimed++
+                    for m : 0; m < runs.Runs[slot].Members.Len; m++ {
+                        if runs.Runs[slot].Members[m].NetId != runs.Runs[slot].LastMagmaTarget || !runs.Runs[slot].Members[m].Contesting() { continue }
+                        vec3 delta = runs.Runs[slot].Members[m].Position - ball.Target
+                        if Math.Hypot(delta.X, delta.Z) > HellfeatherMagma.Radius { clear++ }
+                        else { inside++ }
+                    }
+                }
+                for m : 0; m < runs.Runs[slot].Members.Len; m++ {
+                    bool held = runs.Runs[slot].Members[m].Unlock > 0.0
+                    if held && !unlocking[m] { attempts++ }
+                    unlocking[m] = held
+                    if wading[m] || i % 6 != 0 || runs.Runs[slot].Members[m].Flight > 0 || !runs.Runs[slot].Members[m].Contesting() { continue }
+                    vec3 at = runs.Runs[slot].Members[m].Position
+                    wading[m] = BattleIsland.Wading(at.X, at.Z)
+                }
                 if grounded < HellfeatherRoyale.Contestants {
                     for m : 0; m < runs.Runs[slot].Members.Len; m++ {
                         int now = runs.Runs[slot].Members[m].Flight
@@ -361,6 +416,8 @@ T{
             int rare = 0
             int kills = 0
             int winners = 0
+            int wet = 0
+            int armed = 0
             for i : 0; i < BattleIsland.ChestCount; i++ {
                 if !runs.Runs[slot].Game.Royale.Chests[i] { continue }
                 if BattleIsland.Rare(i) { rare++ } else { common++ }
@@ -368,6 +425,8 @@ T{
             for m : 0; m < runs.Runs[slot].Members.Len; m++ {
                 T.IsTrue(runs.Runs[slot].Members[m].Bot)
                 T.IsTrue(runs.Runs[slot].Members[m].Place > 0)
+                if wading[m] { wet++ }
+                if runs.Runs[slot].Members[m].HasFireball { armed++ }
                 if runs.Runs[slot].Members[m].Place == 1 { winners++ }
                 kills += runs.Runs[slot].Members[m].Kills
             }
@@ -378,6 +437,8 @@ T{
                 p99++
             }
             Print("Royale ticks " + QuaxelUi.FormatInt(activeTicks) + ", eliminations by peers " + QuaxelUi.FormatInt(kills) + ", broken " + QuaxelUi.FormatInt(common) + ", unlocked " + QuaxelUi.FormatInt(rare))
+            Print("Gilded holds started " + QuaxelUi.FormatInt(attempts) + ", earned fireball " + QuaxelUi.FormatInt(armed) + ", crossed marsh water " + QuaxelUi.FormatInt(wet))
+            Print("Eruptions " + QuaxelUi.FormatInt(eruptions) + ", aimed " + QuaxelUi.FormatInt(aimed) + ", living targets clear " + QuaxelUi.FormatInt(clear) + ", still in radius " + QuaxelUi.FormatInt(inside))
             Print("Active step us mean " + QuaxelUi.FormatInt((int)(sim * 1000.0 / (double)Math.Max(1, activeTicks))) + ", bots " + QuaxelUi.FormatInt((int)(bots * 1000.0 / (double)Math.Max(1, activeTicks))) + ", p99 bucket " + QuaxelUi.FormatInt(p99 * 100) + ", worst " + QuaxelUi.FormatInt((int)(worst * 1000.0)) + ", over budget ticks " + QuaxelUi.FormatInt(slow))
             T.IsTrue(runs.Runs[slot].Game.Royale.Finished)
             T.AreEqual(dropped, HellfeatherRoyale.Contestants)
@@ -387,6 +448,7 @@ T{
             T.IsTrue(runs.Runs[slot].Game.Royale.Alive <= 1)
             T.AreEqual(winners, runs.Runs[slot].Game.Royale.Alive)
             T.IsTrue(common > 0)
+            T.IsTrue(eruptions > 0)
             T.IsTrue(kills > 0)
             T.AreEqual(runs.RecordsSaved, 0)
         }

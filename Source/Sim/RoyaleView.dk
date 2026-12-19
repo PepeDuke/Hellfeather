@@ -27,6 +27,23 @@ HellfeatherActorView
         return true
     }
 
+    // Centimetres relative to the island, not the distant world origin.
+    -WriteIslandSpot(QuaxelPacketWriter& w, vec3 point)
+    {
+        vec3 p = point - BattleIsland.Center()
+        w.WriteI16((int16)(int)Math.Round(p.X * 100.0))
+        w.WriteI16((int16)(int)Math.Round(p.Y * 100.0))
+        w.WriteI16((int16)(int)Math.Round(p.Z * 100.0))
+    }
+
+    -vec3 ReadIslandSpot(QuaxelPacketReader& r, uint8 [1200]& data)
+    {
+        float x = (float)r.ReadI16(data) * 0.01
+        float y = (float)r.ReadI16(data) * 0.01
+        float z = (float)r.ReadI16(data) * 0.01
+        return BattleIsland.Center() + vec3(x, y, z)
+    }
+
     bool WriteArena(uint32 stream, HellfeatherRoyale& view, HellfeatherRivals& others, QuaxelGameDatagram& packet)
     {
         if others.Nearby < 0 || others.Nearby >= HellfeatherRoyale.Contestants { return false }
@@ -75,6 +92,12 @@ HellfeatherActorView
             w.WriteU8(view.FallAge[i])
             w.WriteU8(view.FallYaw[i])
         }
+        // Repeat the tell through the blast to recover from lost frames.
+        // Only the landing point travels, never an intended victim's id.
+        for ball : view.Magma {
+            w.WriteU8((uint8)ball.Age)
+            if ball.Age > 0 { WriteIslandSpot(w, ball.Target) }
+        }
         for start : 0; start < view.Chests.Len; start += 8 {
             int bits = 0
             for b : 0; b < 8 && start + b < view.Chests.Len; b++ {
@@ -86,11 +109,7 @@ HellfeatherActorView
         for i : 0; i < others.Nearby; i++ {
             rival : others.Rivals[i]
             w.WriteU32(rival.NetId)
-            // Centimetres relative to the island, not the distant world origin.
-            vec3 p = rival.Pose.Position - BattleIsland.Center()
-            w.WriteI16((int16)(int)Math.Round(p.X * 100.0))
-            w.WriteI16((int16)(int)Math.Round(p.Y * 100.0))
-            w.WriteI16((int16)(int)Math.Round(p.Z * 100.0))
+            WriteIslandSpot(w, rival.Pose.Position)
             w.WriteI16(Millis(rival.Pose.Velocity.X))
             w.WriteI16(Millis(rival.Pose.Velocity.Z))
             w.WriteU16(rival.Pose.Yaw)
@@ -160,6 +179,12 @@ HellfeatherActorView
             next.FallAge[i] = r.ReadU8(packet.Data)
             next.FallYaw[i] = r.ReadU8(packet.Data)
         }
+        for i : 0; i < next.Magma.Len; i++ {
+            int age = (int)r.ReadU8(packet.Data)
+            if age > HellfeatherMagma.LastTick { return false }
+            next.Magma[i].Age = age
+            if age > 0 { next.Magma[i].Target = ReadIslandSpot(r, packet.Data) }
+        }
         for start : 0; start < next.Chests.Len; start += 8 {
             int bits = (int)r.ReadU8(packet.Data)
             for b : 0; b < 8 && start + b < next.Chests.Len; b++ {
@@ -172,10 +197,7 @@ HellfeatherActorView
         for i : 0; i < peers.Nearby; i++ {
             HellfeatherRival rival
             rival.NetId = r.ReadU32(packet.Data)
-            float x = (float)r.ReadI16(packet.Data) * 0.01
-            float y = (float)r.ReadI16(packet.Data) * 0.01
-            float z = (float)r.ReadI16(packet.Data) * 0.01
-            rival.Pose.Position = BattleIsland.Center() + vec3(x, y, z)
+            rival.Pose.Position = ReadIslandSpot(r, packet.Data)
             rival.Pose.Velocity.X = (float)r.ReadI16(packet.Data) * 0.001
             rival.Pose.Velocity.Z = (float)r.ReadI16(packet.Data) * 0.001
             rival.Pose.Yaw = r.ReadU16(packet.Data)
@@ -210,6 +232,11 @@ T{
         view.Chests[99] = true
         view.FallAge[15] = (uint8)255
         view.FallYaw[15] = (uint8)167
+        T.AreEqual((int)view.Magma.Len, BattleIsland.VentCount)
+        for i : 0; i < view.Magma.Len; i++ {
+            view.Magma[i].Age = 128 + i * 18
+            view.Magma[i].Target = BattleIsland.Vent(i) + vec3(7.43, -1.625, 5.61)
+        }
         view.Flight = 2
         view.FlightHeight = 17.3
         view.RavenSeconds = 13.2
@@ -258,6 +285,10 @@ T{
         T.IsTrue(heard.DropAt (0.01)== view.DropAt)
         T.AreEqual((int)heard.FallAge[15], 255)
         T.AreEqual((int)heard.FallYaw[15], 167)
+        for i : 0; i < view.Magma.Len; i++ {
+            T.AreEqual(heard.Magma[i].Age, view.Magma[i].Age)
+            T.IsTrue(heard.Magma[i].Target (0.02)== view.Magma[i].Target)
+        }
         T.IsFalse(HellfeatherActorView.ReadArena(packet, (uint32)7, heard, peers))
     }
 }

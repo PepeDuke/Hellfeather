@@ -1,0 +1,211 @@
+// Live team marks are a screen overlay. They never paint explored terrain,
+// and only the server's private squad snapshot can put a player on it.
+HellfeatherSquadPins
+{
+    int Count
+    vec2 [4] Center
+    int [4] Color
+    vec2 [4] Beyond
+    bool HideSelf
+    int Watching = -1
+
+    bool Near(vec2 pt, float halfWidth, float halfHeight)
+    {
+        for n : 0; n < Count; n++ {
+            if Math.Abs(pt.X - Center[n].X) < halfWidth && Math.Abs(pt.Y - Center[n].Y) < halfHeight { return true }
+        }
+        return false
+    }
+
+    Draw(QuaxelUi& ui)
+    {
+        for n : 0; n < Count; n++ {
+            vec2 dir = Beyond[n]
+            if dir.X != 0.0 || dir.Y != 0.0 {
+                HellfeatherRoyaleHud.Arrow(ui, Center[n] + dir * 7.0, dir, HellfeatherSquad.Ink(Color[n]))
+            }
+            if n == Watching { ui.OverlayRect((int)Center[n].X - 4, (int)Center[n].Y - 4, 9, 9, HellfeatherAutoMap.Self) }
+            HellfeatherSquad.Gem(ui, (int)Center[n].X, (int)Center[n].Y, Color[n])
+        }
+    }
+}
+
+HellfeatherAutoMap
+{
+    // At the raven and at a shared waypoint all five players may be on
+    // the same texel. Keep the local square centered and fan the diamonds
+    // out by one icon width, in a stable order around the common point.
+    HellfeatherSquadPins SquadPins(vec3 player, HellfeatherSquad squad, bool alive, uint32 watching)
+    {
+        HellfeatherSquadPins pins
+        pins.HideSelf = !alive || watching != (uint32)0
+        if squad.Count == 0 || ViewWidth < 24 || ViewHeight < 24 { return pins }
+        vec2 here = MapPoint(player)
+        for i : 0; i < squad.Count; i++ {
+            mate : squad.Members[i]
+            if !mate.Online || mate.Health <= 0 { continue }
+            vec2 point = MapPoint(mate.Position)
+            // While zoomed on a campaign map, point toward distant allies
+            // from the visible edge. The island always fits on the chart.
+            int pad = 4
+            vec2 arrow = vec2(0.0, 0.0)
+            if point.X < (float)(ViewX + pad) || point.X >= (float)(ViewX + ViewWidth - pad) || point.Y < (float)(ViewY + pad) || point.Y >= (float)(ViewY + ViewHeight - pad) {
+                vec2 delta = point - here
+                float distance = Math.Hypot(delta.X, delta.Y)
+                if distance > 0.1 { arrow = delta * (1.0 / distance) }
+                pad = 11
+            }
+            float left = (float)(ViewX + pad)
+            float right = (float)(ViewX + ViewWidth - pad - 1)
+            float top = (float)(ViewY + pad)
+            float bottom = (float)(ViewY + ViewHeight - pad - 1)
+            // Intersect the bearing from her square with the first edge.
+            // Clamping both axes alone crowds unrelated bearings into a corner.
+            if arrow.X > 0.001 { point = here + arrow * ((right - here.X) / arrow.X) }
+            if arrow.X < -0.001 { point = here + arrow * ((left - here.X) / arrow.X) }
+            if arrow.Y > 0.001 && point.Y > bottom { point = here + arrow * ((bottom - here.Y) / arrow.Y) }
+            if arrow.Y < -0.001 && point.Y < top { point = here + arrow * ((top - here.Y) / arrow.Y) }
+            point = vec2(Math.Clamp(point.X, left, right), Math.Clamp(point.Y, top, bottom))
+            vec2 pin = point
+            for j : 0; j < 17; j++ {
+                if j > 0 {
+                    int slot = (j - 1) % 8
+                    float angle = (float)(slot % 4) * 1.57079633 + (slot < 4 ? 0.0 | 0.78539816)
+                    float reach = j <= 8 ? 8.0 | 16.0
+                    pin = point + vec2(Math.Sin(angle), -Math.Cos(angle)) * reach
+                }
+                pin = vec2(Math.Round(pin.X), Math.Round(pin.Y))
+                if pin.X < left || pin.Y < top || pin.X > right || pin.Y > bottom { continue }
+                if !pins.HideSelf && Math.Abs(pin.X - here.X) < 7.5 && Math.Abs(pin.Y - here.Y) < 7.5 { continue }
+                if pins.Near(pin, 7.0, 7.0) { continue }
+                if mate.NetId == watching && watching != (uint32)0 { pins.Watching = pins.Count }
+                pins.Center[pins.Count] = pin
+                pins.Color[pins.Count] = mate.ColorIndex
+                pins.Beyond[pins.Count] = arrow
+                pins.Count++
+                break
+            }
+        }
+        return pins
+    }
+}
+T{
+    SquadMapUsesOnlyLivingTeammatesWhileRidingAndWatching()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelUi ui()
+        game.ConfigureUi(ui)
+        game.Terrain.Realm = HellfeatherRealm.BattleRoyale
+        game.AutoMap.Open = true
+        game.Royale.Active = true
+        game.Royale.Grouped = true
+        game.Royale.Flight = 1
+        game.Royale.RavenForward = vec3(1.0, 0.0, 0.0)
+        game.Royale.Center = BattleIsland.Center()
+        game.Royale.Radius = BattleIsland.Radius
+        game.Royale.NextCenter = BattleIsland.Center()
+        game.Royale.NextRadius = BattleIsland.Radius
+        game.Squad.Count = 4
+        vec3 raven = game.Royale.RavenAt()
+        for i : 0; i < 4; i++ {
+            game.Squad.Members[i].NetId = (uint32)(i + 11)
+            game.Squad.Members[i].Position = raven
+            game.Squad.Members[i].ColorIndex = i + 1
+            game.Squad.Members[i].Online = true
+            game.Squad.Members[i].Health = 65
+            game.Squad.Members[i].MaxHealth = 100
+        }
+        game.ArenaPeers.Nearby = 1
+        game.ArenaPeers.Rivals[0].NetId = (uint32)77
+        game.ArenaPeers.Rivals[0].Health = 100
+        game.ArenaPeers.Rivals[0].Pose.Position = BattleIsland.ZoneCenter(1)
+        game.DrawAutoMap(ui, world, 960, 540)
+        ui.Layout(960, 540, 0, 0, false)
+        int colors = 0
+        for i : 0; i < ui.CommandCount; i++ {
+            QuaxelUiCommand cmd = ui.GetCommand(i)
+            for c : 0; c <= 4; c++ {
+                if cmd.Color == HellfeatherSquad.Ink(c) { colors |= 1 << c }
+            }
+        }
+        // The squad has colors 1 through 4. A rival gets no gem.
+        T.AreEqual(colors, 0x1E)
+        vec2 self = game.AutoMap.MapPoint(raven)
+        HellfeatherSquadPins pins = game.AutoMap.SquadPins(raven, game.Squad, true, (uint32)0)
+        T.AreEqual(pins.Count, 4)
+        for i : 0; i < pins.Count; i++ {
+            T.IsTrue(Math.Hypot(pins.Center[i].X - self.X, pins.Center[i].Y - self.Y) >= 7.5)
+            for j : 0; j < i; j++ {
+                T.IsTrue(Math.Hypot(pins.Center[i].X - pins.Center[j].X, pins.Center[i].Y - pins.Center[j].Y) >= 7.0)
+            }
+        }
+        game.Squad.Members[0].Online = false
+        game.Squad.Members[1].Health = 0
+        game.Squad.Members[2].Position = BattleIsland.ZoneCenter(4)
+        game.Royale.Spectating = game.Squad.Members[2].NetId
+        game.Royale.SpectatorAt = game.Squad.Members[2].Position
+        game.Royale.Flight = 0
+        pins = game.AutoMap.SquadPins(game.Royale.SpectatorAt, game.Squad, false, game.Royale.Spectating)
+        T.IsTrue(pins.HideSelf)
+        T.AreEqual(pins.Count, 2)
+        T.AreEqual(pins.Watching, 0)
+        T.AreEqual(pins.Color[pins.Watching], 3)
+        ui.ClearOverlay()
+        game.DrawAutoMap(ui, world, 960, 540)
+        ui.Layout(960, 540, 0, 0, false)
+        for i : 0; i < ui.CommandCount; i++ {
+            QuaxelUiCommand cmd = ui.GetCommand(i)
+            T.IsTrue(cmd.Color != HellfeatherSquad.Ink(1) && cmd.Color != HellfeatherSquad.Ink(2))
+        }
+    }
+
+    SquadMapShowsDistantAlliesWithoutExploringForHer()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelUi ui()
+        game.ConfigureUi(ui)
+        game.AutoMap.Open = true
+        game.Squad.Count = 1
+        game.Squad.Members[0].NetId = (uint32)24
+        game.Squad.Members[0].Online = true
+        game.Squad.Members[0].Health = 80
+        game.Squad.Members[0].ColorIndex = 3
+        vec3 player = game.PlayerPlace.Position
+        game.ExploreMap(world)
+        vec2 here = game.AutoMap.TexelOf(player)
+        vec3 far = game.AutoMap.WorldOf(here.X + 192.0, here.Y + 96.0)
+        game.Squad.Members[0].Position = far
+        game.DrawAutoMap(ui, world, 960, 540)
+        HellfeatherSquadPins pins = game.AutoMap.SquadPins(player, game.Squad, true, (uint32)0)
+        T.AreEqual(pins.Count, 1)
+        vec2 self = game.AutoMap.MapPoint(player)
+        vec2 toPin = pins.Center[0] - self
+        T.IsTrue(pins.Beyond[0].X > 0.89 && Math.Abs(toPin.Y - toPin.X * 0.5) <= 1.0)
+        ui.Layout(960, 540, 0, 0, false)
+        bool marked = false
+        for i : 0; i < ui.CommandCount; i++ {
+            QuaxelUiCommand cmd = ui.GetCommand(i)
+            if cmd.Color == HellfeatherSquad.Ink(3) { marked = true }
+        }
+        T.IsTrue(marked)
+        game.AutoMap.Zoom(-3)
+        ui.ClearOverlay()
+        game.DrawAutoMap(ui, world, 960, 540)
+        pins = game.AutoMap.SquadPins(player, game.Squad, true, (uint32)0)
+        vec2 point = game.AutoMap.MapPoint(far)
+        T.IsTrue(pins.Beyond[0].X == 0.0 && Math.Abs(pins.Center[0].X - point.X) <= 0.5)
+        T.IsFalse(game.AutoMap.Seen(far))
+        game.Squad.Count = 0
+        ui.ClearOverlay()
+        game.DrawAutoMap(ui, world, 960, 540)
+        ui.Layout(960, 540, 0, 0, false)
+        for i : 0; i < ui.CommandCount; i++ {
+            QuaxelUiCommand cmd = ui.GetCommand(i)
+            T.IsTrue(cmd.Color != HellfeatherSquad.Ink(3))
+        }
+    }
+}

@@ -1,0 +1,288 @@
+// Roofs inherit the streamed wall node's lifetime, scale and floor height.
+// They never enter collision or the break journal. The main roof and upper
+// half of the two near walls lift as the player comes to a threshold.
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    -int [20] HallRoof
+    -int [20] RoofModel
+    -bool [20] HallOpen
+
+    -StepIslandHalls(QuaxelWorld& world, vec3 focus)
+    {
+        if Terrain.Realm != HellfeatherRealm.BattleRoyale || Terrain.Island.FirstRoom < 0 { return }
+        for i : 0; i < BattleIsland.HallCount; i++ {
+            int slot = Terrain.Island.FirstRoom + i
+            vec3 at = Terrain.PlacementPosition(slot)
+            int node = HallRoof[i]
+            if !world.Exists(node) || world.VolumeOf(node) != RoofModel[i] {
+                if !Terrain.IsReadyWithin(at, 0) { continue }
+                int wall = Terrain.PlacementNodeOf(slot)
+                if wall == 0 { continue }
+                if RoofModel[i] == 0 {
+                    BattleHallArt roof(i / 4, i % 2)
+                    RoofModel[i] = roof.BuildRoof(world, i % 4)
+                }
+                if RoofModel[i] < 0 { continue }
+                node = world.CreateChild(wall)
+                if node == 0 { continue }
+                float lift = (float)(BattleHallArt.RoofHeight - BattleHallArt.Eaves) * 0.5
+                world.AttachTransform(node, QuaxelTransform.Make(vec3(0.0, lift, 0.0), vec3(1.0, 1.0, 1.0)))
+                world.AttachVoxels(node, RoofModel[i])
+                world.SetCover(node, QuaxelCover.Window)
+                HallRoof[i] = node
+                HallOpen[i] = false
+            }
+            bool open = BattleIsland.RoofOpen(focus, at, HallOpen[i])
+            if open != HallOpen[i] {
+                HallOpen[i] = open
+                world.SetHidden(node, open)
+            }
+        }
+    }
+}
+T{
+    BattleIslandRoofsFollowDoorwaysAndSurviveStreaming()
+    {
+        QuaxelWorld world()
+        HellfeatherGame game()
+        T.IsTrue(game.Prepare(world))
+        int hall = 8
+        vec3 p = BattleIsland.World(BattleIsland.Halls[hall])
+        vec3 south = vec3(0.0, 0.0, 1.0)
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.BattleRoyale, p + south * 5.0, false))
+        p.Y = game.Terrain.GroundY(p.X, p.Z)
+        game.StepIslandHalls(world, p + vec3(0.0, HellfeatherRoyale.RavenHeight, 0.0))
+        int node = game.HallRoof[hall]
+        T.IsTrue(world.Exists(node))
+        T.IsFalse(world.IsHidden(node))
+        int volume = world.VolumeOf(node)
+
+        // A step either way at the lip of the porch must not flash the roof.
+        game.StepIslandHalls(world, p + south * 6.0)
+        T.IsFalse(world.IsHidden(node))
+        game.StepIslandHalls(world, p + south * 5.5)
+        T.IsTrue(world.IsHidden(node))
+        game.StepIslandHalls(world, p + south * 6.0)
+        T.IsTrue(world.IsHidden(node))
+        game.StepIslandHalls(world, p + south * 7.0)
+        T.IsFalse(world.IsHidden(node))
+
+        // Stream the entire room out while inside, then return to its porch.
+        // The new wall gets fresh visibility with the same roof volume.
+        game.StepIslandHalls(world, p)
+        T.IsTrue(world.IsHidden(node))
+        game.Terrain.ForceRadius = 1
+        vec3 away = BattleIsland.World(BattleIsland.Halls[19])
+        T.IsTrue(game.Terrain.Stream(world, away, 0))
+        game.StepIslandHalls(world, away)
+        T.IsFalse(world.Exists(node))
+        T.IsTrue(game.Terrain.Stream(world, p, 0))
+        game.StepIslandHalls(world, p + south * 7.0)
+        node = game.HallRoof[hall]
+        T.IsTrue(world.Exists(node))
+        T.AreEqual(world.VolumeOf(node), volume)
+        T.IsFalse(world.IsHidden(node))
+    }
+}
+
+BattleHallArt
+{
+    int BuildRoof(QuaxelWorld& world, int lot)
+    {
+        int v = world.CreateVolume(Width + Overhang * 2, RoofHeight, Depth + Overhang * 2)
+        if v < 0 { return -1 }
+        Shell(world, v, true)
+        // The beam above each door is seen edge-on through its eaves.
+        for side : 0...1 {
+            int x = side == 0 ? 4 | 81
+            int z = side == 0 ? 4 | 65
+            HellfeatherArt.Box(world, v, x, 20, 24, x + 3, 22, 48, Band)
+            HellfeatherArt.Box(world, v, 30, 20, z, 58, 22, z + 3, Band)
+            HellfeatherArt.Box(world, v, 2, 22, z, 86, 24, z + 3, Trim)
+            HellfeatherArt.Box(world, v, x, 22, 3, x + 3, 24, 69, Trim)
+        }
+        if District == 0 { Terrace(world, v, lot) }
+        else if District == 1 { Ossuary(world, v, lot) }
+        else if District == 2 { Thatch(world, v, lot) }
+        else if District == 3 { Customs(world, v, lot) }
+        else { Lodge(world, v, lot) }
+        return v
+    }
+
+    // Stepped turquoise tile with bright drips along the edges. At the top
+    // are a sun disk and the pin that casts its shadow on the terrace.
+    -Terrace(QuaxelWorld& world, int v, int lot)
+    {
+        int tiers = 3 + lot % 2
+        int rise = 4 + lot / 2
+        int pearl = HellfeatherArt.Rgb(0xffedb5)
+        for t : 0; t < tiers; t++ {
+            int x = 1 + t * 7
+            int z = 1 + t * 6
+            int h = Eaves + t * rise
+            HellfeatherArt.Box(world, v, x + 1, h, z + 1, 87 - x, h + rise, 71 - z, Base)
+            HellfeatherArt.Box(world, v, x, h + 1, z, 88 - x, h + 2, 72 - z, Trim)
+            for u : x; u < 88 - x; u++ | w : z; w < 72 - z; w++ {
+                int rim = Math.Min(Math.Min(u - x, 87 - u - x), Math.Min(w - z, 71 - w - z))
+                int col = HellfeatherArt.Rgb(HellfeatherArt.Shade(0x398483, 75 + HellfeatherArt.Hash(u / 4, w / 4, t) % 39))
+                if rim == 0 || rim == 4 && (u + w) % 3 == 0 { col = Trim }
+                if rim == 1 || (rim == 3 && (u + w) % 3 == 1) { col = pearl }
+                HellfeatherArt.Box(world, v, u, h + 2, w, u + 1, h + rise, w + 1, col)
+            }
+        }
+        int base = Eaves + tiers * rise
+        for u : -13...13 | w : -13...13 {
+            int r = u * u + w * w
+            bool spoke = u == 0 || w == 0 || Math.Abs(u) == Math.Abs(w)
+            if r > 165 || r >= 111 && !spoke || (r < 72 && r > 19 && !spoke) { continue }
+            int h = r < 20 ? 4 | (spoke ? 2 | 1)
+            HellfeatherArt.Box(world, v, 44 + u, base, 36 + w, 45 + u, base + h, 37 + w, spoke ? pearl | Trim)
+        }
+        int count = lot == 1 ? 2 | 1
+        for k : 0; k < count; k++ {
+            int cx = count == 2 ? 31 + 26 * k | 44
+            int height = lot == 2 ? 8 | (lot == 3 ? 19 | 14)
+            for y : 0; y < height; y++ {
+                int d = y < 3 ? 5 | (height - y < 4 ? height - y | 3)
+                int hue = y == 3 || y >= height - 4 ? Trim | pearl
+                HellfeatherArt.Box(world, v, cx - d, base + y, 36 - d, cx + d, base + y + 1, 36 + d, hue)
+            }
+        }
+    }
+
+    // Irregular spires over a low ash roof. The square bells and peaked
+    // arches face out toward the burial paths.
+    -Ossuary(QuaxelWorld& world, int v, int lot)
+    {
+        int ash = HellfeatherArt.Rgb(0x3e3545)
+        int bone = HellfeatherArt.Rgb(0xb5ab9c)
+        int pitch = 38 + 4 * lot
+        RavenfordArt.RoofAlongX(world, v, 4, 84, 4, 68, 25, 4, RavenfordArt.WallStyle.Stone, pitch)
+        int ridge = 25 + pitch * 36 / 100
+        for z : 0...71 {
+            int top = 25 + (36 - Math.Abs(z - 36)) * pitch / 100
+            for x : 0; x < 88; x += 17 {
+                HellfeatherArt.Box(world, v, x, top - 1, z, x + 2, top + 2, z + 1, z % 11 == 0 ? Trim | Band)
+            }
+            for y : 25; y < top; y++ { world.SetVoxel(v, 5, y, z, HellfeatherArt.StoneColor(z, y, 5)) }
+        }
+        HellfeatherArt.Box(world, v, 2, ridge, 34, 86, ridge + 2, 38, Band)
+        for tower : 0; tower < (lot == 0 ? 1 | 2); tower++ {
+            int cx = lot == 0 ? 44 | 18 + tower * 52
+            int cz = lot == 3 ? 49 | 36
+            int high = 48 + (lot + tower) % 3 * 3
+            HellfeatherArt.StoneBox(world, v, cx - 9, 25, cz - 9, cx + 9, high, cz + 9)
+            HellfeatherArt.Box(world, v, cx - 10, high - 2, cz - 10, cx + 10, high, cz + 10, Band)
+            for w : -5...5 | y : high - 15; y < high - 2; y++ {
+                if !HellfeatherArt.InArch(w, y, 0, 6, high - 15, high - 10) { continue }
+                int col = !HellfeatherArt.InArch(w, y, 0, 5, high - 14, high - 10) ? bone | (w == 0 || y == high - 11 ? Trim | ash)
+                world.SetVoxel(v, cx + w, y, cz + 9, col)
+                world.SetVoxel(v, cx + 9, y, cz + w, col)
+            }
+            RavenfordArt.Pyramid(world, v, cx, cz, 11, high, 11)
+            HellfeatherArt.Box(world, v, cx - 1, high + 8, cz - 1, cx + 1, high + 14, cz + 1, Trim)
+        }
+    }
+
+    // Marsh roofers tie each course of rushes over the last. A ragged
+    // edge hangs past the boardwalk, with green bindings at either end.
+    -Thatch(QuaxelWorld& world, int v, int lot)
+    {
+        int [4] hue = {0xaf7039, 0xab812f, 0x9a8b45, 0xbc7c44}
+        int pitch = 50 + 4 * lot
+        for x : 0...87 | z : 0...71 {
+            int edge = Math.Min(Math.Min(x, 87 - x), Math.Min(z, 71 - z))
+            int depth = Math.Min(edge, 28)
+            int stalk = HellfeatherArt.Hash(x / 2, z / 2, lot)
+            int h = Eaves + 2 + depth * pitch / 100 + (depth > 14 ? (depth - 14) / 3 | 0)
+            int color = HellfeatherArt.Rgb(HellfeatherArt.Shade(hue[lot], 72 + stalk % 38 + (depth % 5) * 7))
+            if depth % 6 == 0 { color = Base }
+            if depth < 8 && stalk % 13 < 2 { color = HellfeatherArt.Rgb(0x537745) }
+            int fringe = edge < 3 ? stalk % 5 | 0
+            bool tied = Math.Abs(x - 44) == 20 || Math.Abs(z - 36) == 22
+            HellfeatherArt.Box(world, v, x, h - 4 - fringe, z, x + 1, h + (tied ? 1 | 0), z + 1, tied ? Band | color)
+        }
+        int high = Eaves + 2 + 28 * pitch / 100 + 4
+        RavenfordArt.Timber(world, v, 19, high, 35, 69, high + 3, 38)
+        for k : 0...1 {
+            int sign = k == 0 ? -1 | 1
+            for j : 0...8 {
+                int x = 44 + sign * (23 + j)
+                int y = high + j / 2
+                HellfeatherArt.Box(world, v, x, y, 35, x + 1, y + 3, 38, j < 5 ? Trim | Band)
+            }
+        }
+        // Louvered smoke vent with a small woven cap.
+        int vent = lot % 2 == 0 ? 35 | 52
+        for y : high; y < high + 7; y++ {
+            HellfeatherArt.Box(world, v, vent - 5, y, 31, vent + 5, y + 1, 41, y % 2 == 0 ? Base | Trim)
+        }
+        RavenfordArt.Pyramid(world, v, vent, 36, 8, high + 7, 5)
+    }
+
+    // Broad copper barrel vaults. Their ribs follow the same profile as
+    // a ship's frames, and hoist wheels line up with the loading doors.
+    -Customs(QuaxelWorld& world, int v, int lot)
+    {
+        int [4] skin = {0x397b85, 0xbd6b40, 0x4d8991, 0x477b72}
+        int brass = HellfeatherArt.Rgb(0xe8a951)
+        int bays = lot % 2 + 1
+        int span = 88 / bays
+        for x : 0...87 {
+            float u = (float)((x % span) * 2 + 1 - span) / (float)span
+            int top = 26 + (int)(Math.Sqrt(1.0 - u * u) * (bays == 2 ? 13.0 | 19.0))
+            for z : 0...71 {
+                int tile = HellfeatherArt.Hash(x / 5, z / 8, 41)
+                int color = HellfeatherArt.Rgb(HellfeatherArt.Shade(skin[lot], 80 + tile % 29))
+                bool rib = z % 14 < 2 || z >= 70 || x % span < 2 || x % span >= span - 2
+                if x % 6 == 0 || z % 8 == 0 { color = Base }
+                HellfeatherArt.Box(world, v, x, top - 3, z, x + 1, top + (rib ? 2 | 0), z + 1, rib ? brass | color)
+            }
+            for y : Eaves; y < top; y++ {
+                int face = RavenfordArt.WallColor(RavenfordArt.WallStyle.Frame, x, y, 0)
+                HellfeatherArt.Box(world, v, x, y, 4, x + 1, y + 1, 6, face)
+                HellfeatherArt.Box(world, v, x, y, 66, x + 1, y + 1, 68, face)
+            }
+        }
+        int lift = bays == 2 ? 22 | 44
+        if lot == 3 { lift = 59 }
+        RavenfordArt.Timber(world, v, lift - 2, 28, 54, lift + 2, 56, 58)
+        RavenfordArt.Timber(world, v, lift - 2, 52, 48, lift + 2, 55, 72)
+        for dx : -6...6 | dy : -6...6 {
+            int r = dx * dx + dy * dy
+            if r > 38 || r < 21 && dx != 0 && dy != 0 { continue }
+            HellfeatherArt.Box(world, v, lift + dx, 48 + dy, 68, lift + dx + 1, 49 + dy, 70, r > 20 ? brass | Base)
+        }
+        // A striped cloth hood protects the scales beneath it.
+        for u : 30...57 | z : 66...71 {
+            int y = 26 - (z - 66) / 2
+            HellfeatherArt.Box(world, v, u, y - 1, z, u + 1, y + 1, z + 1, u / 4 % 2 == 0 ? Band | HellfeatherArt.Rgb(0xf7dfaa))
+        }
+    }
+
+    -Lodge(QuaxelWorld& world, int v, int lot)
+    {
+        int pine = HellfeatherArt.Rgb(0x32594c)
+        int pitch = 59 + 5 * lot
+        RavenfordArt.RoofAlongZ(world, v, 4, 84, 4, 68, 25, 4, RavenfordArt.WallStyle.Frame, pitch)
+        for x : 0...87 {
+            int top = 25 + (44 - Math.Abs(x - 44)) * pitch / 100
+            for z : 1; z < 72; z += 68 {
+                int color = x % 12 == 0 ? Trim | pine
+                HellfeatherArt.Box(world, v, x, top - 3, z, x + 1, top + 2, z + 3, color)
+            }
+            for y : 25; y < top; y++ { world.SetVoxel(v, x, y, 4, RavenfordArt.PlankColor(x, y)) }
+        }
+        int ridge = 25 + 44 * pitch / 100
+        RavenfordArt.Timber(world, v, 42, ridge, 0, 46, ridge + 3, 72)
+        int chimney = lot % 2 == 0 ? 16 | 62
+        RavenfordArt.Chimney(world, v, chimney, 15 + lot * 5, 25, ridge + 5)
+        // The sawyers' weathered round blade, bolted into the tie beam.
+        for dx : -9...9 | dy : -9...9 {
+            int d = dx * dx + dy * dy
+            if d > 81 || d > 61 && (dx + dy) % 3 != 0 { continue }
+            int steel = HellfeatherArt.Rgb(0xb3b6b1)
+            HellfeatherArt.Box(world, v, 44 + dx, 35 + dy, 68, 45 + dx, 36 + dy, 70, d < 9 ? Base | steel)
+        }
+    }
+}

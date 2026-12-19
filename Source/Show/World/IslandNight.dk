@@ -1,0 +1,503 @@
+// A plume belongs to the terrain. The server's separate warning and flying
+// stone can start and stop without restarting the simmering crater.
+HellfeatherCaldera
+{
+    int Mouth
+    int Runoff
+    int Fork
+    int Plume
+    int Embers
+
+    Clear(QuaxelWorld& world)
+    {
+        if Mouth == 0 { return }
+        world.StopEffect(Plume)
+        world.StopEffect(Embers)
+        world.DestroyNode(Mouth)
+        world.DestroyNode(Runoff)
+        world.DestroyNode(Fork)
+        Mouth = 0
+        Runoff = 0
+        Fork = 0
+        Plume = 0
+        Embers = 0
+    }
+
+    Smoke(QuaxelWorld& world, vec3 mouth)
+    {
+        vec3 up = vec3(-0.15, 1.0, 0.06)
+        if !world.IsEffectPlaying(Plume) {
+            QuaxelEffectStyle ash = QuaxelEffectStyle.Smoke()
+            ash.VoxelSize = 0.067
+            ash.Contact = QuaxelEffectContact.Pass
+            ash.SpawnRadius = 1.0
+            ash.Rate = 8.0
+            ash.SpeedMin = 0.8
+            ash.SpeedMax = 1.5
+            ash.SizeStart = 1.25
+            ash.SizeEnd = 3.5
+            ash.DensityStart = 0.23
+            ash.ColorStart = 0xe28a59
+            ash.ColorMiddle = 0x845455
+            ash.ColorEnd = 0x453944
+            ash.MiddleAt = 0.44
+            Plume = world.StartEffect(ash, mouth + vec3(0.0, 1.35, 0.0), up)
+        }
+        if !world.IsEffectPlaying(Embers) {
+            QuaxelEffectStyle sparks = QuaxelEffectStyle.Fire()
+            sparks.VoxelSize = 0.060
+            sparks.SpawnRadius = 1.35
+            sparks.Rate = 38.0
+            sparks.Contact = QuaxelEffectContact.Pass
+            sparks.SpeedMin = 0.6
+            sparks.SpeedMax = 3.2
+            sparks.MaxParticles = 48
+            sparks.LifeMin = 0.35
+            sparks.LifeMax = 1.26
+            sparks.SizeStart = 0.95
+            sparks.ColorMiddle = 0xff5615
+            sparks.ColorEnd = 0x7e1420
+            Embers = world.StartEffect(sparks, mouth, up)
+        }
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    -HellfeatherCaldera [3] Calderas
+    -HellfeatherSunDial Dial
+    -int PierLight
+    -int QuaySweep
+    -int MillSpray
+    -int MillWindow
+    -float LightCheckIn
+    -float NightAge
+
+    -vec3 IslandFocus()
+    {
+        if Royale.Active && Royale.Spectating != (uint32)0 { return Royale.SpectatorAt }
+        return PlayerPlace.Position
+    }
+
+    -LeaveIslandNight(QuaxelWorld& world)
+    {
+        for vent : Calderas { vent.Clear(world) }
+        Dial.Clear(world)
+        LeaveBeacon(world)
+        LeaveMillRace(world)
+        if PlayerNode != 0 { world.RemovePointLight(PlayerNode) }
+        if Globes.Health.Root != 0 { world.RemovePointLight(Globes.Health.Root) }
+        if Globes.Mana.Root != 0 { world.RemovePointLight(Globes.Mana.Root) }
+        if HudVoxels.Node != 0 { world.RemovePointLight(HudVoxels.Node) }
+        if ScoreFrame.Node != 0 { world.RemovePointLight(ScoreFrame.Node) }
+        LightCheckIn = 0.0
+        NightAge = 0.0
+    }
+
+    -StepIslandNight(QuaxelWorld& world, vec3 focus, float dt)
+    {
+        NightAge += dt
+        Dial.Step(world, Royale, focus, dt, NightAge, Fires.EmitPointLights)
+        StepBeacon(world, focus)
+        for i : 0; i < BattleIsland.VentCount; i++ {
+            vec3 mouth = BattleIsland.Vent(i)
+            if GroundDistance(focus, mouth) > 40.0 {
+                Calderas[i].Clear(world)
+                continue
+            }
+            if Calderas[i].Mouth == 0 {
+                Calderas[i].Mouth = SpawnAreaLight(world, mouth + vec3(0.0, 2.15, 0.0), 9.0, 42.0, vec3(1.0, 0.15, 0.018))
+                Calderas[i].Runoff = SpawnAreaLight(world, BattleIsland.Fissure(i) + vec3(0.0, 1.5, 0.0), 6.0, 18.0, vec3(1.0, 0.12, 0.012))
+                Calderas[i].Fork = SpawnAreaLight(world, BattleIsland.FissureEnd(i) + vec3(0.0, 1.3, 0.0), 4.5, 11.0, vec3(1.0, 0.13, 0.02))
+            }
+            if Fires.EmitPointLights {
+                QuaxelPointLight heat = world.GetPointLight(Calderas[i].Mouth)
+                float phase = NightAge + (float)i * 2.3
+                heat.Intensity = 42.0 + 5.0 * Math.Sin(phase * 2.3) + 2.0 * Math.Sin(phase * 7.3)
+                world.SetPointLight(Calderas[i].Mouth, heat)
+            }
+            Calderas[i].Smoke(world, mouth + vec3(0.0, 0.16, 0.0))
+        }
+        LightCheckIn -= dt
+        if LightCheckIn <= 0.0 {
+            LightCheckIn = 0.2
+            StepMillRace(world, focus)
+            if Fires.EmitPointLights { StepIslandLootLights(world, focus) }
+        }
+        if !Fires.EmitPointLights { return }
+        // Keep the focus on the local fighter as she crosses a dark patch.
+        // No rival positions are used to light the scene.
+        if PlayerNode != 0 {
+            if Royale.Spectating != (uint32)0 || PlayerHealth <= 0 { world.RemovePointLight(PlayerNode) }
+            else if !world.Has(PlayerNode, QuaxelComponents.PointLight) {
+                QuaxelPointLight rim
+                rim.Offset = vec3(0.68, 1.93, 0.65)
+                rim.Color = vec3(1.0, 0.82, 0.62)
+                rim.Radius = 3.9
+                rim.Intensity = 7.2
+                world.SetPointLight(PlayerNode, rim)
+            }
+        }
+        // These voxel gauges sit behind the eye, well clear of play.
+        if Globes.Health.Root != 0 && !world.Has(Globes.Health.Root, QuaxelComponents.PointLight) {
+            QuaxelPointLight glass
+            glass.Offset = vec3(1.3, 5.0, 2.7)
+            glass.Radius = 10.0
+            glass.Intensity = 33.0
+            glass.Color = vec3(1.0, 0.94, 0.90)
+            world.SetPointLight(Globes.Health.Root, glass)
+            world.SetPointLight(Globes.Mana.Root, glass)
+        }
+        HudVoxels.LightFrame(world)
+        if ScoreShown { ScoreFrame.LightFrame(world) }
+    }
+
+    // Amber marks sealed loot even inside a dark hall. A chipped lid
+    // has already released its loot. The light dies with the lid.
+    -StepIslandLootLights(QuaxelWorld& world, vec3 focus)
+    {
+        for i : BattleIsland.FirstRare; i < BattleIsland.ChestCount; i++ {
+            int p = Terrain.ChestPlacement(i)
+            if p < 0 { continue }
+            int node = Terrain.PlacementNodeOf(p)
+            if node == 0 { continue }
+            bool near = GroundDistance(focus, BattleIsland.Chest(i)) <= HellfeatherSpots.WakeRadius
+            if !near || Terrain.Placements[p].Chipped || Terrain.Placements[p].Destroyed || Royale.Chests[i] {
+                world.RemovePointLight(node)
+                continue
+            }
+            if world.Has(node, QuaxelComponents.PointLight) { continue }
+            QuaxelPointLight jewel
+            jewel.Offset = vec3(0.0, 18.0, 0.0)
+            jewel.Color = vec3(1.0, 0.61, 0.20)
+            jewel.Radius = 4.5
+            jewel.Intensity = 5.6
+            world.SetPointLight(node, jewel)
+        }
+    }
+
+    -LeaveBeacon(QuaxelWorld& world)
+    {
+        if PierLight == 0 { return }
+        world.DestroyNode(PierLight)
+        world.DestroyNode(QuaySweep)
+        PierLight = 0
+        QuaySweep = 0
+    }
+
+    -StepBeacon(QuaxelWorld& world, vec3 focus)
+    {
+        vec3 pier = BattleIsland.World(vec2(BattleIsland.BeaconX, BattleIsland.BeaconZ))
+        if !Fires.EmitPointLights || GroundDistance(focus, pier) > 40.0 {
+            LeaveBeacon(world)
+            return
+        }
+        if PierLight == 0 {
+            int tower = PlacementOf(Terrain.Island.Beacon)
+            if tower < 0 { return }
+            vec3 deck = Terrain.PlacementPosition(tower)
+            vec3 lens = deck + vec3(0.0, (float)BattleIslandArt.Lens * HellfeatherArt.FineVoxel, 0.0)
+            PierLight = SpawnAreaLight(world, lens, 7.5, 15.0, vec3(1.0, 0.76, 0.36))
+            QuaySweep = SpawnAreaLight(world, deck + vec3(0.0, 2.7, 0.0), 8.0, 28.0, vec3(1.0, 0.85, 0.48))
+        }
+        // The turning reflector sweeps across the causeway once per
+        // revolution. The light on the water shares the lens bearing.
+        float angle = NightAge * 0.64
+        vec3 axis = vec3(Math.Sin(angle), 0.0, -Math.Cos(angle))
+        QuaxelPointLight lamp = world.GetPointLight(PierLight)
+        lamp.Offset = axis * 0.72
+        world.SetPointLight(PierLight, lamp)
+        QuaxelPointLight sweep = world.GetPointLight(QuaySweep)
+        sweep.Offset = axis * 10.0
+        world.SetPointLight(QuaySweep, sweep)
+    }
+
+    -LeaveMillRace(QuaxelWorld& world)
+    {
+        if MillWindow != 0 { world.DestroyNode(MillWindow) }
+        if MillSpray != 0 { world.StopEffect(MillSpray) }
+        MillWindow = 0
+        MillSpray = 0
+    }
+
+    -StepMillRace(QuaxelWorld& world, vec3 focus)
+    {
+        if GroundDistance(focus, BattleIsland.Landmark(12)) > HellfeatherSpots.WakeRadius {
+            LeaveMillRace(world)
+            return
+        }
+        int index = PlacementOf(Terrain.Mill.Mill)
+        if index < 0 || Terrain.Placements[index].Destroyed {
+            LeaveMillRace(world)
+            return
+        }
+        vec3 p = Terrain.PlacementPosition(index)
+        if Fires.EmitPointLights && MillWindow == 0 {
+            MillWindow = SpawnAreaLight(world, p + vec3(1.12, 3.56, 2.1), 6.5, 11.5, vec3(1.0, 0.45, 0.095))
+        }
+        if world.IsEffectPlaying(MillSpray) { return }
+        vec3 race = p + vec3(HobbsMill.WheelSide - 0.25, 0.0, 0.35)
+        race.Y = Terrain.SurfaceY(Terrain.ColumnHeight(Terrain.ColumnAt(race.X), Terrain.ColumnAt(race.Z))) + 0.08
+        QuaxelEffectStyle water = HellfeatherWater.Glints()
+        water.VoxelSize = 0.08
+        water.Rate = 31.0
+        water.SpeedMin = 0.8
+        water.SpeedMax = 1.6
+        water.Spread = 36.0
+        water.SpawnRadius = 0.38
+        water.LifeMin = 0.20
+        water.LifeMax = 0.59
+        water.DensityEnd = 0.0
+        water.SizeStart = 0.78
+        water.Gravity = -3.2
+        MillSpray = world.StartEffect(water, race, vec3(0.25, 0.94, 0.25))
+    }
+}
+
+HellfeatherHudVoxels
+{
+    // The relief scales with the window. Keep the lamp at the same
+    // distance in camera space so resizing does not wash out the frame.
+    LightFrame(QuaxelWorld& world)
+    {
+        if Node == 0 || Volume < 0 { return }
+        QuaxelTransform pose = world.GetTransform(Node)
+        if pose.Scale.X <= 0.0 { return }
+        QuaxelPointLight key
+        key.Offset = vec3(2.5, 6.1, 4.5) * (1.0 / pose.Scale.X)
+        key.Radius = 16.0
+        key.Intensity = 65.0
+        key.Color = vec3(1.0, 0.94, 0.87)
+        world.SetPointLight(Node, key)
+    }
+}
+
+// A compass set into the Sun Court. Its brass hand reads the announced
+// ring on the same frame as the chart, with a round counterweight at the tail.
+HellfeatherSunDial
+{
+    int Hand
+    -int Plate = -1
+    -float Bearing
+
+    Clear(QuaxelWorld& world)
+    {
+        if Hand != 0 { world.DestroyNode(Hand) }
+        Hand = 0
+    }
+
+    Step(QuaxelWorld& world, HellfeatherRoyale match, vec3 focus, float dt, float age, bool lights)
+    {
+        vec3 center = BattleIsland.Center()
+        if Math.Hypot(center.X - focus.X, center.Z - focus.Z) > 30.0 {
+            Clear(world)
+            return
+        }
+        vec3 next = match.NextCenter - center
+        // At rest the hand faces the northern road. Between phases it
+        // sweeps to the new bearing by the shorter route around the dial.
+        float aim = 3.14159265
+        if match.Active && match.NextRadius > 0.0 && Math.Hypot(next.X, next.Z) > 0.1 { aim = Math.Atan2(next.X, next.Z) }
+        if Hand == 0 {
+            if Plate < 0 { Plate = HellfeatherSunDial.Build(world) }
+            if Plate < 0 { return }
+            Hand = world.CreateNode()
+            world.AttachTransform(Hand, QuaxelTransform.Make(center, vec3(1.0, 1.0, 1.0)))
+            world.AttachVoxels(Hand, Plate)
+            Bearing = aim
+        } else {
+            float turn = aim - Bearing
+            float pace = 3.3 * dt
+            Bearing += Math.Clamp(Math.Atan2(Math.Sin(turn), Math.Cos(turn)), -pace, pace)
+        }
+        vec3 ray = vec3(Math.Sin(Bearing), 0.0, Math.Cos(Bearing))
+        float cell = HellfeatherArt.FineVoxel
+        center.Y = (float)BattleIsland.Elevation(0.0, 0.0, 0.0) * QuaxelTerrain.Cell + 0.05
+        QuaxelTransform tr = QuaxelTransform.Make(center + ray * 2.0, vec3(cell, cell, cell))
+        tr.FacingX = ray.X
+        tr.FacingZ = ray.Z
+        world.SetTransform(Hand, tr)
+        if lights {
+            // Trace the ray in light toward the next circle.
+            float pulse = Math.Mod(age * (match.Closing ? 0.80 | 0.48), 1.0)
+            QuaxelPointLight sun
+            sun.Offset = vec3(0.0, 27.0, -32.0 + 120.0 * pulse)
+            sun.Color = vec3(1.0, 0.60, 0.15)
+            sun.Radius = 5.2
+            sun.Intensity = 4.0 + 8.0 * Math.Sin(3.14159265 * pulse)
+            world.SetPointLight(Hand, sun)
+        }
+    }
+}
+#{
+    -int Build(QuaxelWorld& world)
+    {
+        // The narrow raised inlay stops before the first descending step.
+        int volume = world.CreateVolume(32, 4, 144)
+        if volume < 0 { return -1 }
+        for x : 0; x < 32; x++ | z : 0; z < 144; z++ {
+            float side = Math.Abs((float)x - 15.5)
+            float run = (float)z - 39.5
+            float pivot = Math.Hypot(side, run)
+            float knob = Math.Hypot(side, run + 25.0)
+            float face = Math.Abs(run - 74.0)
+            float feather = Math.Abs(run - 68.0 - side * 0.68)
+            bool vane = run > 65.0 && run < 103.0 && side < (103.0 - run) * 0.45 && run > 76.0 - side * 0.82
+            bool stem = run > -25.0 && run < 83.0 && side <= (run > 0.0 ? 2.6 | 1.75)
+            bool filigree = side < 12.0 && feather < 1.6
+            bool eye = pivot < 10.0 || knob < 6.5
+            if !vane && !stem && !eye && !filigree { continue }
+            int ink = side < 1.0 ? 0xfff2a4 | 0xe7a42a
+            if vane && side > 1.0 { ink = side > (103.0 - run) * 0.45 - 2.0 ? 0xffd653 | 0x9f4b14 }
+            if filigree { ink = 0xe4a52c }
+            if face < 2.0 && side < 1.0 { ink = 0xffffff }
+            if eye {
+                float r = Math.Min(pivot, knob * 1.5)
+                ink = r > 8.0 ? 0xffde6b | (r > 5.5 ? 0x754116 | (r > 3.5 ? 0xe79822 | 0xfff7a4))
+            }
+            world.SetVoxel(volume, x, 1, z, HellfeatherArt.Rgb(0x5d331c))
+            world.SetVoxel(volume, x, 2, z, HellfeatherArt.Rgb(ink))
+            if pivot < 6.0 || (vane && side < 1.0) { world.SetVoxel(volume, x, 3, z, HellfeatherArt.Rgb(ink)) }
+        }
+        return volume
+    }
+}
+
+HellfeatherTerrain : QuaxelTerrain
+{
+}
+T{
+    IslandNightKeepsTheFiresDryAndLampsOnTheirLandings()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        vec3 center = BattleIsland.Center()
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.BattleRoyale, center, false))
+        int lamps = 0
+        int hearths = 0
+        int bad = 0
+        for i : 0; i < game.Terrain.Placements.Len; i++ {
+            int v = game.Terrain.Placements[i].Volume
+            bool fire = v == game.Terrain.Town.Volumes.Campfire
+            bool lamp = v == game.Terrain.Island.FerryLamp || v == game.Terrain.Island.GateLamp
+            if !lamp && !fire { continue }
+            if fire { hearths++ } else { lamps++ }
+            vec3 p = game.Terrain.PlacementPosition(i) - center
+            int high = -100
+            int low = 100
+            bool wet = false
+            for x : -1...1 | z : -1...1 {
+                float px = p.X + (float)x * (fire ? 0.875 | 0.125)
+                float pz = p.Z + (float)z * (fire ? 0.875 | 0.125)
+                QuaxelTerrainColumn column
+                BattleIsland.Column(px, pz, column)
+                high = Math.Max(high, column.Height)
+                low = Math.Min(low, column.Height)
+                wet = wet || BattleIsland.ShoreWet(px, pz) || column.Surface == HellfeatherSurface.Magma
+                if fire && (column.Surface == HellfeatherSurface.Boardwalk || column.Surface == HellfeatherSurface.Timber) { wet = true }
+            }
+            if wet || high - low > (fire ? 3 | 2) {
+                Print((fire ? "Hearth " | "Lamp ") + QuaxelUi.FormatInt((int)(p.X * 100.0)) + " " + QuaxelUi.FormatInt((int)(p.Z * 100.0)) + " cm, height range " + QuaxelUi.FormatInt(high - low) + (wet ? " wet or timber" | ""))
+                bad++
+            }
+        }
+        // All authored light sources need a home even after other props
+        // have claimed their footprints in this clearing.
+        QuaxelTerrainPlacer layout
+        game.Terrain.PlaceIslandLights(0.0, 0.0, layout)
+        for lamp : layout.Offers {
+            bool found = false
+            for n : 0; n < game.Terrain.Placements.Len; n++ {
+                if game.Terrain.Placements[n].Volume != lamp.Volume { continue }
+                vec3 site = game.Terrain.PlacementPosition(n) - center
+                if Math.Hypot(site.X - lamp.X, site.Z - lamp.Z) < 0.1 { found = true }
+            }
+            if !found {
+                Print("Missing light at " + QuaxelUi.FormatInt((int)(lamp.X * 100.0)) + " " + QuaxelUi.FormatInt((int)(lamp.Z * 100.0)) + " cm")
+                bad++
+            }
+        }
+        T.AreEqual(bad, 0)
+        T.AreEqual(hearths, (int)BattleIsland.Hearths.Len)
+        T.AreEqual(lamps, (int)(BattleIsland.Halls.Len + 8 + BattleIsland.RoadLamps.Len + BattleIsland.WaterLamps.Len))
+    }
+
+}
+
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+}
+T{
+    IslandNightFollowsTheRingAndGoesOutWhenSheReturnsHome()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        vec3 center = BattleIsland.Center()
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.BattleRoyale, center, false))
+        game.Royale.Active = true
+        game.Royale.NextCenter = center + vec3(21.0, 0.0, 0.0)
+        game.Royale.NextRadius = 45.0
+        game.StepAtmosphere(world, 0.5)
+        int hand = game.Dial.Hand
+        T.IsTrue(hand > 0)
+        QuaxelTransform pose = world.GetTransform(hand)
+        T.IsTrue(pose.FacingX > 0.99)
+        T.IsTrue(world.SkyColor.Y < 0.12)
+        T.IsTrue(world.Has(game.Globes.Health.Root, QuaxelComponents.PointLight))
+        T.IsTrue(world.Has(game.PlayerNode, QuaxelComponents.PointLight))
+        game.Royale.NextCenter = center + vec3(0.0, 0.0, 16.0)
+        game.StepAtmosphere(world, 0.5)
+        pose = world.GetTransform(hand)
+        T.IsTrue(pose.FacingZ > 0.99)
+        game.Royale.Spectating = (uint32)31
+        game.Royale.SpectatorAt = BattleIsland.World(vec2(BattleIsland.BeaconX, BattleIsland.BeaconZ))
+        game.StepAtmosphere(world, 0.5)
+        T.IsTrue(game.PierLight != 0 && world.Has(game.QuaySweep, QuaxelComponents.PointLight))
+        QuaxelPointLight beam = world.GetPointLight(game.QuaySweep)
+        game.StepAtmosphere(world, 0.5)
+        QuaxelPointLight moved = world.GetPointLight(game.QuaySweep)
+        T.IsTrue((moved.Offset - beam.Offset).Length() > 2.0)
+        game.Royale.SpectatorAt = BattleIsland.Landmark(12)
+        game.StepAtmosphere(world, 0.5)
+        T.AreEqual(game.PierLight, 0)
+        T.IsTrue(game.MillWindow != 0 && world.IsEffectPlaying(game.MillSpray))
+        game.Royale.SpectatorAt = BattleIsland.Vent(0)
+        game.StepAtmosphere(world, 0.5)
+        T.AreEqual(game.MillWindow, 0)
+        T.AreEqual(game.Dial.Hand, 0)
+        int light = game.Calderas[0].Mouth
+        T.IsTrue(light != 0 && world.Has(light, QuaxelComponents.PointLight))
+        T.IsFalse(world.Has(game.PlayerNode, QuaxelComponents.PointLight))
+        game.Royale.Active = false
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.OrrasCrossing, HellfeatherRealm.CrossingCenter(), false))
+        game.StepAtmosphere(world, 0.5)
+        T.IsFalse(world.Exists(light))
+        T.IsFalse(world.Has(game.Globes.Health.Root, QuaxelComponents.PointLight))
+        HellfeatherAtmosphere hub = HellfeatherAtmosphere.Crossing()
+        T.IsTrue(world.SunColor == hub.Sun)
+    }
+
+    IslandNightLightsOnlySealedTreasure()
+    {
+        QuaxelWorld world()
+        HellfeatherGame game()
+        T.IsTrue(game.Prepare(world))
+        int i = BattleIsland.FirstRare
+        vec3 at = BattleIsland.Chest(i)
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.BattleRoyale, BattleIsland.Spawn(44), false))
+        T.IsTrue(game.Terrain.Stream(world, at, 0))
+        game.StepIslandLootLights(world, at)
+        int slot = game.Terrain.ChestPlacement(i)
+        int chest = game.Terrain.PlacementNodeOf(slot)
+        T.IsTrue(chest != 0 && world.Has(chest, QuaxelComponents.PointLight))
+        game.StepIslandLootLights(world, BattleIsland.ZoneCenter(3))
+        T.IsFalse(world.Has(chest, QuaxelComponents.PointLight))
+        game.StepIslandLootLights(world, at)
+        T.IsTrue(world.Has(chest, QuaxelComponents.PointLight))
+        T.IsTrue(game.Terrain.OpenIslandChest(world, i))
+        game.StepIslandLootLights(world, at)
+        T.IsFalse(world.Has(game.Terrain.PlacementNodeOf(slot), QuaxelComponents.PointLight))
+    }
+}

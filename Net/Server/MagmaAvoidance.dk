@@ -1,0 +1,127 @@
+// The same floor cue the player gets. Remember it only at local camera
+// distance. Seeing the warning and reacting take separate input samples.
+HellfeatherRoyaleBot
+{
+    -int MarkedVent = -1
+    -float SawMarkFor
+    -int SeenBoss = -1
+    -int SeenAttack
+    -float SawAttackFor
+
+    // Read only a visible cast. Leave through the closer edge, including
+    // the safe eye of the solar ring, using ordinary movement and dash.
+    -bool WatchBoss(HellfeatherSim& game, QuaxelWorld& world, vec3 at, float dt)
+    {
+        for i : 0; i < game.Enemies.Len; i++ {
+            if !game.Enemies[i].Awake || game.Enemies[i].Health <= 0 || !HellfeatherIslandBoss.IsBoss(game.Enemies[i].Move) { continue }
+            int phase = game.Enemies[i].Phase
+            vec3 from = game.Enemies[i].Place.Position
+            if phase == 0 || Offset(from, at).Length() > game.ViewHalfExtent() || !Visible(game, world, at, from) { continue }
+            if SeenBoss != i || SeenAttack != phase {
+                SeenBoss = i
+                SeenAttack = phase
+                SawAttackFor = 0.0
+                return false
+            }
+            SawAttackFor += dt
+            if SawAttackFor < 0.28 { return false }
+            for n : 0; n < HellfeatherIslandBoss.Count(phase); n++ {
+                mark : HellfeatherIslandBoss.Mark(phase, from, game.Enemies[i].Aim, n)
+                if mark.Strike <= game.Enemies[i].PhaseTime || !mark.Contains(at) { continue }
+                vec3 away = Offset(mark.Nearest(at), at)
+                if away.Length() < 0.08 { away = QuaxelAngle.LeftOfXZ(game.Enemies[i].Aim) * Side }
+                if mark.Inner > 0.0 && away.Length() < (mark.Radius + mark.Inner) * 0.5 { away *= -1.0 }
+                Evade = Math.Normalize(away)
+                EvadeFor = 0.36
+                return true
+            }
+            return false
+        }
+        SeenBoss = -1
+        return false
+    }
+
+    -bool WatchMagma(HellfeatherSim& game, vec3 at, float dt)
+    {
+        int near = -1
+        for i : 0; i < game.Royale.Magma.Len; i++ {
+            ball : game.Royale.Magma[i]
+            if !ball.Incoming() || Offset(ball.Target, at).Length() > 6.0 { continue }
+            if BattleIsland.InHall(at.X, at.Z) { continue }
+            near = i
+            break
+        }
+        if near != MarkedVent {
+            SawMarkFor = 0.0
+            MarkedVent = near
+            return false
+        }
+        if near < 0 { return false }
+        SawMarkFor += dt
+        if SawMarkFor < 0.25 { return false }
+
+        vec3 away = Offset(game.Royale.Magma[near].Target, at)
+        if away.Length() > HellfeatherMagma.Radius + 0.4 { return false }
+        if away.Length() < 0.1 { away = Walk.Length() > 0.1 ? Walk | Aim }
+        if away.Length() < 0.1 { away = vec3(1.0, 0.0, 0.0) }
+        Evade = Math.Normalize(away)
+        EvadeFor = 0.25
+        return true
+    }
+
+    // Compare the next few steps on either side of the intended route.
+    // The squad can see the same bright seams and flooded ground. Crossing
+    // shallow water is often faster than a wide detour around a pool.
+    -float FootingCost(vec3 at, vec3 dir, bool marked, vec3 target)
+    {
+        float cost = 0.0
+        for step : 1...4 {
+            vec3 p = at + dir * (0.55 * (float)step)
+            if BattleIsland.Lava(p.X, p.Z) { cost += 2.0 }
+            else if BattleIsland.Wading(p.X, p.Z) { cost += 0.095 }
+            if marked {
+                float depth = HellfeatherMagma.Radius + 0.3 - Offset(target, p).Length()
+                if depth > 0.0 && !BattleIsland.InHall(p.X, p.Z) { cost += depth * 1.4 }
+            }
+        }
+        return cost
+    }
+
+    -vec3 SkirtHazards(HellfeatherSim& game, vec3 at, vec3 toward, bool hot, bool rush)
+    {
+        bool marked = MarkedVent >= 0 && SawMarkFor >= 0.25
+        if !marked && !hot {
+            if toward.Length() < 0.1 { return toward }
+            int zone = BattleIsland.ZoneAt(at.X, at.Z)
+            if zone != 1 && zone != 2 { return toward }
+        }
+        if toward.Length() < 0.1 {
+            if !hot { return toward }
+            toward = vec3(1.0, 0.0, 0.0)
+        }
+
+        vec3 target
+        if marked { target = game.Royale.Magma[MarkedVent].Target }
+        float best = FootingCost(at, toward, marked, target)
+        if best <= 0.0 { return toward }
+        vec3 choice = toward
+        int turns = hot ? 6 | 3
+        for i : 1; i <= turns; i++ {
+            float angle = (float)i * (QuaxelAngle.TwoPi / 12.0)
+            float detour = (1.0 - Math.Cos(angle)) * (rush ? 1.4 | 1.0)
+            if detour >= best { break }
+            for turn : 0...1 {
+                vec3 dir = QuaxelAngle.TurnLeftXZ(toward, turn == 0 ? angle * Side | -angle * Side)
+                vec3 end = at + dir * 1.5
+                if Offset(game.Royale.Center, end).Length() > Math.Max(game.Royale.Radius, Offset(game.Royale.Center, at).Length()) { continue }
+                if !game.LineOpen(at, end, game.PlayerRadius()) { continue }
+                float score = detour + FootingCost(at, dir, marked, target)
+                if score < best {
+                    best = score
+                    choice = dir
+                }
+            }
+        }
+        return choice
+    }
+}

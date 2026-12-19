@@ -640,10 +640,14 @@ HellfeatherCoopRuns
         bool baseHeld = state.Held
         for m : 0; m < (int)runs.Runs[slot].Members.Len; m++ {
             if !runs.Runs[slot].Members[m].Active || runs.Runs[slot].Members[m].ClientId != clientId { continue }
-        if runs.Runs[slot].Members[m].Flight > 0 { return MoveInFlight(runs, slot, m, sharedWorld, state, cmd, dt) }
+            if runs.Runs[slot].Game.Royale.Active {
+                bool grounded = runs.Runs[slot].Members[m].Flight == 0 && runs.Runs[slot].Members[m].Contesting()
+                runs.Runs[slot].Members[m].Afflictions.IslandGround(state.Position, grounded)
+            }
+            if runs.Runs[slot].Members[m].Flight > 0 { return MoveInFlight(runs, slot, m, sharedWorld, state, cmd, dt) }
             ailments : runs.Runs[slot].Members[m].Afflictions
             hindrance : runs.Runs[slot].Members[m].Hindrance
-            state.MaxSpeed *= (float)(100 - ailments.Slow()) / 100.0 * (float)(100 - hindrance.SlowNow()) / 100.0
+            state.MaxSpeed *= ailments.MovePace() * (float)(100 - hindrance.SlowNow()) / 100.0
             if runs.Runs[slot].Members[m].Health <= 0 || ailments.Frozen() || runs.Runs[slot].Members[m].Dazed > 0.0 || hindrance.Rooted() {
                 state.Held = true
                 state.DashSeconds = 0.0
@@ -821,7 +825,7 @@ HellfeatherCoopRuns
     -bool Recipient(HellfeatherCoopRun& run, int sender, int receiver)
     {
         if !run.Members[receiver].Active || run.Members[receiver].Bot { return false }
-        return sender < 0 || !run.Game.Royale.Active || sender == receiver || run.Members[receiver].SameTeam(run.Members[sender].Team)
+        return sender < 0 || run.SameSide(sender, receiver)
     }
 
     -SendToMembers(HellfeatherCoopRun& run, QuaxelNetServer& server, QuaxelPacketKind kind, uint8 [256]& buf, int len, int sender)
@@ -1240,7 +1244,7 @@ HellfeatherCoopRuns
             run.StepStorm(dt)
         StepEvents(run, dt)
             if !run.Game.Royale.Playing() {
-                if sendSnapshots { run.SendRoyaleViews(server, nowSec, outbox) }
+                if sendSnapshots { run.SendMemberViews(server, nowSec, outbox) }
                 runs.Runs[slot] :: run
                 return
             }
@@ -1279,11 +1283,13 @@ HellfeatherCoopRuns
                     continue
                 }
             } else if nearest < 0 || nearestDist > run.Game.Spawner.Table.Rules.SleepRadius {
+                if royale && HellfeatherIslandBoss.IsBoss(run.Game.Enemies[i].Move) { run.Game.CancelIslandBoss(sharedWorld, i) }
                 run.Game.Enemies[i].Awake = false
                 run.Game.Enemies[i].TargetMember = -1
                 continue
             }
 
+            if royale { run.Game.Enemies[i].Afflictions.IslandGround(ePos, true) }
             // Staggered 15 Hz AI targeting (every 4 ticks at 60 Hz).
             int previous = run.Game.Enemies[i].TargetMember
             if (int)((run.ServerTick + (uint32)i) % (uint32)4) == 0 || previous < 0 || previous >= memberCount || !run.Members[previous].Active || run.Members[previous].Health <= 0 {
@@ -1291,6 +1297,11 @@ HellfeatherCoopRuns
             }
 
             int tgt = run.Game.Enemies[i].TargetMember
+            if royale && HellfeatherIslandBoss.IsBoss(run.Game.Enemies[i].Move) {
+                StepPartyBoss(run, sharedWorld, i, tgt, dt)
+                run.LagComp.Record(run.ServerTick, run.Game.Enemies[i].NetId, run.Game.Enemies[i].Place.Position, run.Game.Enemies[i].Radius, true)
+                continue
+            }
             if run.Game.Enemies[i].Afflictions.Frozen() { continue }
             run.Game.Enemies[i].Stagger = Math.Max(0.0, run.Game.Enemies[i].Stagger - dt)
             if tgt >= 0 && run.Members[tgt].Active && run.Game.Enemies[i].Stagger <= 0.0 {
@@ -1302,7 +1313,10 @@ HellfeatherCoopRuns
                 float pace = run.Game.Unslowed(i)
                 if run.Game.Enemies[i].Cooldown > 0.0 { run.Game.Enemies[i].Cooldown -= dt * pace }
 
-                if dist > reach * 0.9 && dist <= run.Game.Enemies[i].Notice && run.Game.Enemies[i].Speed > 0.0 {
+                bool landed = false
+                if royale {
+                    landed = run.Game.StepIslandMelee(sharedWorld, i, targetPos, dt)
+                } else if dist > reach * 0.9 && dist <= run.Game.Enemies[i].Notice && run.Game.Enemies[i].Speed > 0.0 {
                     vec3 dir = toTarget / dist
                     run.Game.Enemies[i].Facing = dir
                     float speed = run.Game.Enemies[i].Speed * pace
@@ -1313,9 +1327,14 @@ HellfeatherCoopRuns
                     run.Game.Enemies[i].Place = tr
                     run.Game.EnemyPlay(sharedWorld, i, "walk")
                 } else if dist <= reach && run.Game.Enemies[i].Cooldown <= 0.0 {
-                    // Only a blow that reached a hero schedules player knockback.
                     run.Game.Enemies[i].Cooldown = 1.15
                     run.Game.EnemyPlay(sharedWorld, i, "attack")
+                    landed = true
+                } else {
+                    run.Game.EnemyPlay(sharedWorld, i, "idle")
+                }
+                if landed {
+                    // Only a blow that reached a hero schedules player knockback.
                     int dmg = Math.Max(1, run.Game.Enemies[i].Damage)
                     if skel >= 0 {
                         run.Game.DamageSkeleton(sharedWorld, skel, dmg)
@@ -1338,8 +1357,6 @@ HellfeatherCoopRuns
                             runs.ScheduledEffectsSent++
                         }
                     }
-                } else {
-                    run.Game.EnemyPlay(sharedWorld, i, "idle")
                 }
             }
 
@@ -1360,6 +1377,12 @@ HellfeatherCoopRuns
                 run.Projectiles -= [p]
                 continue
             }
+            // The island's walkable ridges can cut a shot off on the very
+            // tick it would otherwise reach a contestant on the far side.
+            if royale && ShotHitsPartyProps(run, sharedWorld, run.Projectiles[p], prevPos, false) {
+                run.Projectiles -= [p]
+                continue
+            }
             bool struck = false
             if run.Projectiles[p].Impact.Supports.Pull { run.Game.DrawToShot(sharedWorld, run.Projectiles[p].State.Position, dt) }
             if !run.Projectiles[p].State.IsEnemyProjectile {
@@ -1368,9 +1391,14 @@ HellfeatherCoopRuns
                     HellfeatherPartyTarget target
                     if !TargetAt(run, ei, contestants, run.Projectiles[p].State.OwnerNetId, target) { continue }
                     if run.Projectiles[p].HitBefore(ei) { continue }
-                    float d = Math.Hypot(target.Position.X - run.Projectiles[p].State.Position.X, target.Position.Z - run.Projectiles[p].State.Position.Z)
-                    if d <= target.Radius + run.Projectiles[p].State.Radius {
-                        if royale && !run.Game.LineOpen(prevPos, target.Position, HellfeatherRoyale.SightRadius) { continue }
+                    bool hit = false
+                    if royale {
+                        hit = run.Game.IslandShotHits(run.Projectiles[p].State, prevPos, target.Position, target.Radius)
+                    } else {
+                        float d = Math.Hypot(target.Position.X - run.Projectiles[p].State.Position.X, target.Position.Z - run.Projectiles[p].State.Position.Z)
+                        hit = d <= target.Radius + run.Projectiles[p].State.Radius
+                    }
+                    if hit {
                         int dealt = Math.Max(1, run.Projectiles[p].State.Damage)
                         ResolveStrike(runs, run, sharedWorld, target, run.Projectiles[p].State.OwnerNetId, prevPos, dealt, false, run.Projectiles[p].Impact, server)
                         if run.Projectiles[p].KeepFlying(ei) { continue }
@@ -1381,7 +1409,7 @@ HellfeatherCoopRuns
                     }
                 }
             }
-            if struck { continue }
+            if struck || royale { continue }
             if ShotHitsPartyProps(run, sharedWorld, run.Projectiles[p], prevPos, false) {
                 run.Projectiles -= [p]
             }
@@ -1437,7 +1465,11 @@ HellfeatherCoopRuns
         // 4. At 20 Hz, each member's frame of the instance's enemies and
         // bodies, nearest first (Sim/ActorMirror.dk), as solo areas send.
         // The frame carries only its recipient's health and item sequence.
-    if royale { StepFalls(runs, run, sharedWorld, server) }
+        if royale {
+            StepFalls(runs, run, sharedWorld, server)
+            StepGroundAfflictions(runs, run, sharedWorld, server)
+            StepMagma(runs, run, sharedWorld, server)
+        }
     SettlePartyDeaths(runs, run, server, ledger, nowSec)
     if royale { run.SettleChests(sharedWorld, dt) }
         if sendSnapshots {
@@ -1555,10 +1587,8 @@ HellfeatherCoopRuns
             hit : strikes[a]
             ValidatePartyStrike(runs, slot, sharedWorld, attackClients[a], hit.Origin, hit.Aim, hit.Reach, hit.Damage, attackRewinds[a], hit.Sweep, hit.Impact, server, ledger, nowSec, hc)
         }
-        if royale {
-            runs.Runs[slot].SettleStandings()
-            if sendSnapshots { runs.Runs[slot].SendRoyaleViews(server, nowSec, outbox) }
-        }
+        if royale { runs.Runs[slot].SettleStandings() }
+        if sendSnapshots { runs.Runs[slot].SendMemberViews(server, nowSec, outbox) }
     }
 
     -HellfeatherFrameHeader MemberFrameHeader(HellfeatherCoopRun& run, int member)

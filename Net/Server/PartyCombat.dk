@@ -67,6 +67,20 @@ HellfeatherCoopRuns
         return hit
     }
 
+    // The target provides a heading only during wind-up. Everyone standing
+    // in the warned footprint at contact rolls the usual monster attack.
+    -StepPartyBoss(HellfeatherCoopRun& run, QuaxelWorld& world, int i, int target, float dt)
+    {
+        if target < 0 || target >= run.Members.Len { return }
+        vec3 aim = run.Members[target].Position
+        if !run.Game.StepIslandBoss(world, i, aim, dt) { return }
+        for m : 0; m < run.Members.Len; m++ {
+            if !run.Members[m].Contesting() || run.Members[m].Flight > 0 { continue }
+            if !run.Game.IslandBossHit(world, i, run.Members[m].Position, m) { continue }
+            if HitMember(run, world, m, i) { run.Members[m].Unlock = 0.0 }
+        }
+    }
+
     // The party owns one battlefield. Lend it this hero's equipment and active
     // casts for one step, just as Talk lends the world each member's quest state.
     -bool StepCaster(HellfeatherCoopMember& hero, HellfeatherSim& game, QuaxelWorld& world, float dt, QuaxelPlayerCommand cmd, bool fresh)
@@ -227,28 +241,34 @@ HellfeatherCoopRuns
         ev.OwnerNetId = run.Members[m].NetId
         ev.SpawnTick = run.ServerTick
         ev.ActionSeq = (uint8)(cmd.ActionSeq & (uint32)255)
-        ev.Origin = run.Members[m].Position + vec3(0.0, 0.7, 0.0)
+        ev.Origin = run.Members[m].Position + vec3(0.0, HellfeatherMissile.LaunchOffset, 0.0)
         ev.Direction = aim
         ev.Speed = speed
         ev.Radius = radius
         ev.MaxRange = reach
         ev.Damage = Math.Max(1, damage * (100 + run.Members[m].Power) / 100)
+        if run.Game.Royale.Active { run.Game.LiftIslandMissile(ev, (float)cmd.AimDistance * 0.01) }
+        uint8 [256] buf
+        int len = 0
+        bool encoded = HellfeatherMissile.Encode(ev, variant, buf, len)
+        if run.Game.Royale.Active {
+            // Use the very same quantized origin and pitch as the clients,
+            // including at a ridge where a few millimetres can matter.
+            if !encoded || !HellfeatherMissile.Decode(buf, len, ev, variant) { return }
+        }
         run.AddShot(ev, variant)
         run.Projectiles[run.Projectiles.Len - 1].BreakPower = run.Members[m].Items.Stats().BreakPower()
         run.Projectiles[run.Projectiles.Len - 1].Impact = impact
-        uint8 [256] buf
-        int len = 0
-        if HellfeatherMissile.Encode(ev, variant, buf, len) {
+        if !encoded { return }
         if run.Game.Royale.Active {
             // A spectator on the other coast cannot see or intercept it.
             for peer : run.Members {
                 if peer.Bot || !peer.Contesting() { continue }
-                if (peer.Position - ev.Origin).Length() <= ev.MaxRange + 25.0 {
+                if (peer.Position - ev.Origin).Length() <= reach + 25.0 {
                     server.SendReliable(peer.ClientId, QuaxelPacketKind.ProjectileSpawn, buf, len)
                 }
             }
         } else { BroadcastReliableToParty(run, server, QuaxelPacketKind.ProjectileSpawn, buf, len) }
-        }
     }
 
     // Only a direct strike needs a lag-compensated query at the end of
@@ -279,7 +299,11 @@ HellfeatherCoopRuns
     -bool ShotHitsPartyProps(HellfeatherCoopRun& run, QuaxelWorld& world, HellfeatherCoopShot shot, vec3 prev, bool hitEnemy)
     {
         vec3 at = shot.State.Position
-        bool blocked = hitEnemy || run.Game.Terrain.BlocksFlight(at.X, at.Z) || run.Game.ProjectileHitsPlacement(world, prev, at, shot.State.Radius * 0.5)
+        bool blocked = hitEnemy
+        if !blocked {
+            if run.Game.Royale.Active { blocked = run.Game.IslandShotBlocked(world, prev, at, shot.State.Radius) }
+            else { blocked = run.Game.Terrain.BlocksFlight(at.X, at.Z) || run.Game.ProjectileHitsPlacement(world, prev, at, shot.State.Radius * 0.5) }
+        }
         if shot.State.IsEnemyProjectile { return blocked }
         if shot.Variant == HellfeatherMissile.Fireball {
             if !blocked { return false }

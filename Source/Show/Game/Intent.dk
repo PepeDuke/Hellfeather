@@ -52,52 +52,67 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             intent.OpenPortal = portalKey && !PortalKeyHeld && !Royale.Active
             PortalKeyHeld = portalKey
         }
-        intent.HasCursorAim = CursorAim(world, intent.CursorAim)
+        intent.TerrainAim = Terrain.Realm == HellfeatherRealm.BattleRoyale
         intent.HasCursorGround = CursorGroundOffset(world, intent.CursorGround)
+        intent.HasCursorAim = intent.HasCursorGround && intent.CursorGround.Length() > 0.05
+        if intent.HasCursorAim { intent.CursorAim = Math.Normalize(intent.CursorGround) }
         if GildedTarget >= 0 { StepRoyaleHold(!quiet && QuaxelPlatform.IsMouseButtonDown()) }
         return intent
     }
 
-    // Where the window's cursor points from her, as the rules' aim.
-    -bool CursorAim(QuaxelWorld& world, vec3& outDir)
-    {
-        int width = 0
-        int height = 0
-        if !QuaxelPlatform.GetWindowSize(width, height) || width <= 0 || height <= 0 { return false }
-        int mouseX = 0
-        int mouseY = 0
-        QuaxelPlatform.GetMousePosition(mouseX, mouseY)
-        return MouseAimAt(world, mouseX, mouseY, width, height, outDir)
-    }
-
-    // Where the window's cursor meets her ground plane, from her (the client
-    // front's part of TryMouseGround). False without a window.
+    // Read the cursor once, so the yaw and range name the same spot.
     -bool CursorGroundOffset(QuaxelWorld& world, vec3& offset)
     {
-        vec3 origin = PlayerPlace.Position
         int width = 0
         int height = 0
-        if !QuaxelPlatform.GetWindowSize(width, height) || width <= 0 || height <= 0 || CameraNode == 0 || !world.Has(CameraNode, QuaxelComponents.Camera) { return false }
+        if !QuaxelPlatform.GetWindowSize(width, height) { return false }
         int mouseX = 0
         int mouseY = 0
         QuaxelPlatform.GetMousePosition(mouseX, mouseY)
-        QuaxelCamera camera = world.GetCamera(CameraNode)
-        camera.UpdateBounds(width, height)
-        mat4 screen = camera.ViewProjection(world.WorldPosition(CameraNode))
-        if screen.Determinant() (0.0)== 0.0 { return false }
-        mat4 inv = screen.Inverse()
-        float ndcX = (float)mouseX / (float)width * 2.0 - 1.0
-        float ndcY = (float)mouseY / (float)height * 2.0 - 1.0
-        vec4 nearW = inv * vec4(ndcX, ndcY, 0.0, 1.0)
-        vec4 farW = inv * vec4(ndcX, ndcY, 1.0, 1.0)
-        vec3 ray = vec3(farW.X - nearW.X, farW.Y - nearW.Y, farW.Z - nearW.Z)
-        if Math.Abs(ray.Y) < 0.0001 { return false }
-        float t = (origin.Y - nearW.Y) / ray.Y
-        offset = vec3(nearW.X + ray.X * t - origin.X, 0.0, nearW.Z + ray.Z * t - origin.Z)
-        return true
+        return MouseOffsetAt(world, mouseX, mouseY, width, height, offset)
     }
 }
 T{
+    BattleIslandAimFindsThePointOnTheSlopeInBothDirections()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        vec3 foot = BattleIsland.World(vec2(-2.0, -81.0))
+        vec3 crest = BattleIsland.World(vec2(-9.0, -80.0))
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.BattleRoyale, foot, false))
+        T.IsTrue(game.Terrain.Stream(world, crest, 0))
+        foot.Y = game.Terrain.GroundY(foot.X, foot.Z) + game.PlayerRadius()
+        crest.Y = game.Terrain.GroundY(crest.X, crest.Z) + game.PlayerRadius()
+        T.IsTrue(crest.Y > foot.Y + 1.0)
+        for i : 0...1 {
+            QuaxelTransform pose = game.PlayerPlace
+            pose.Position = i == 0 ? foot | crest
+            game.PlacePlayer(world, pose)
+            vec3 target = i == 0 ? crest | foot
+            mat4 screen = game.ScreenMatrix(world)
+            vec4 pixel = screen * vec4(target, 1.0)
+            int x = (int)Math.Round((pixel.X + 1.0) * 480.0)
+            int y = (int)Math.Round((pixel.Y + 1.0) * 270.0)
+            T.IsTrue(x > 0 && x < 960 && y > 0 && y < 540)
+            HellfeatherIntent intent
+            intent.HasCursorGround = game.MouseOffsetAt(world, x, y, 960, 540, intent.CursorGround)
+            T.IsTrue(intent.HasCursorGround)
+            T.IsTrue(game.MouseAimAt(world, x, y, 960, 540, intent.CursorAim))
+            T.AreEqual(HellfeatherCommandBuilder.AimMeters(HellfeatherAction.Fireball, intent), 12.0)
+            intent.TerrainAim = true
+            float range = HellfeatherCommandBuilder.AimMeters(HellfeatherAction.Fireball, intent)
+            vec3 aim = pose.Position + intent.CursorAim * range
+            T.IsTrue(Math.Hypot(target.X - aim.X, target.Z - aim.Z) < QuaxelTerrain.Cell)
+            QuaxelProjectileSpawnEvent ev
+            ev.Origin = pose.Position + vec3(0.0, 0.7, 0.0)
+            ev.Direction = intent.CursorAim
+            ev.MaxRange = 12.0
+            game.LiftIslandMissile(ev, range)
+            T.IsTrue(i == 0 ? ev.Direction.Y > 0.05 | ev.Direction.Y < -0.05)
+        }
+    }
+
     // The front reads the cursor's aim before her step moves her, where the
     // rules used to read it mid-step. The camera rides on her, so where the
     // cursor points from her doesn't depend on where she stands.

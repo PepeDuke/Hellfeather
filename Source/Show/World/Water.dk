@@ -30,7 +30,18 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 float x = ((float)gx + 0.5) * HellfeatherWater.Spacing
                 float z = ((float)gz + 0.5) * HellfeatherWater.Spacing
                 float y = Terrain.SurfaceY(Terrain.ColumnHeight(Terrain.ColumnAt(x), Terrain.ColumnAt(z))) + 0.02
-                int effect = world.StartEffect(HellfeatherWater.Glints(), vec3(x, y, z), vec3(0.0, 1.0, 0.0))
+                QuaxelEffectStyle style = HellfeatherWater.Glints()
+                if Terrain.Realm == HellfeatherRealm.BattleRoyale {
+                    style.Rate = 3.0
+                    style.SpawnRadius = 0.85
+                    style.SpeedMax = 0.18
+                    if BattleIsland.SwampWater(Terrain.SurfaceAt(x, z)) {
+                        style.ColorStart = 0xf6daba
+                        style.ColorMiddle = 0x85e8bd
+                        style.ColorEnd = 0x11615b
+                    }
+                }
+                int effect = world.StartEffect(style, vec3(x, y, z), vec3(0.0, 1.0, 0.0))
                 if effect < 0 { return }
                 Water.Keys += key
                 Water.Effects += effect
@@ -61,5 +72,127 @@ T{
         T.AreEqual(game.Water.Keys.Len, game.Water.Effects.Len)
         game.StepWater(world, found + vec3(500.0, 0.0, 500.0), 1.0)
         T.AreEqual(game.Water.Keys.Len, 0)
+    }
+}
+
+// A stamped foot leaves a pair of broken rings on the water. Three small
+// shared volumes thin the foam as the waves move apart. Reuse four slots,
+// even when both boots plant repeatedly during a turn.
+HellfeatherWater
+{
+    int Ripples
+    -int NextPrint
+    -int [3] Foam
+    -int [4] Lines
+    -float [4] Age
+
+    -int RippleVolume(QuaxelWorld& world, int fade)
+    {
+        int volume = world.CreateVolume(29, 1, 29)
+        if volume < 0 { return -1 }
+        for x : -14...14 {
+            for z : -14...14 {
+                float distance = Math.Hypot((float)x, (float)z)
+                bool crest = Math.Abs(distance - 12.5) <= 0.8
+                if !crest && Math.Abs(distance - 8.5) > 0.66 { continue }
+                int hash = HellfeatherArt.Hash((x + 14) / 3, 5, (z + 14) / 3)
+                if hash % 11 < fade * 3 + (crest ? 1 | 3) { continue }
+                int color = crest ? 0xb9f9e3 | 0x7ed2bf
+                if fade == 1 { color = crest ? 0x79c4bc | 0x579e9d }
+                if fade == 2 { color = 0x488684 }
+                world.SetVoxel(volume, 14 + x, 0, 14 + z, HellfeatherArt.Rgb(color))
+            }
+        }
+        return volume
+    }
+
+    Plant(QuaxelWorld& world, vec3 point)
+    {
+        if Lines[0] == 0 {
+            for i : 0; i < Foam.Len; i++ { Foam[i] = RippleVolume(world, i) }
+        }
+        int slot = NextPrint
+        NextPrint = (NextPrint + 1) % (int)Lines.Len
+        if Lines[slot] == 0 {
+            Lines[slot] = world.CreateNode()
+            world.SetCatchesEffects(Lines[slot], false)
+        }
+        int node = Lines[slot]
+        if Age[slot] <= 0.0 { Ripples++ }
+        Age[slot] = 0.58
+        world.AttachTransform(node, QuaxelTransform.Make(point, vec3(0.014, 0.022, 0.014)))
+        world.AttachVoxels(node, Foam[0])
+        world.SetHidden(node, false)
+    }
+
+    StepRipples(QuaxelWorld& world, float dt, bool island)
+    {
+        for i : 0; i < Lines.Len; i++ {
+            if Age[i] <= 0.0 { continue }
+            int node = Lines[i]
+            Age[i] -= dt
+            if !island || Age[i] <= 0.0 {
+                Age[i] = 0.0
+                world.SetHidden(node, true)
+                Ripples--
+                continue
+            }
+            float t = Age[i] / 0.58
+            float scale = 0.014 + 0.053 * (1.0 - t * t)
+            QuaxelTransform pose = world.GetTransform(node)
+            pose.Scale = vec3(scale, 0.022, scale)
+            world.SetTransform(node, pose)
+            int frame = t > 0.75 ? 0 | (t > 0.35 ? 1 | 2)
+            if world.VolumeOf(node) != Foam[frame] { world.AttachVoxels(node, Foam[frame]) }
+        }
+    }
+}
+T{
+    MarshRipplesExpandFadeAndReuseTheFootprints()
+    {
+        QuaxelWorld world()
+        HellfeatherWater water
+        for i : 0; i < 7; i++ { water.Plant(world, vec3(1.0, 0.0, 2.0)) }
+        T.AreEqual(water.Ripples, 4)
+        int node = water.Lines[0]
+        int first = world.VolumeOf(node)
+        water.StepRipples(world, 0.26, true)
+        T.IsTrue(first != world.VolumeOf(node))
+        QuaxelTransform pose = world.GetTransform(node)
+        T.IsTrue(pose.Scale.X > 0.04 && pose.Scale.X == pose.Scale.Z)
+        water.StepRipples(world, 0.4, true)
+        T.AreEqual(water.Ripples, 0)
+        T.IsTrue(world.IsHidden(node))
+        water.Plant(world, vec3(1.0, 0.0, 2.0))
+        water.StepRipples(world, 0.01, false)
+        T.AreEqual(water.Ripples, 0)
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    // Match the water footstep, down to the rig's alternating boot offsets.
+    -SplashMarsh(QuaxelWorld& world, vec3 at)
+    {
+        int floor = Terrain.DrawnColumnHeight(Terrain.ColumnAt(at.X), Terrain.ColumnAt(at.Z))
+        if floor < 0 { return }
+        at.Y = Terrain.SurfaceY(floor) + 0.026
+        Water.Plant(world, at)
+        QuaxelEffectStyle drops = QuaxelEffectStyle.Sparks()
+        drops.VoxelSize = 0.055
+        drops.SpawnRadius = 0.17
+        drops.SpawnFlat = true
+        drops.Burst = 22
+        drops.SpeedMin = 1.1
+        drops.SpeedMax = 2.8
+        drops.Spread = 75.0
+        drops.Streak = 0.10
+        drops.LifeMin = 0.17
+        drops.LifeMax = 0.36
+        drops.ColorStart = 0xd4fff3
+        drops.ColorMiddle = 0x84cac3
+        drops.ColorEnd = 0x285459
+        drops.Contact = QuaxelEffectContact.Pass
+        ShowEffect(world, drops, at, vec3(0.0, 1.0, 0.0))
     }
 }

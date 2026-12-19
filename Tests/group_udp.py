@@ -31,6 +31,9 @@ check net leader {'above 0' if leader else 'below 1'}
 net report grouped
 press g
 wait until not open friends max 2s
+wait until net squad above 0 max 4s
+check net matehp above 0
+net report lobby
 wait 1s
 """
 
@@ -55,8 +58,15 @@ wait 1s
 wait until not travelling max 90s
 wait until realm Fenmarch max 30s
 wait until net avatars above 0 max 15s
+wait until net squad above 0 max 5s
 net report playing
-wait 2s
+press tab
+wait until open map max 2s
+check net matehp above 0
+wait 1s
+net report chart
+press tab
+wait until not open map max 2s
 """
     else:
         if leader:
@@ -66,16 +76,34 @@ net report circle
 wait until realm BattleRoyale max 90s
 wait until not travelling max 90s
 wait until net grouped above 0 max 20s
+wait until net squad above 0 max 5s
 check net bralive above 49
 check net bralive below 51
+net report aboard
 wait until net brravenms above 6000 max 30s
 press space
 wait until net brflight above 1 max 5s
 wait until net allies above 0 max 5s
 net report playing
-wait 2s
+press space
+wait until net brflight above 2 max 3s
 """
-    return start + """press f7
+        # Glide far beyond the 25 m actor window in opposite directions.
+        start += f"""hold {'a' if leader else 'd'} for 3s
+wait 0.6s
+press tab
+wait until open map max 2s
+wait 1s
+check net allies below 1
+check net squad above 0
+check net matehp above 0
+net report chart
+press tab
+wait until not open map max 2s
+"""
+    # Keep both players in the instance until the slower client samples the map.
+    return start + """wait 2s
+press f7
 wait until net coop below 1 max 30s
 wait until not travelling max 90s
 wait until playing max 30s
@@ -90,13 +118,20 @@ end
 
 
 def verify(logs):
+    pair = []
     for log in logs.values():
         reports = net_reports(log)
+        pair.append(reports)
+        for label in ("lobby", "playing", "chart"):
+            assert reports[label]["squad"] == "1"
+            assert int(reports[label]["matehp"]) > 0
         for label in ("grouped", "playing", "returned"):
             assert reports[label]["group"] == "2"
             assert reports[label]["friends"] == "1"
         playing = reports["playing"]
         if playing["realm"] == "BattleRoyale":
+            assert reports["aboard"]["squad"] == "1"
+            assert reports["chart"]["allies"] == "0"
             assert playing["grouped"] == "1"
             assert playing["allies"] == "1"
             assert reports["circle"]["brqueued"] == "2"
@@ -104,6 +139,10 @@ def verify(logs):
             assert playing["realm"] == "Fenmarch"
             assert playing["coop"] == "2"
             assert reports["circle"]["party"] == "2"
+    for viewer, other in (pair, pair[::-1]):
+        for axis in ("xcm", "zcm"):
+            delta = abs(int(viewer["chart"]["mate" + axis]) - int(other["chart"][axis]))
+            assert delta < 55, f"Map teammate position off by {delta} cm along {axis}"
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ HellfeatherMissile
     #int Shard = 2
     #int Arrow = 3
     #int Pierce = 8
+    #float LaunchOffset = 0.7
 
     HellfeatherItems Ammo(int variant)
     {
@@ -91,6 +92,61 @@ T{
 
 HellfeatherSim
 {
+    // Both contestants and bots send a bearing and a distance on the map.
+    // The island supplies the height, never the identity of a possible hit.
+    // Quaxel normalizes the launch direction. Stretch speed and range by
+    // the same factor to keep horizontal travel and lifetime unchanged.
+    LiftIslandMissile(QuaxelProjectileSpawnEvent& ev, float meters)
+    {
+        if meters <= 0.05 || ev.MaxRange <= 0.0 { return }
+        float distance = Math.Min(Math.Max(meters, PlayerRadius()), ev.MaxRange)
+        vec3 end = ev.Origin + ev.Direction * distance
+        if !Terrain.IsReadyWithin(end, 0) { return }
+        float ground = Terrain.TerrainHeightAt(end.X, end.Z)
+        if !Terrain.IsBlocked(end.X, end.Z) { ground = Terrain.GroundY(end.X, end.Z) }
+        float rise = ground + PlayerRadius() + HellfeatherMissile.LaunchOffset - ev.Origin.Y
+        vec3 direction = ev.Direction
+        direction.Y = Math.Clamp(rise / distance, -2.0, 2.0)
+        float stretch = direction.Length()
+        if stretch < 0.0001 { return }
+        ev.Direction = direction / stretch
+        ev.Speed *= stretch
+        ev.MaxRange *= stretch
+    }
+
+    // Walkable stairs and ridges are open columns. Trace the space above
+    // the actual carved surface between fixed steps as well as solid props.
+    -bool RidgeBlocks(vec3 from, vec3 to, float clearance)
+    {
+        vec3 delta = to - from
+        int samples = Math.Max(1, (int)Math.Ceil(Math.Hypot(delta.X, delta.Z) / QuaxelTerrain.Cell))
+        for i : 1; i <= samples; i++ {
+            vec3 p = from + delta * ((float)i / (float)samples)
+            if Terrain.BlocksFlight(p.X, p.Z) || Terrain.TerrainHeightAt(p.X, p.Z) >= p.Y - clearance { return true }
+        }
+        return false
+    }
+
+    bool IslandShotBlocked(QuaxelWorld& world, vec3 from, vec3 to, float radius)
+    {
+        return RidgeBlocks(from, to, radius * 0.5) || ProjectileHitsPlacement(world, from, to, radius * 0.5)
+    }
+
+    // The horizontal contact must also overlap the standing body. Its
+    // position is the walking sphere's center, below the shoulders.
+    bool IslandShotLevel(vec3 shot, float radius, vec3 target, float bodyRadius)
+    {
+        return shot.Y + radius >= target.Y - bodyRadius && shot.Y - radius <= target.Y + Math.Max(1.2, bodyRadius)
+    }
+
+    bool IslandShotHits(QuaxelProjectileState shot, vec3 prev, vec3 target, float radius)
+    {
+        if Math.Hypot(target.X - shot.Position.X, target.Z - shot.Position.Z) > shot.Radius + radius { return false }
+        if !IslandShotLevel(shot.Position, shot.Radius, target, radius) { return false }
+        if !LineOpen(prev, target, HellfeatherRoyale.SightRadius) { return false }
+        return !RidgeBlocks(shot.Position, target + vec3(0.0, HellfeatherMissile.LaunchOffset, 0.0), 0.0)
+    }
+
     int ShowPartyMissile(QuaxelWorld& world, vec3 at, vec3 dir, int variant, bool lance, int& trail)
     {
         if variant == HellfeatherMissile.Fireball { return ShowFireball(world, at, dir, trail) }

@@ -16,6 +16,54 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 {
     -HellfeatherHomeKit HomeKit
     -int SpectatorAnchor
+    -double SquadUntil
+
+    -bool SharesSquadView()
+    {
+        if OnlineMenuOnly || TravelPending() { return false }
+        if InCoopInstance { return OnBreakGround() }
+        return Terrain.Realm == HellfeatherRealm.OrrasCrossing && Terrain.EditScope == (uint64)0
+    }
+
+    -bool CurrentSquad(HellfeatherSquad roster)
+    {
+        // An instance's server-side alliances are frozen at handoff.
+        // Back in the Crossing, a kick can precede the last UDP update.
+        if InCoopInstance { return true }
+        for i : 0; i < roster.Count; i++ {
+            bool member = false
+            for row : Friends.View.Rows {
+                if row.Member && row.Online && !row.Self && !row.Busy && row.NetId == roster.Members[i].NetId {
+                    member = true
+                    break
+                }
+            }
+            if !member { return false }
+        }
+        return true
+    }
+
+    -ResetSquad()
+    {
+        Squad = HellfeatherSquad()
+        SquadUntil = 0.0
+    }
+
+    -ExpireSquad(double now)
+    {
+        if Squad.Count == 0 { return }
+        if now >= SquadUntil || !SharesSquadView() || !CurrentSquad(Squad) { Squad.Count = 0 }
+    }
+
+    -HearSquad(QuaxelGameDatagram& packet, double now)
+    {
+        if !SharesSquadView() { return }
+        uint32 stream = InCoopInstance ? HellfeatherActorView.PartyStream(OnlineNet.CoopInstanceId) | (uint32)0
+        HellfeatherSquad next = Squad
+        if !HellfeatherActorView.ReadSquad(packet, stream, OnlineNet.Client.LocalNetId, next) || !CurrentSquad(next) { return }
+        Squad = next
+        SquadUntil = now + 1.5
+    }
 
     // Keep the camera off the watched avatar's node tree. Remote slots
     // are reclaimed on death, even while the next ally is being selected.
@@ -111,6 +159,10 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     {
         if packet.Length < 2 { return }
         int tag = (int)packet.Data[1]
+        if tag == HellfeatherActorView.Teammates {
+            HearSquad(packet, now)
+            return
+        }
         if tag == HellfeatherActorView.Queue {
             if !InCoopInstance && Terrain.Realm == HellfeatherRealm.OrrasCrossing {
                 HellfeatherRoyale queue

@@ -114,6 +114,11 @@ the big circle for The Last Crown. The group stays together between runs.
 Leaving a group keeps your friendships. If the leader leaves, the next
 member takes over.
 
+At Orra's Crossing and during co-op or The Last Crown, the left side of
+the screen shows each teammate's health. Press **Tab** to find living
+teammates on the map. Each diamond matches the color of a health bar.
+Players outside your group or co-op run stay hidden on the map.
+
 ### The Last Crown
 
 In online play, stand in the large chalk circle at Orra's Crossing. Step
@@ -134,15 +139,58 @@ and drops use only the equipment issued for this match.
   or stone. The impact can hit the person who cut it.
 * Look for the occasional golden duck. Each hit pays out. Watch for
   raven deliveries and break a landed supply crate for two rare rolls.
-* Mint arrows mark allies in the world. The map keeps player positions
-  private. Allies share victory and cannot hurt each other. When you
-  fall, watch a surviving teammate until the team wins or is eliminated.
+* Colored arrows mark allies in the world. Allies share victory and
+  cannot hurt each other. When you fall, watch a surviving teammate
+  until the team wins or is eliminated.
   **F7** leaves early and forfeits the prize.
 * The winners dance under floating crowns. Each winning player receives
   one **Roasted Duck** on their campaign character. Equip a stack of up
   to 100 in your head slot to wear the duck and display its count.
   Wins top up a worn stack first, then go to your bag, personal storage,
   or Bram at the Dry Feather if both are full. All match loot is discarded.
+
+#### Reading the island at night
+
+Follow brass lamps to doors and green lanterns to dry crossings. The roof
+of a hall lifts when you approach. Each of the 20 halls holds a sealed
+chest and a wooden box. The remaining 60 wooden boxes travel with the
+caravans, fishing parties and work crews outside. A sealed chest goes
+dark when somebody opens it.
+
+* **Sun Court** has four terraced approaches. Read the brass hand in the
+  mosaic to find the direction of the next announced circle. It points
+  north while there is no bearing to show.
+* **Cinder Barrows** has three active craters. Keep moving across lava.
+  When a falling stone marks the ground, leave the blast radius or get
+  behind cover before it lands. The stone cannot follow you.
+* **Rosemarsh** lets you cut through the shallows at 66% speed. The
+  boardwalks and stepping stones keep your normal pace.
+* **Gilt Quay** has narrow crossings between the locks and cargo yards.
+  The lighthouse sweeps the long pier on the south shore.
+* **Blackpines** has a mill, a ravine and log bridges. Watch the
+  gold-banded trunks along the trails. They can fall across the road.
+
+Marsh and Lava appear beside your other debuffs while you are on that
+ground. Hover the icon for the effect. Each district has two patrols and
+a guardian at its center. Warnings lock onto a direction before impact.
+Below half health, guardians recover faster and can repeat their second
+attack. The following openings are worth watching for.
+
+| District | Local creature | Guardian | How to dodge |
+| --- | --- | --- | --- |
+| Sun Court | Sun Scarab | Solwarden | Move past the sweep or step inside the eclipse ring. |
+| Cinder Barrows | Slag Tick | Kilnmaw | Cross the line of blasts sideways and look for gaps between vents. |
+| Rosemarsh | Reed Skipper | Mirebloom | Leave the lash lanes before the roots close in. Stay on dry ground for speed. |
+| Gilt Quay | Pot Hermit | Brassclaw | Slip between the pincers or move clear of the anchor line. |
+| Blackpines | Pine Moth | Thornhart | Sidestep the charge. Put a standing trunk in its path. |
+
+#### Testing The Last Crown
+
+For an offline art check, the debug client accepts `--start island X Z`
+in local metres from Sun Court. Try `0 6`, `3 -66`, `74 -37`, `4 99`
+or `-63 10`. Use a real match for damage, loot and the changing ring.
+Rebuild client and server together after changing the island or its
+networked hazards.
 
 For staging, build the debug Windows client and use
 `python Tests/royale_udp.py` with the staging test account in

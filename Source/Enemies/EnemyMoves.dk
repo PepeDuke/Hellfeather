@@ -67,7 +67,13 @@ HellfeatherMove : int
     // The Failed Loom: weaves shuttles, and rams with its beam.
     Weave,
     // Sister Carmine: needle volleys, the bind stitch, and healing from the bound.
-    Warden
+    Warden,
+    // The five guardians of the battle island.
+    Solwarden,
+    Kilnmaw,
+    Mirebloom,
+    Brassclaw,
+    Thornhart
 }
 
 // What each enemy is in the middle of. Phase 0 is closing in or standing; each
@@ -85,6 +91,288 @@ EnemyController
     float Stagger
     // Seconds until a duckling of Mardra's brood grows into a drake, or 0.
     float GrowTimer
+    // A volley may cross one fighter several times. Resolve it only once.
+    uint64 BossHits
+    int BossPulses
+    vec3 ChargeFrom
+}
+
+// Each projected shape is also the contact test. The circles and rounded
+// lanes measure to the feet, so a player just outside the warning is safe.
+HellfeatherBossTell
+{
+    vec3 From
+    vec3 To
+    bool Line
+    float Radius
+    float Inner
+    float Strike
+
+    vec3 Nearest(vec3 p)
+    {
+        vec3 nearest = To
+        if Line {
+            vec3 d = To - From
+            float length2 = d.X * d.X + d.Z * d.Z
+            float along = (p.X - From.X) * d.X + (p.Z - From.Z) * d.Z
+            if length2 > 0.00001 { nearest = From + d * Math.Clamp(along / length2, 0.0, 1.0) }
+        }
+        return nearest
+    }
+
+    bool Contains(vec3 p)
+    {
+        vec3 nearest = Nearest(p)
+        float distance = Math.Hypot(p.X - nearest.X, p.Z - nearest.Z)
+        return distance >= Inner && distance <= Radius
+    }
+}
+
+// Like Mardra, each attack locks one heading and runs on the replicated
+// phase clock. All offsets are in metres, all contact times in seconds.
+HellfeatherIslandBoss
+#{
+    #int Sweep = 1
+    #int Eclipse = 2
+    #int Salvo = 3
+    #int Furnace = 4
+    #int Lash = 5
+    #int Roots = 6
+    #int Pincers = 7
+    #int Anchor = 8
+    #int Charge = 9
+    #int Antlers = 10
+    #float ChargeTime = 0.68
+    #float ChargeLength = 7.6
+
+    bool IsBoss(HellfeatherMove move) { return move >= HellfeatherMove.Solwarden && move <= HellfeatherMove.Thornhart }
+
+    int Count(int phase)
+    {
+        if phase == Sweep { return 7 }
+        if phase == Salvo || phase == Lash { return 3 }
+        if phase == Furnace { return 6 }
+        if phase == Roots { return 5 }
+        if phase == Pincers || phase == Anchor { return 2 }
+        if phase == Eclipse || phase == Charge || phase == Antlers { return 1 }
+        return 0
+    }
+
+    HellfeatherBossTell Mark(int phase, vec3 at, vec3 aim, int n)
+    {
+        HellfeatherBossTell mark
+        mark.From = at
+        mark.To = at
+        vec3 side = vec3(-aim.Z, 0.0, aim.X)
+        if phase == Sweep {
+            // The solar mirror advances one spoke at a time.
+            float angle = (float)(n - 3) * 0.18
+            mark.Line = true
+            mark.To += (aim * Math.Cos(angle) + side * Math.Sin(angle)) * 9.2
+            mark.Radius = 0.84
+            mark.Strike = 1.15 + (float)n * 0.12
+        } else if phase == Eclipse {
+            // The eye of the eclipse is safe. Run in to punish the recovery.
+            mark.Inner = 2.8
+            mark.Radius = 7.2
+            mark.Strike = 1.45
+        } else if phase == Salvo {
+            mark.To += aim * (2.0 + (float)n * 3.0)
+            mark.Radius = 1.82
+            mark.Strike = 1.0 + (float)n * 0.32
+        } else if phase == Furnace {
+            // A central burst opens first, then five separated vents.
+            if n > 0 {
+                float angle = (float)(n - 1) * QuaxelAngle.TwoPi / 5.0
+                mark.To += (aim * Math.Cos(angle) + side * Math.Sin(angle)) * 4.25
+            }
+            mark.Radius = n == 0 ? 2.3 | 1.56
+            mark.Strike = n == 0 ? 1.1 | 1.62
+        } else if phase == Lash {
+            // A central lash first, then tendrils rake either side.
+            float flank = n == 0 ? 0.0 | (n == 1 ? -1.0 | 1.0)
+            mark.Line = true
+            mark.From += side * (0.36 * flank)
+            mark.To += aim * 8.5 + side * (3.4 * flank)
+            mark.Radius = 0.76
+            mark.Strike = n == 0 ? 0.98 | 1.45
+        } else if phase == Roots {
+            // Two pairs of roots grow outwards from the closing jaws.
+            float flank = n % 2 == 0 ? -1.0 | 1.0
+            mark.To += aim * (n == 0 ? 1.2 | (n <= 2 ? 3.95 | 6.8))
+            if n > 0 { mark.To += side * (flank * (n <= 2 ? 1.56 | 0.92)) }
+            mark.Radius = n == 0 ? 1.95 | 1.5
+            mark.Strike = n == 0 ? 1.05 | (n <= 2 ? 1.33 | 1.62)
+        } else if phase == Pincers {
+            // The claws meet at the tips. Stay close to the shell between them.
+            mark.Line = true
+            mark.From += side * (n == 0 ? -1.95 | 1.95)
+            mark.To += aim * 4.6
+            mark.Radius = 1.0
+            mark.Strike = 0.98 + (float)n * 0.24
+        } else if phase == Anchor {
+            mark.Line = n == 0
+            mark.To += aim * 6.25
+            mark.Radius = n == 0 ? 0.68 | 2.36
+            mark.Strike = n == 0 ? 1.0 | 1.53
+        } else if phase == Charge {
+            mark.Line = true
+            mark.To += aim * ChargeLength
+            mark.Radius = 1.08
+            mark.Strike = 1.2
+        } else if phase == Antlers {
+            mark.Radius = 3.45
+            mark.Strike = 1.12
+        }
+        return mark
+    }
+
+    float Duration(int phase)
+    {
+        int n = Count(phase)
+        if n == 0 { return 0.0 }
+        vec3 at
+        last : Mark(phase, at, at, n - 1)
+        return last.Strike + (phase == Charge ? ChargeTime + 0.65 | 0.52)
+    }
+
+    // Alternate patterns when both can reach. At low health each guardian
+    // chains the second pattern twice, without shortening its warning.
+    int Attack(HellfeatherMove move, int strikes, bool late, float distance)
+    {
+        bool second = strikes % (late ? 3 | 2) != 0
+        if move == HellfeatherMove.Solwarden { return second && distance <= 7.2 ? Eclipse | Sweep }
+        if move == HellfeatherMove.Kilnmaw { return second && distance <= 5.6 ? Furnace | Salvo }
+        if move == HellfeatherMove.Mirebloom { return second && distance <= 7.8 ? Roots | Lash }
+        if move == HellfeatherMove.Brassclaw { return second || distance > 5.4 ? Anchor | Pincers }
+        return second && distance <= 3.4 ? Antlers | Charge
+    }
+}
+
+HellfeatherSim
+{
+    -bool BossLineOpen(QuaxelWorld& world, vec3 at, vec3 target)
+    {
+        if !LineOpen(at, target, HellfeatherRoyale.SightRadius) { return false }
+        vec3 lift = vec3(0.0, HellfeatherMissile.LaunchOffset, 0.0)
+        return !IslandShotBlocked(world, at + lift, target + lift, HellfeatherRoyale.SightRadius)
+    }
+
+    // A sleeping, frozen or staggered boss must wind up again. No strike
+    // can resume at the end of a warning the players never saw.
+    CancelIslandBoss(QuaxelWorld& world, int i)
+    {
+        if Enemies[i].Phase == 0 { return }
+        NextPhase(i, 0)
+        Enemies[i].Cooldown = 0.65
+        EnemyAnimSpeed(world, i, 1.0)
+        EnemyPlay(world, i, "idle")
+    }
+
+    // Called once per boss, before testing the individual fighters.
+    bool StepIslandBoss(QuaxelWorld& world, int i, vec3 target, float dt)
+    {
+        Enemies[i].BossPulses = 0
+        Enemies[i].Stagger = Math.Max(0.0, Enemies[i].Stagger - dt)
+        if Enemies[i].Afflictions.Frozen() || Enemies[i].Stagger > 0.0 {
+            CancelIslandBoss(world, i)
+            if Enemies[i].Afflictions.Frozen() { EnemyAnimSpeed(world, i, 0.0) }
+            return false
+        }
+        vec3 at = Enemies[i].Place.Position
+        int phase = Enemies[i].Phase
+        float before = Enemies[i].PhaseTime
+        float elapsed = before + dt
+        Enemies[i].PhaseTime = elapsed
+        bool late = Enemies[i].Health * 2 <= Enemies[i].MaxHealth
+        if phase != 0 {
+            for n : 0; n < HellfeatherIslandBoss.Count(phase); n++ {
+                mark : HellfeatherIslandBoss.Mark(phase, at, Enemies[i].Aim, n)
+                bool struck = before < mark.Strike && elapsed >= mark.Strike
+                if struck && n == 0 { EnemyAnimSpeed(world, i, 1.0) }
+                if phase == HellfeatherIslandBoss.Charge {
+                    // The elk hits only the part of its lane it really crossed.
+                    // Walk into a pillar and the charge ends against it.
+                    float end = mark.Strike + HellfeatherIslandBoss.ChargeTime
+                    float moving = Math.Min(end, elapsed) - Math.Max(before, mark.Strike)
+                    if moving <= 0.0 { continue }
+                    float speed = HellfeatherIslandBoss.ChargeLength / HellfeatherIslandBoss.ChargeTime
+                    vec3 next = at + Enemies[i].Aim * (speed * moving)
+                    if Terrain.CircleBlocked(next.X, next.Z, Enemies[i].Radius) {
+                        CancelIslandBoss(world, i)
+                        Enemies[i].Cooldown = 1.45
+                        return false
+                    }
+                    Enemies[i].ChargeFrom = at
+                    Stride(world, i, Enemies[i].Aim, speed, moving)
+                    struck = true
+                }
+                if struck { Enemies[i].BossPulses = Enemies[i].BossPulses | (1 << n) }
+            }
+            if elapsed >= HellfeatherIslandBoss.Duration(phase) {
+                NextPhase(i, 0)
+                Enemies[i].Cooldown = late ? 0.72 | 1.32
+                EnemyPlay(world, i, "idle")
+            }
+            return Enemies[i].BossPulses != 0
+        }
+
+        float pace = Unslowed(i)
+        Enemies[i].Cooldown = Math.Max(0.0, Enemies[i].Cooldown - dt * pace)
+        float distance = GroundDistance(at, target)
+        float drift = GroundDistance(at, Enemies[i].Home)
+        bool returning = drift > 13.0 || distance > Enemies[i].Notice
+        if returning && drift < 1.0 {
+            EnemyPlay(world, i, "idle")
+            return false
+        }
+        if returning || distance > 8.3 || !BossLineOpen(world, at, target) {
+            vec3 goal = returning ? Enemies[i].Home | target
+            vec3 direction = ChaseDirection(i, at, goal, dt)
+            FaceEnemy(world, i, direction)
+            Stride(world, i, direction, Enemies[i].Speed * pace * (late ? 1.22 | 1.0), dt)
+            EnemyPlay(world, i, "walk")
+            return false
+        }
+        vec3 aim = distance > 0.01 ? vec3(target.X - at.X, 0.0, target.Z - at.Z) / distance | vec3(0.0, 0.0, 1.0)
+        FaceEnemy(world, i, aim)
+        if elapsed < 0.45 || Enemies[i].Cooldown > 0.0 {
+            EnemyPlay(world, i, "idle")
+            return false
+        }
+        int attack = HellfeatherIslandBoss.Attack(Enemies[i].Move, Enemies[i].Strikes, late, distance)
+        NextPhase(i, attack)
+        Enemies[i].Strikes++
+        Enemies[i].BossHits = (uint64)0
+        Enemies[i].Aim = aim
+        first : HellfeatherIslandBoss.Mark(attack, at, aim, 0)
+        WindUp(world, i, first.Strike)
+        return false
+    }
+
+    // Each living fighter gets at most one roll per cast, even where claws
+    // overlap or a volley passes over the same fighter several times.
+    bool IslandBossHit(QuaxelWorld& world, int i, vec3 target, int seat)
+    {
+        if Enemies[i].BossPulses == 0 || seat < 0 || seat >= 64 { return false }
+        uint64 bit = (uint64)1 << (uint64)seat
+        if (Enemies[i].BossHits & bit) != (uint64)0 { return false }
+        int phase = Enemies[i].Phase
+        vec3 at = Enemies[i].Place.Position
+        if GroundDistance(at, target) > 11.0 { return false }
+        for n : 0; n < HellfeatherIslandBoss.Count(phase); n++ {
+            if (Enemies[i].BossPulses & (1 << n)) == 0 { continue }
+            mark : HellfeatherIslandBoss.Mark(phase, at, Enemies[i].Aim, n)
+            if phase == HellfeatherIslandBoss.Charge {
+                mark.From = Enemies[i].ChargeFrom
+                mark.To = at
+            }
+            if !mark.Contains(target) || !BossLineOpen(world, at, target) { continue }
+            Enemies[i].BossHits = Enemies[i].BossHits | bit
+            return true
+        }
+        return false
+    }
 }
 
 // A shot in flight: the Pond Drake's spit or a Bladelock's bolt.
@@ -237,6 +525,12 @@ HellfeatherSim
     // One step of one living, awake enemy.
     -StepEnemy(QuaxelWorld& world, int i, vec3 player, float deltaSeconds)
     {
+        if HellfeatherIslandBoss.IsBoss(Enemies[i].Move) {
+            if StepIslandBoss(world, i, player, deltaSeconds) && IslandBossHit(world, i, player, 0) {
+                if !ShieldBlocksAttack(world, Enemies[i].Place.Position, Enemies[i].Damage) { HitPlayer(world, i) }
+            }
+            return
+        }
         int visual = Enemies[i].VisualNode
         // Frozen solid: its pose holds and nothing moves on until it thaws.
         if Enemies[i].Afflictions.Frozen() {
@@ -295,29 +589,45 @@ HellfeatherSim
         QuaxelAnimator animator = Enemies[i].Pose
         if EnemyClipName(world, i) == "hit" && animator.Playing { return }
         if HellfeatherMoves.IsActTwo(move) { StepActTwoMove(world, i, direction, distance, deltaSeconds) }
-        else if !StepActOneMove(world, i, direction, distance, deltaSeconds) { StepPeck(world, i, direction, distance, deltaSeconds) }
+        else if !StepActOneMove(world, i, direction, distance, deltaSeconds) && StepPeck(world, i, direction, distance, deltaSeconds, 0.27) {
+            Land(world, i, Enemies[i].Reach, Enemies[i].Damage, 0.0)
+        }
     }
 
-    // The Evil Duck's chase and peck, as it has always been.
-    -StepPeck(QuaxelWorld& world, int i, vec3 direction, float distance, float deltaSeconds)
+    // Both solo and multiplayer resolve contact on the actual strike frame.
+    -bool StepPeck(QuaxelWorld& world, int i, vec3 direction, float distance, float deltaSeconds, float windup)
     {
-        int visual = Enemies[i].VisualNode
         FaceEnemy(world, i, direction)
-        if Attacking(world, i) {
-            if StrikeNow(world, i) { Land(world, i, Enemies[i].Reach, Enemies[i].Damage, 0.0) }
-            return
-        }
+        if Attacking(world, i) { return StrikeNow(world, i) }
         if distance > Enemies[i].Reach {
             Stride(world, i, direction, Enemies[i].Speed * Pace(i), deltaSeconds)
             EnemyPlay(world, i, "walk")
         } else if Enemies[i].Cooldown > 0.0 {
             EnemyPlay(world, i, "idle")
         } else {
-            EnemyPlay(world, i, "attack")
-            EnemyAnimSpeed(world, i, 1.0)
-            Enemies[i].PeckLanded = false
+            WindUp(world, i, windup)
             Enemies[i].Cooldown = EnemyPeckCooldown()
         }
+        return false
+    }
+
+    // An island patrol commits to its facing when the wind-up starts.
+    // A sidestep behind it, a dash out of reach or hard cover spoils the hit.
+    bool StepIslandMelee(QuaxelWorld& world, int i, vec3 target, float dt)
+    {
+        vec3 at = Enemies[i].Place.Position
+        float distance = GroundDistance(at, target)
+        bool committed = Attacking(world, i)
+        if !committed && distance > Enemies[i].Notice {
+            EnemyPlay(world, i, "idle")
+            return false
+        }
+        vec3 heading = Enemies[i].Facing
+        if !committed && distance > 0.01 { heading = ChaseDirection(i, at, target, dt) }
+        float windup = Math.Clamp(0.94 - Enemies[i].Speed * 0.19, 0.34, 0.76)
+        if !StepPeck(world, i, heading, distance, dt, windup) { return false }
+        if distance > Enemies[i].Reach + PeckDodgeMargin() || heading.Dot(target - at) < 0.0 { return false }
+        return LineOpen(at, target, HellfeatherRoyale.SightRadius)
     }
 
     // Closes to reach, then a telegraphed blow. Mobile enemies give chase.

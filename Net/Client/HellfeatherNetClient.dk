@@ -129,11 +129,12 @@ HellfeatherHubChatLine
     double ExpiresSec
 }
 
-// A teammate's shot in a co-op instance, as her client shows it: its node and
-// trail fly with State.
+// A replicated shot. Remember the shooter's allegiance at launch, even if
+// the shooter leaves the local view while the shot is in the air.
 HellfeatherRemoteShot
 {
     QuaxelProjectileState State
+    bool Friendly
     int Variant
     int Node
     int Trail
@@ -564,6 +565,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     HellfeatherOnlineClient* OnlineNet()
 
     bool HasOnlineClientSupport() { return true }
+    string OnlineSquadName(uint32 id) { return OnlineNet.NameOf(id) }
 
     // At the end of the menu's run: the connection, as it is, to the next run.
     // This run keeps a fresh one, which isn't active, so closing it does nothing.
@@ -609,6 +611,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     // A fresh connection, as when she leaves online play on the menu.
     OnlineClientReset()
     {
+        ResetSquad()
         this.OnlineNet :: HellfeatherOnlineClient()
         this.Friends :: HellfeatherFriends()
         LastHeardSec = 0.0
@@ -623,6 +626,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     {
         if !OnlineNet.Active || ConnectionLost || !Account.LoggedIn || OnlineNet.Client.State != QuaxelNetConnectionState.Connected { return false }
         OnlineMenuOnly = true
+        ResetSquad()
         LeavingPlay = true
         LeaveAskedAt = OnlineNet.NowSeconds()
         EnteringOnline = false
@@ -1308,6 +1312,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         while OnlineNet.Client.TakeGameDatagram(gameDatagram) {
             if gameDatagram.Kind == QuaxelPacketKind.GameState && !OnlineMenuOnly { HearGameState(world, gameDatagram, nowSec) }
         }
+        ExpireSquad(nowSec)
         // Her enemies stand still when their frames stop being applied, with
         // her own movement and the round trip as good as ever: the desync
         // inspector says so. None come on the menu or while she travels.
@@ -1410,9 +1415,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         }
     }
 
-    // A teammate's shot left. It starts from its origin however late the
-    // message is: the enemies its way leads to are shown as late. Her own she
-    // showed as she cast it (LaunchFireball).
+    // Start at the server origin. In co-op she already showed her own shot.
+    // On the island everyone, including the caster, uses the pitched launch.
     HearRemoteShot(QuaxelWorld& world, QuaxelProjectileSpawnEvent ev)
     {
         HearPartyMissile(world, ev, HellfeatherMissile.Fireball)
@@ -1420,8 +1424,13 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 
     HearPartyMissile(QuaxelWorld& world, QuaxelProjectileSpawnEvent ev, int variant)
     {
-        if ev.OwnerNetId == OnlineNet.Client.LocalNetId || OnlineWorldless() { return }
+        bool mine = ev.OwnerNetId == OnlineNet.Client.LocalNetId
+        if (mine && !Royale.Active) || OnlineWorldless() { return }
         HellfeatherRemoteShot shot
+        if Royale.Active {
+            int owner = ArenaPeers.Find(ev.OwnerNetId)
+            shot.Friendly = mine || (owner >= 0 && ArenaPeers.Rivals[owner].Ally) || (Royale.Grouped && Squad.Find(ev.OwnerNetId) >= 0)
+        }
         shot.State = QuaxelProjectileSim.FromSpawn(ev)
         int trail = 0
         shot.Variant = variant
@@ -1431,9 +1440,23 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         OnlineNet.RemoteShotsShown++
     }
 
-    // Teammates' shots fly on, and burst on the first living enemy they reach
-    // or where the ground or a placement stops them, by the rule the server
-    // goes by (HellfeatherCoopRuns.StepTick). What they did comes with the frames.
+    // Use the last authoritative poses, including the replicated altitude.
+    // Damage and the state of breakable scenery arrive separately.
+    -bool IslandShotTouchesPlayerOrTreasure(QuaxelProjectileState shot, vec3 prev, bool friendly)
+    {
+        float radius = PlayerRadius()
+        if !friendly && Royale.Playing() && IslandShotHits(shot, prev, PlayerPlace.Position, radius) { return true }
+        for i : 0; i < ArenaPeers.Nearby; i++ {
+            peer : ArenaPeers.Rivals[i]
+            if peer.NetId == shot.OwnerNetId || peer.Health <= 0 || peer.Flight > 0 || (friendly && peer.Ally) { continue }
+            if IslandShotHits(shot, prev, peer.Pose.Position, radius) { return true }
+        }
+        if Royale.DuckHealth > 0 && IslandShotHits(shot, prev, Royale.DuckAt, HellfeatherRoyale.DuckRadius) { return true }
+        return Royale.Drop == 2 && Royale.DropHealth > 0 && IslandShotHits(shot, prev, Royale.DropAt, HellfeatherRoyale.DropRadius)
+    }
+
+    // The island checks the flight segment against relief and solid cover
+    // before resolving a hit, just like HellfeatherCoopRuns.StepTick.
     StepRemoteShots(QuaxelWorld& world, float deltaSeconds)
     {
         for p : (int)OnlineNet.RemoteShots.Len - 1; p >= 0; p-- {
@@ -1442,15 +1465,18 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             QuaxelProjectileState s = OnlineNet.RemoteShots[p].State
             bool burst = false
             int variant = OnlineNet.RemoteShots[p].Variant
-            for i : 0; i < Enemies.Len && variant < HellfeatherMissile.Pierce; i++ {
+            bool canHit = variant < HellfeatherMissile.Pierce
+            if Royale.Active {
+                canHit = canHit && s.Active && !s.IsEnemyProjectile
+                burst = s.Active && IslandShotBlocked(world, prevPos, s.Position, s.Radius)
+                if !burst && canHit { burst = IslandShotTouchesPlayerOrTreasure(s, prevPos, OnlineNet.RemoteShots[p].Friendly) }
+            }
+            for i : 0; i < Enemies.Len && canHit && !burst; i++ {
                 if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
                 vec3 e = Enemies[i].Place.Position
-                if Math.Hypot(e.X - s.Position.X, e.Z - s.Position.Z) <= Enemies[i].Radius + s.Radius {
-                    burst = true
-                    break
-                }
+                burst = Royale.Active ? IslandShotHits(s, prevPos, e, Enemies[i].Radius) | Math.Hypot(e.X - s.Position.X, e.Z - s.Position.Z) <= Enemies[i].Radius + s.Radius
             }
-            if !burst && s.Active {
+            if !Royale.Active && !burst && s.Active {
                 burst = Terrain.BlocksFlight(s.Position.X, s.Position.Z) || ProjectileHitsPlacement(world, prevPos, s.Position, s.Radius * 0.5)
             }
             if burst {
@@ -1796,7 +1822,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 int x = 0
                 int y = 0
                 if ShotWorldToScreen(world, top, windowWidth, windowHeight, x, y) {
-                    HellfeatherRoyaleHud.Arrow(ui, vec2((float)(x / scale), (float)(y / scale - 3)), vec2(0.0, 1.0), HellfeatherFriends.Mint)
+                    HellfeatherRoyaleHud.Arrow(ui, vec2((float)(x / scale), (float)(y / scale - 3)), vec2(0.0, 1.0), SquadInk(ally.NetId))
                 }
             }
             return

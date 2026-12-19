@@ -346,6 +346,32 @@ HellfeatherStatuses
 HellfeatherAfflictions
 {
     float SnowSeconds
+    // Contact debuffs live on the creature, like the snow slow. Movement,
+    // prediction and status display can sample contact without ticking it.
+    bool Marsh
+    bool Lava
+    -int LavaTicks
+
+    IslandGround(vec3 at, bool active)
+    {
+        Marsh = active && BattleIsland.Wading(at.X, at.Z)
+        Lava = active && BattleIsland.Lava(at.X, at.Z)
+        if !Lava { LavaTicks = 0 }
+    }
+
+    // Only the owner of the combat clock advances damage. Leaving the
+    // fissure cancels any partial pulse, even between two burn ticks.
+    int StepGround(vec3 at, bool active)
+    {
+        IslandGround(at, active)
+        if !Lava { return 0 }
+        LavaTicks++
+        if LavaTicks < HellfeatherMagma.ContactTicks { return 0 }
+        LavaTicks = 0
+        return LavaDamage
+    }
+
+    float MovePace() { return (float)(100 - Slow()) / 100.0 }
     float [4] Meter
     // Seconds since the meter last built.
     float [4] Since
@@ -455,6 +481,7 @@ HellfeatherAfflictions
     int Slow()
     {
         int total = SnowSeconds > 0.0 ? HellfeatherRunes.SnowSlow | 0
+        if Marsh { total += MarshSlow }
         for status : HellfeatherStatus {
             tier : Current(status)
             total += tier.SlowPercent
@@ -575,6 +602,7 @@ HellfeatherAfflictions
     Clear(QuaxelWorld& world)
     {
         SnowSeconds = 0.0
+        IslandGround(vec3(0.0, 0.0, 0.0), false)
         for status : HellfeatherStatus {
             if Effect[status] > 0 { world.StopEffect(Effect[status]) }
             Effect[status] = 0
@@ -585,7 +613,7 @@ HellfeatherAfflictions
 
     bool Any()
     {
-        if SnowSeconds > 0.0 { return true }
+        if SnowSeconds > 0.0 || Marsh || Lava { return true }
         for status : HellfeatherStatus {
             if Meter[status] > 0.0 || BurstLeft[status] > 0.0 { return true }
         }
@@ -595,6 +623,8 @@ HellfeatherAfflictions
 #{
     // Room for this many registered statuses.
     #int Most = 4
+    #int MarshSlow = 34
+    #int LavaDamage = 8
 }
 
 EnemyController
@@ -797,6 +827,9 @@ HellfeatherSim
 
     StepPlayerAfflictions(QuaxelWorld& world, float deltaSeconds)
     {
+        if GameNetRole != QuaxelNetRole.Server {
+            PlayerAfflictions.IslandGround(PlayerPlace.Position, Royale.Playing() && Terrain.Realm == HellfeatherRealm.BattleRoyale && PlayerHealth > 0)
+        }
         if PlayerHealth <= 0 {
             PlayerAfflictions.Clear(world)
             DazedSeconds = 0.0
@@ -853,48 +886,85 @@ HellfeatherStatusColumn
     #uint BuffColor = 0xFFE8B040
     #uint AfterburnColor = 0xFF38B6FF
     #uint BurningGroundColor = 0xFFFF8818
+    #uint MarshColor = 0xFF64E9AD
+    #uint LavaColor = 0xFFFF7632
     #uint Border = 0x80C8B48C
     #uint Backing = 0x70100C0A
-    // Atlas X positions for the procedural Sorcery buff icons, past HellfeatherStatusIcon.
+    // Atlas X positions for procedural icons, past HellfeatherStatusIcon.
     #int AfterburnIconX = 260
     #int BurningGroundIconX = 272
-    // Negative entries stand for buffs; non-negative entries are HellfeatherStatus values.
+    #int MarshIconX = 284
+    #int LavaIconX = 296
+    // Negative entries denote timed buffs or contact debuffs. Others are HellfeatherStatus values.
     #int WarCryEntry = -1
     #int AfterburnEntry = -2
     #int BurningGroundEntry = -3
+    #int MarshEntry = -4
+    #int LavaEntry = -5
 
-    // Paints the 9x9 Afterburn (blue flame) and Burning Ground (fire ring) icons into the status atlas row.
+    // Each 9x9 glyph has one transparent pixel of padding for its outline.
     PaintBuffIcons(QuaxelUi& ui)
     {
-        PaintRow(ui, AfterburnIconX, 0, "....d....", true)
-        PaintRow(ui, AfterburnIconX, 1, "...dcd...", true)
-        PaintRow(ui, AfterburnIconX, 2, "..dcacd..", true)
-        PaintRow(ui, AfterburnIconX, 3, ".dcbabcd.", true)
-        PaintRow(ui, AfterburnIconX, 4, ".dcbaacd.", true)
-        PaintRow(ui, AfterburnIconX, 5, ".ddbabdd.", true)
-        PaintRow(ui, AfterburnIconX, 6, "..dcaad..", true)
-        PaintRow(ui, AfterburnIconX, 7, "..edcde..", true)
-        PaintRow(ui, AfterburnIconX, 8, "...eee...", true)
+        PaintRow(ui, AfterburnIconX, 0, "....d....")
+        PaintRow(ui, AfterburnIconX, 1, "...dcd...")
+        PaintRow(ui, AfterburnIconX, 2, "..dcacd..")
+        PaintRow(ui, AfterburnIconX, 3, ".dcbabcd.")
+        PaintRow(ui, AfterburnIconX, 4, ".dcbaacd.")
+        PaintRow(ui, AfterburnIconX, 5, ".ddbabdd.")
+        PaintRow(ui, AfterburnIconX, 6, "..dcaad..")
+        PaintRow(ui, AfterburnIconX, 7, "..edcde..")
+        PaintRow(ui, AfterburnIconX, 8, "...eee...")
 
-        PaintRow(ui, BurningGroundIconX, 0, "..ddddd..", false)
-        PaintRow(ui, BurningGroundIconX, 1, ".dcccccd.", false)
-        PaintRow(ui, BurningGroundIconX, 2, "dcb...bcd", false)
-        PaintRow(ui, BurningGroundIconX, 3, "dca.a.acd", false)
-        PaintRow(ui, BurningGroundIconX, 4, "dcb...bcd", false)
-        PaintRow(ui, BurningGroundIconX, 5, "dcccccbcd", false)
-        PaintRow(ui, BurningGroundIconX, 6, ".edcccde.", false)
-        PaintRow(ui, BurningGroundIconX, 7, "..eedee..", false)
-        PaintRow(ui, BurningGroundIconX, 8, ".........", false)
+        PaintRow(ui, BurningGroundIconX, 0, "..ddddd..")
+        PaintRow(ui, BurningGroundIconX, 1, ".dcccccd.")
+        PaintRow(ui, BurningGroundIconX, 2, "dcb...bcd")
+        PaintRow(ui, BurningGroundIconX, 3, "dca.a.acd")
+        PaintRow(ui, BurningGroundIconX, 4, "dcb...bcd")
+        PaintRow(ui, BurningGroundIconX, 5, "dcccccbcd")
+        PaintRow(ui, BurningGroundIconX, 6, ".edcccde.")
+        PaintRow(ui, BurningGroundIconX, 7, "..eedee..")
+        PaintRow(ui, BurningGroundIconX, 8, ".........")
+
+        // Cattails over rippled water.
+        PaintRow(ui, MarshIconX, 0, "..b......")
+        PaintRow(ui, MarshIconX, 1, "..b...b..")
+        PaintRow(ui, MarshIconX, 2, "..c...b..")
+        PaintRow(ui, MarshIconX, 3, "c.c.c.c.c")
+        PaintRow(ui, MarshIconX, 4, ".ccc.ccc.")
+        PaintRow(ui, MarshIconX, 5, "..c...c..")
+        PaintRow(ui, MarshIconX, 6, "aaac..aaa")
+        PaintRow(ui, MarshIconX, 7, "..dddd...")
+        PaintRow(ui, MarshIconX, 8, "dd...cddd")
+
+        // A vent with molten seams.
+        PaintRow(ui, LavaIconX, 0, "....a....")
+        PaintRow(ui, LavaIconX, 1, ".b..c..b.")
+        PaintRow(ui, LavaIconX, 2, "..c...c..")
+        PaintRow(ui, LavaIconX, 3, "....a....")
+        PaintRow(ui, LavaIconX, 4, "..dabad..")
+        PaintRow(ui, LavaIconX, 5, ".edbabde.")
+        PaintRow(ui, LavaIconX, 6, "edbcecbde")
+        PaintRow(ui, LavaIconX, 7, "ecdeeedce")
+        PaintRow(ui, LavaIconX, 8, "cbeeeeebc")
     }
 
-    -PaintRow(QuaxelUi& ui, int baseX, int row, string text, bool blue)
+    -PaintRow(QuaxelUi& ui, int baseX, int row, string text)
     {
         for column : 0; column < HellfeatherStatusArt.Size; column++ {
             int code = (int)CodeUnitAt(text, (long)column)
             if code == 46 { continue }
-            int rgb = blue ? BlueFlameColor(code) | FireRingColor(code)
+            int rgb = baseX == AfterburnIconX ? BlueFlameColor(code) | FireRingColor(code)
+            if baseX == MarshIconX { rgb = ReedColor(code) }
             HellfeatherInventoryArt.Put(ui, baseX + 1 + column, HellfeatherStatusArt.IconY + 1 + row, rgb)
         }
+    }
+
+    -int ReedColor(int code)
+    {
+        if code == 97 { return 0xc3fff3 }
+        if code == 98 { return 0xffcf78 }
+        if code == 99 { return 0x64e9ad }
+        return 0x27aabf
     }
 
     -int BlueFlameColor(int code)
@@ -915,13 +985,15 @@ HellfeatherStatusColumn
         return 0x7a1606
     }
 
-    // What shows, in order: active buffs, then each status at its first tier or above.
+    // Active buffs, contact debuffs, then each status at its first tier or above.
     int [] Entries(HellfeatherAfflictions afflictions, HellfeatherPlayerBuffs buffs)
     {
         int [] entries
         if buffs.WarCryShare > 0.0 { entries += WarCryEntry }
         if buffs.AfterburnShare > 0.0 { entries += AfterburnEntry }
         if buffs.BurningGroundShare > 0.0 { entries += BurningGroundEntry }
+        if afflictions.Marsh { entries += MarshEntry }
+        if afflictions.Lava { entries += LavaEntry }
         for status : HellfeatherStatus {
             if afflictions.Tier(status) > 0 { entries += status }
         }
@@ -953,6 +1025,8 @@ HellfeatherStatusColumn
     {
         if entry == AfterburnEntry { return AfterburnColor }
         if entry == BurningGroundEntry { return BurningGroundColor }
+        if entry == MarshEntry { return MarshColor }
+        if entry == LavaEntry { return LavaColor }
         return BuffColor
     }
 
@@ -977,15 +1051,26 @@ HellfeatherStatusColumn
             // A burst, such as frozen, rims its tile in white.
             Frame(ui, x, y, tier >= 4 ? 0xD0FFFFFF | Border)
             int inner = x + (Tile - HellfeatherEnemyPlate.IconBox()) / 2
-            if entry == AfterburnEntry {
-                ui.OverlayOutlinedSprite(inner, y + 2, AfterburnIconX, HellfeatherStatusArt.IconY, HellfeatherStatusArt.Size + 2, HellfeatherStatusArt.Size + 2, HellfeatherInventoryArt.IconOutline)
-            } else if entry == BurningGroundEntry {
-                ui.OverlayOutlinedSprite(inner, y + 2, BurningGroundIconX, HellfeatherStatusArt.IconY, HellfeatherStatusArt.Size + 2, HellfeatherStatusArt.Size + 2, HellfeatherInventoryArt.IconOutline)
+            if entry < 0 && entry != WarCryEntry {
+                int atlas = AfterburnIconX
+                if entry == BurningGroundEntry { atlas = BurningGroundIconX }
+                if entry == MarshEntry { atlas = MarshIconX }
+                if entry == LavaEntry { atlas = LavaIconX }
+                ui.OverlayOutlinedSprite(inner, y + 2, atlas, HellfeatherStatusArt.IconY, HellfeatherStatusArt.Size + 2, HellfeatherStatusArt.Size + 2, HellfeatherInventoryArt.IconOutline)
             } else {
                 HellfeatherStatusArt.DrawIcon(ui, inner, y + 2, entry < 0 ? HellfeatherStatusIcon.WarCry | HellfeatherStatusArt.IconOf((HellfeatherStatus)entry))
             }
             int under = y + 2 + HellfeatherEnemyPlate.IconBox() + 1
             int startX = x + (Tile - pipsWidth) / 2
+            // A downward chevron marks a debuff that lasts while she stands here.
+            if entry == MarshEntry || entry == LavaEntry {
+                uint color = BuffColorOf(entry)
+                ui.OverlayRect(startX, under, 4, 1, color)
+                ui.OverlayRect(startX + 7, under, 4, 1, color)
+                ui.OverlayRect(startX + 3, under + 1, 5, 1, color)
+                ui.OverlayRect(startX + 5, under + 2, 1, 1, color)
+                continue
+            }
             if entry < 0 {
                 float share = BuffShareOf(entry, buffs)
                 ui.OverlayRect(startX, under, pipsWidth, PipSize, 0xC02A2420)
@@ -1030,6 +1115,21 @@ HellfeatherStatusColumn
             lines += "Burning Ground"
             lines += "+25% fire spell damage"
             lines += QuaxelUi.FormatInt((int)Math.Ceil(buffs.BurningGroundSeconds)) + "s left"
+            return lines
+        }
+        if entry == MarshEntry {
+            lines += "Marsh"
+            lines += QuaxelUi.FormatInt(HellfeatherAfflictions.MarshSlow) + "% slower movement"
+            lines += "Seek dry ground"
+            return lines
+        }
+        if entry == LavaEntry {
+            int ticks = HellfeatherMagma.ContactTicks
+            int hundredths = (int)((double)ticks * Quaxel.FixedDeltaSeconds() * 100.0 + 0.5)
+            string interval = QuaxelUi.FormatInt(hundredths / 100) + "." + QuaxelUi.FormatInt(hundredths / 10 % 10) + QuaxelUi.FormatInt(hundredths % 10)
+            lines += "Lava"
+            lines += "Up to " + QuaxelUi.FormatInt(HellfeatherAfflictions.LavaDamage) + " damage every " + interval + "s"
+            lines += "Step off the lava"
             return lines
         }
         HellfeatherStatus status = (HellfeatherStatus)entry

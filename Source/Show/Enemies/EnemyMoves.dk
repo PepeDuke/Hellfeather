@@ -9,9 +9,20 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         int scale = ui.ScaleFor(width, height)
         int gridWidth = width / scale
         int gridHeight = height / scale
-        if Royale.Playing() && !AutoMap.Open { DrawRoyaleRing(ui, screen, gridWidth, gridHeight) }
+        // A glider can still steer away from a marked landing site.
+        bool watching = Royale.Active && !Royale.Finished && (Royale.Place == 0 || Royale.Spectating != (uint32)0)
+        if !AutoMap.Open && (watching || ShotVent >= 0) {
+            if Royale.Playing() { DrawRoyaleRing(ui, screen, gridWidth, gridHeight) }
+            DrawMagmaWarnings(ui, screen, gridWidth, gridHeight)
+        }
         for i : 0; i < Enemies.Len; i++ {
             if !Enemies[i].Awake || Enemies[i].Health <= 0 || Enemies[i].Phase == 0 { continue }
+            if HellfeatherIslandBoss.IsBoss(Enemies[i].Move) {
+                if !AutoMap.Open && VisibleIslandBoss(world, i) {
+                    DrawBossWarnings(ui, screen, gridWidth, gridHeight, i)
+                }
+                continue
+            }
             if Enemies[i].Move == HellfeatherMove.Brood && PlayerHealth > 0 {
                 HellfeatherMardraTell tell
                 tell.Screen = screen
@@ -40,5 +51,431 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             fall.Feet = VaultFall.Center + vec3(0.0, 0.05, 0.0)
             fall.DrawVault(ui, VaultFall.Elapsed)
         }
+    }
+
+    -bool VisibleIslandBoss(QuaxelWorld& world, int i)
+    {
+        if Terrain.Realm != HellfeatherRealm.BattleRoyale || !Enemies[i].Awake || Enemies[i].Health <= 0 { return false }
+        if Royale.Active && (Royale.Finished || (Royale.Place != 0 && Royale.Spectating == (uint32)0)) { return false }
+        if PlayerHealth <= 0 && Royale.Spectating == (uint32)0 { return false }
+        int owner = Enemies[i].Node
+        return world.Exists(owner) && !world.IsHidden(owner) && GroundDistance(Enemies[i].Place.Position, IslandFocus()) < 23.0
+    }
+
+    -DrawBossWarnings(QuaxelUi& ui, mat4 screen, int width, int height, int i)
+    {
+        HellfeatherMardraTell tell
+        tell.Screen = screen
+        tell.Width = width
+        tell.Height = height
+        int phase = Enemies[i].Phase
+        float elapsed = Enemies[i].PhaseTime
+        float soonest = 0.0
+        for n : 0; n < HellfeatherIslandBoss.Count(phase); n++ {
+            mark : HellfeatherIslandBoss.Mark(phase, Enemies[i].Place.Position, Enemies[i].Aim, n)
+            if elapsed >= mark.Strike { continue }
+            if soonest == 0.0 { soonest = mark.Strike }
+            HellfeatherImpactRing ring
+            ring.Set(mark.Radius, elapsed / mark.Strike)
+            tell.Feet = mark.To - vec3(0.0, Enemies[i].Radius - 0.05, 0.0)
+            if mark.Line {
+                tell.Feet = mark.From - vec3(0.0, Enemies[i].Radius - 0.05, 0.0)
+                ring.Lane(mark)
+            }
+            for k : 0; k < ring.Rim.Len; k++ {
+                if mark.Inner > 0.0 { ring.Trace[k] = ring.Rim[k] * (mark.Inner / mark.Radius) }
+                ring.Rim[k].Y = RimHeight(tell.Feet, ring.Rim[k]) + 0.05
+                ring.Trace[k].Y = RimHeight(tell.Feet, ring.Trace[k]) + 0.05
+            }
+            tell.DrawBossMark(ui, ring, mark, (uint)HellfeatherIslandCast.Tone(Enemies[i].Move), mark.Strike == soonest)
+        }
+    }
+}
+
+HellfeatherImpactRing
+{
+    // Eight samples per rail and per cap. Rim and Trace both close at
+    // the rear of the lane, with the same winding as a circular mark.
+    Lane(HellfeatherBossTell mark)
+    {
+        vec3 span = mark.To - mark.From
+        vec3 along = Math.Normalize(span)
+        vec3 side = vec3(-along.Z, 0.0, along.X)
+        for n : 0; n < 16; n++ {
+            float t = (float)(n % 8) * 0.125
+            float angle = t * 3.14159265
+            vec3 normal = n < 8 ? side | side * Math.Cos(angle) + along * Math.Sin(angle)
+            vec3 center = n < 8 ? span * t | span
+            Rim[n] = center + normal * Radius
+            Rim[n + 16] = span - Rim[n]
+            Trace[n] = center + normal * (Radius * (1.0 - Charge))
+            Trace[n + 16] = span - Trace[n]
+        }
+    }
+}
+
+HellfeatherIslandCast
+{
+    int Owner
+    int Phase
+    float Elapsed
+    long Call
+    long Release
+    int [7] Bursts
+    int [7] Marks
+    // One-based handles leave an untouched pool entirely zeroed.
+    int Shape
+    int Anchor
+    int Lamp
+
+    Hide(QuaxelWorld& world)
+    {
+        if Owner == 0 { return }
+        world.StopSound(Call)
+        world.StopSound(Release)
+        if world.Exists(Lamp) { world.RemovePointLight(Lamp) }
+        for k : 0; k < Bursts.Len; k++ {
+            if Bursts[k] != 0 { world.EndEffect(Bursts[k]) }
+            Bursts[k] = 0
+            if world.Exists(Marks[k]) { world.SetHidden(Marks[k], true) }
+        }
+        Owner = 0
+        Phase = 0
+        Elapsed = 0.0
+        Call = 0
+        Release = 0
+    }
+
+    Glow(QuaxelWorld& world, HellfeatherMove move, vec3 at, float pulse)
+    {
+        if !world.Exists(Lamp) {
+            Lamp = world.CreateNode()
+            world.AttachTransform(Lamp, QuaxelTransform.Make(at, vec3(1.0, 1.0, 1.0)))
+        }
+        world.SetTransform(Lamp, QuaxelTransform.Make(at, vec3(1.0, 1.0, 1.0)))
+        QuaxelPointLight glow
+        int rgb = Tone(move)
+        glow.Color = vec3((float)(rgb >> 16), (float)((rgb >> 8) & 255), (float)(rgb & 255)) / 255.0
+        glow.Radius = 3.2 + 2.6 * pulse
+        glow.Intensity = 4.0 + 26.0 * pulse * pulse
+        world.SetPointLight(Lamp, glow)
+    }
+
+    // The solar prism, hooked vine and alternating chain links share a
+    // local forward axis. Stretch it between the actual ends of the mark.
+    -int MakeSpan(QuaxelWorld& world, HellfeatherMove move)
+    {
+        int volume = world.CreateVolume(9, 9, 48)
+        if volume < 0 { return -1 }
+        for z : 0...47 {
+            int link = z % 6
+            for x : -4...4 {
+                for y : -4...4 {
+                    int r = Math.Abs(x) + Math.Abs(y)
+                    int rgb = 0xff9d19
+                    if move == HellfeatherMove.Solwarden {
+                        if r > 2 && !(r == 3 && z % 6 == 0) { continue }
+                        if r <= 1 { rgb = 0xfffee4 }
+                    } else if move == HellfeatherMove.Mirebloom {
+                        int bend = (int)(1.8 * Math.Sin((float)z * 0.25))
+                        int core = Math.Abs(x - bend) + Math.Abs(y)
+                        bool spike = x == bend && y > 0 && y <= 4 && link == 3
+                        if core > (z > 39 ? 1 | 2) && !spike { continue }
+                        rgb = spike ? 0xffdbac | (y > 0 ? 0xec508e | (x < bend ? 0x24604a | 0x6ab655))
+                    } else {
+                        bool turn = z % 12 >= 6
+                        int wide = turn ? Math.Abs(x) | Math.Abs(y)
+                        int thin = turn ? Math.Abs(y) | Math.Abs(x)
+                        if thin > 0 || wide > 2 || (wide != 2 && link != 0 && link != 5) { continue }
+                        rgb = link < 2 ? 0xffde86 | (y < 0 ? 0x783c23 | 0xeb922e)
+                    }
+                    world.SetVoxel(volume, 4 + x, 4 + y, z, HellfeatherArt.Rgb(rgb))
+                }
+            }
+        }
+        return volume
+    }
+
+    -int MakeAnchor(QuaxelWorld& world)
+    {
+        int volume = world.CreateVolume(21, 25, 5)
+        if volume < 0 { return -1 }
+        for x : -10...10 {
+            int edge = Math.Abs(x)
+            for y : 0...24 {
+                int eye = x*x + (y-21)*(y-21)
+                int hook = 1 + edge * edge / 14
+                bool stock = edge <= 7 && y >= 14 && y <= 16
+                bool prong = edge >= 7 && y >= hook && y <= 10
+                if !(eye >= 4 && eye <= 11) && !(edge <= 1 && y <= 18) && !(y >= hook && y <= hook + 2) && !stock && !prong { continue }
+                for z : 0...4 {
+                    int tone = stock || y > 18 ? 0xffb03e | (z == 0 || z == 4 ? 0x78bfc7 | 0x285574)
+                    if z == 2 { tone = 0xffd685 }
+                    world.SetVoxel(volume, x + 10, y, z, HellfeatherArt.Rgb(tone))
+                }
+            }
+        }
+        return volume
+    }
+
+    Pose(QuaxelWorld& world, HellfeatherMove move, int index, float age, vec3 from, vec3 to, bool anchor)
+    {
+        int node = Marks[index]
+        float life = move == HellfeatherMove.Solwarden ? 0.19 | 0.38
+        if age < (anchor ? -0.44 | 0.0) || age >= life {
+            if world.Exists(node) { world.SetHidden(node, true) }
+            return
+        }
+        if anchor && Anchor == 0 { Anchor = MakeAnchor(world) + 1 }
+        if !anchor && Shape == 0 { Shape = MakeSpan(world, move) + 1 }
+        int volume = (anchor ? Anchor | Shape) - 1
+        if volume < 0 { return }
+        vec3 span = to - from
+        float flat = Math.Hypot(span.X, span.Z)
+        float fade = Math.Clamp((life - age) * 2.0 / life, 0.0, 1.0)
+        float size = (move == HellfeatherMove.Brassclaw ? 0.113 | 0.071) * fade
+        QuaxelTransform pose = QuaxelTransform.Make((from + to) * 0.5, vec3(size, size, span.Length() / 48.0))
+        if flat > 0.001 {
+            pose.FacingX = span.X / flat
+            pose.FacingZ = span.Z / flat
+        }
+        pose.Rotation = quat.FromEuler(-Math.Atan2(span.Y, flat), 0.0, 0.0)
+        if anchor {
+            float t = Math.Clamp(1.0 + age / 0.44, 0.0, 1.0)
+            pose = QuaxelTransform.Make(to + vec3(0.0, 1.0 + 5.2 * (1.0 - t*t), 0.0), vec3(size, size, size))
+            pose.Rotation = quat.FromEuler(0.0, -0.62 + 2.9 * t, 0.31 * Math.Cos(age * 8.0))
+        }
+        if !world.Exists(node) {
+            node = world.CreateNode()
+            world.SetCatchesEffects(node, false)
+            world.AttachTransform(node, pose)
+            world.AttachVoxels(node, volume)
+            Marks[index] = node
+        }
+        world.SetTransform(node, pose)
+        world.SetHidden(node, false)
+    }
+}
+#{
+    int Tone(HellfeatherMove move)
+    {
+        if move == HellfeatherMove.Solwarden { return 0xffc334 }
+        if move == HellfeatherMove.Kilnmaw { return 0xff4c28 }
+        if move == HellfeatherMove.Mirebloom { return 0xf351bc }
+        if move == HellfeatherMove.Brassclaw { return 0x4fe3ff }
+        return 0x91f960
+    }
+
+    HellfeatherSound Cue(HellfeatherMove move, bool release)
+    {
+        if move == HellfeatherMove.Solwarden { return release ? HellfeatherSound.SolwardenRay | HellfeatherSound.SolwardenAlign }
+        if move == HellfeatherMove.Kilnmaw { return release ? HellfeatherSound.KilnmawVent | HellfeatherSound.KilnmawBellows }
+        if move == HellfeatherMove.Mirebloom { return release ? HellfeatherSound.MirebloomSnap | HellfeatherSound.MirebloomSap }
+        if move == HellfeatherMove.Brassclaw { return release ? HellfeatherSound.BrassclawLock | HellfeatherSound.BrassclawWinch }
+        return release ? HellfeatherSound.ThornhartHooves | HellfeatherSound.ThornhartBugle
+    }
+
+    QuaxelEffectStyle Burst(HellfeatherMove move, HellfeatherBossTell mark)
+    {
+        QuaxelEffectStyle style = QuaxelEffectStyle.Sparks()
+        style.Burst = 56
+        style.VoxelSize = 0.077
+        style.SpeedMin = 3.8
+        style.SpeedMax = 9.0
+        style.Gravity = -14.0
+        style.LifeMin = 0.16
+        style.LifeMax = 0.43
+        style.SpawnFlat = true
+        style.SpawnRadius = mark.Radius * 0.45
+        style.Contact = QuaxelEffectContact.Pass
+        style.Spread = 58.0
+        style.Streak = 0.33
+        if mark.Inner > 0.0 || (move == HellfeatherMove.Thornhart && !mark.Line) {
+            style = HellfeatherSeveringArt.Shockwave()
+            style.VoxelSize = mark.Radius / 29.0
+            style.SpeedMin = mark.Radius * 2.85
+            style.SpeedMax = style.SpeedMin
+            style.Burst = 386
+            style.LifeMin = 0.32
+            style.LifeMax = 0.49
+        } else if move == HellfeatherMove.Kilnmaw {
+            style = HellfeatherSkillArt.FireballBurst()
+            style.VoxelSize = 0.086
+            style.Burst = 84
+            style.SpawnRadius = mark.Radius * 0.47
+            style.Spread = 34.0
+            style.SizeStart = 2.25
+        } else if move == HellfeatherMove.Mirebloom {
+            style.Spread = 33.0
+            style.Streak = 0.08
+            style.SizeStart = 1.43
+        } else if move == HellfeatherMove.Brassclaw {
+            style.Burst = 95
+            style.Spread = 65.0
+            style.Streak = 0.51
+        }
+        style.ColorStart = 0xffffdd
+        style.ColorMiddle = Tone(move)
+        style.ColorEnd = move == HellfeatherMove.Mirebloom ? 0x763970 | 0x9a4632
+        return style
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    -HellfeatherIslandCast [5] IslandCasts
+
+    // One cast per guardian. The mirrored phase is the clock for both the
+    // tell and the impacts. Never replay a past salvo when entering view.
+    -StepIslandCasts(QuaxelWorld& world)
+    {
+        bool [5] seen
+        if Terrain.Realm == HellfeatherRealm.BattleRoyale {
+            for i : 0; i < Enemies.Len; i++ {
+                if Enemies[i].Phase == 0 || !HellfeatherIslandBoss.IsBoss(Enemies[i].Move) || !VisibleIslandBoss(world, i) { continue }
+                int slot = (int)Enemies[i].Move - (int)HellfeatherMove.Solwarden
+                seen[slot] = true
+                HellfeatherIslandCast cast = IslandCasts[slot]
+                ShowIslandCast(world, i, cast)
+                IslandCasts[slot] = cast
+            }
+        }
+        for n : 0; n < IslandCasts.Len; n++ {
+            if !seen[n] { IslandCasts[n].Hide(world) }
+        }
+    }
+
+    -ShowIslandCast(QuaxelWorld& world, int i, HellfeatherIslandCast& cast)
+    {
+        int phase = Enemies[i].Phase
+        int owner = Enemies[i].Node
+        float seconds = Enemies[i].PhaseTime
+        HellfeatherMove move = Enemies[i].Move
+        vec3 at = Enemies[i].Place.Position
+        vec3 aim = Enemies[i].Aim
+        vec3 up = vec3(0.0, 1.0, 0.0)
+        if cast.Owner != owner || cast.Phase != phase {
+            cast.Hide(world)
+            cast.Owner = owner
+            cast.Phase = phase
+            cast.Elapsed = seconds
+            if seconds < 0.18 { cast.Call = Sfx.PlayAt(world, owner, HellfeatherIslandCast.Cue(move, false), 1.0) }
+        }
+        float flash = 0.0
+        for n : 0; n < HellfeatherIslandBoss.Count(phase); n++ {
+            mark : HellfeatherIslandBoss.Mark(phase, at, aim, n)
+            float age = seconds - mark.Strike
+            bool charge = phase == HellfeatherIslandBoss.Charge
+            bool anchor = phase == HellfeatherIslandBoss.Anchor && n == 1
+            vec3 p = charge ? at | mark.To
+            p.Y += RimHeight(p, vec3(0.0, 0.0, 0.0)) + 0.12
+            if (mark.Line && !charge) || anchor || phase == HellfeatherIslandBoss.Roots {
+                vec3 start = mark.From + up * (1.47 - Enemies[i].Radius)
+                vec3 end = p + up * 0.19
+                if phase == HellfeatherIslandBoss.Roots {
+                    start = p - up * 0.25
+                    end = p + up * (2.1 + 0.38 * Math.Sin(age * 12.0)) + aim * 0.43
+                }
+                // A separate node for the dropped anchor and the second claw.
+                cast.Pose(world, move, anchor ? 6 | n, age, start, end, anchor)
+            }
+            if age < 0.0 {
+                flash = Math.Max(flash, 0.62 * seconds / mark.Strike)
+                continue
+            }
+            flash = Math.Max(flash, 1.0 - age / 0.32)
+            if age < 0.22 && cast.Elapsed < mark.Strike {
+                if n == 0 { cast.Release = Sfx.PlayAt(world, owner, HellfeatherIslandCast.Cue(move, true), 1.0) }
+                cast.Bursts[n] = ShowEffect(world, HellfeatherIslandCast.Burst(move, mark), p, up)
+            }
+            if charge && age < HellfeatherIslandBoss.ChargeTime { world.MoveEffect(cast.Bursts[n], p) }
+        }
+        if Fires.EmitPointLights && flash > 0.0 { cast.Glow(world, move, at + up * 1.4 + aim, flash) }
+        else if world.Exists(cast.Lamp) { world.RemovePointLight(cast.Lamp) }
+        cast.Elapsed = Math.Max(cast.Elapsed, seconds)
+    }
+}
+T{
+    CrownWarningsMatchTheHitTestAtBothCapsAndInsideTheEclipse()
+    {
+        vec3 aim = vec3(0.6, 0.0, 0.8)
+        vec3 at = vec3(2.0, 0.0, 1.0)
+        HellfeatherIslandCast cast
+        for phase : HellfeatherIslandBoss.Sweep...HellfeatherIslandBoss.Antlers {
+            int count = HellfeatherIslandBoss.Count(phase)
+            T.IsTrue(count > 0 && count <= cast.Bursts.Len)
+            for n : 0; n < count; n++ {
+                mark : HellfeatherIslandBoss.Mark(phase, at, aim, n)
+                HellfeatherImpactRing ring
+                ring.Set(mark.Radius, 0.5)
+                if mark.Line { ring.Lane(mark) }
+                for k : 0; k < ring.Rim.Len; k++ {
+                    vec3 foot = mark.Line ? mark.From | mark.To
+                    vec3 delta = mark.Line ? (ring.Rim[k] - ring.Trace[k]) * 2.0 | ring.Rim[k]
+                    vec3 edge = foot + ring.Rim[k]
+                    T.IsTrue(mark.Contains(edge - delta * 0.02))
+                    T.IsFalse(mark.Contains(edge + delta * 0.02))
+                }
+            }
+        }
+        QuaxelCamera camera
+        camera.Direction = vec3(0.0, -1.0, 0.0)
+        camera.Up = vec3(0.0, 0.0, -1.0)
+        camera.FrameHalfWidth = 16.0
+        camera.FrameHalfHeight = 9.0
+        camera.Near = 0.01
+        camera.Far = 50.0
+        camera.UpdateBounds(320, 180)
+        HellfeatherMardraTell tell
+        tell.Screen = camera.ViewProjection(vec3(0.0, 12.0, 0.0))
+        tell.Width = 320
+        tell.Height = 180
+        QuaxelUi ui()
+        eclipse : HellfeatherIslandBoss.Mark(HellfeatherIslandBoss.Eclipse, at, aim, 0)
+        HellfeatherImpactRing annulus
+        annulus.Set(eclipse.Radius, 0.5)
+        for n : 0; n < annulus.Rim.Len; n++ { annulus.Trace[n] = annulus.Rim[n] * (eclipse.Inner / eclipse.Radius) }
+        tell.DrawBossMark(ui, annulus, eclipse, (uint)0xffcc00, true)
+        ui.Layout(320, 180, 0, 0, false)
+        T.IsTrue(ui.CommandCount > 0)
+        for n : 0; n < ui.CommandCount; n++ {
+            QuaxelUiCommand cmd = ui.GetCommand(n)
+            if cmd.Y == 90 { T.IsTrue(cmd.X + cmd.Width <= 134 || cmd.X >= 186) }
+        }
+    }
+
+    SolwardenPulsesOnceAndCleansUpOnDeath()
+    {
+        QuaxelWorld world()
+        HellfeatherGame game()
+        T.IsTrue(game.Prepare(world))
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.BattleRoyale, BattleIsland.ZoneCenter(0), false))
+        int i = -1
+        for k : 0; k < game.Enemies.Len; k++ {
+            if game.Enemies[k].Move == HellfeatherMove.Solwarden { i = k }
+        }
+        T.IsTrue(i >= 0)
+        game.Fires.EmitPointLights = true
+        game.Enemies[i].Phase = HellfeatherIslandBoss.Sweep
+        game.Enemies[i].Aim = vec3(1.0, 0.0, 0.0)
+        mark : HellfeatherIslandBoss.Mark(game.Enemies[i].Phase, game.Enemies[i].Place.Position, game.Enemies[i].Aim, 0)
+        game.Enemies[i].PhaseTime = mark.Strike - 0.08
+        game.StepIslandCasts(world)
+        T.AreEqual(game.IslandCasts[0].Bursts[0], 0)
+        game.Enemies[i].PhaseTime = mark.Strike + 0.04
+        game.StepIslandCasts(world)
+        int burst = game.IslandCasts[0].Bursts[0]
+        int ray = game.IslandCasts[0].Marks[0]
+        int lamp = game.IslandCasts[0].Lamp
+        T.IsTrue(world.IsEffectPlaying(burst))
+        T.IsTrue(world.Exists(ray) && !world.IsHidden(ray))
+        T.IsTrue(world.Has(lamp, QuaxelComponents.PointLight))
+        game.StepIslandCasts(world)
+        T.AreEqual(game.IslandCasts[0].Bursts[0], burst)
+        game.Enemies[i].Health = 0
+        game.StepIslandCasts(world)
+        T.IsFalse(world.IsEffectPlaying(burst))
+        T.IsTrue(world.IsHidden(ray))
+        T.IsFalse(world.Has(lamp, QuaxelComponents.PointLight))
     }
 }
