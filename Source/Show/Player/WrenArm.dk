@@ -1,0 +1,80 @@
+// Contact poses use conservative working ranges inside the reference ranges
+// in Norkin & White, Measurement of Joint Motion, 6e, appendix A, table A.1.
+// Each angle is in radians. The elbow flexes in a single bend plane, the
+// forearm rotates along its length, and the hand hinges at the wrist.
+HellfeatherArmSolution
+{
+    QuaxelTwoBone Bones
+    quat ForearmTurn
+    quat HandTurn
+    vec3 Hand
+    float Twist
+    float Extension
+    float Deviation
+
+    -float Around(vec3 axis, vec3 a, vec3 b)
+    {
+        vec3 u = a - axis * axis.Dot(a)
+        vec3 v = b - axis * axis.Dot(b)
+        if u.Length() < 0.0001 || v.Length() < 0.0001 { return 0.0 }
+        return Math.Atan2(axis.Dot(u.Cross(v)), u.Dot(v))
+    }
+
+    bool Solve(vec3 shoulder, QuaxelTransform elbow, vec3 wrist, vec3 palm, vec3 target, vec3 surfaceDir, bool left, float weight)
+    {
+        float rad = QuaxelAngle.DegToRad
+        float side = left ? 1.0 | -1.0
+        vec3 pole = vec3(side * 0.55, -1.0, -0.75)
+        vec3 fingers = palm - wrist
+        vec3 goal = target - fingers
+        // Re-evaluate the wrist target after orienting the palm. The second
+        // pass accounts for the hand's length when pushing against a wall.
+        for pass : 0...1 {
+            if !Bones.SolveLimited(shoulder, elbow.Position, wrist, goal, pole, 5.0 * rad, 140.0 * rad) { return false }
+            vec3 along = Math.Normalize(Bones.End - Bones.Joint)
+            vec3 neutral = Math.Normalize((Bones.Joint - shoulder).Cross(along)) * side
+            vec3 authored = Bones.LowerTurn.Rotate(elbow.Rotation.Rotate(vec3(-side, 0.0, 0.0)))
+            // Measure pronation relative to the hinge plane, not world yaw.
+            float rest = Around(along, authored, neutral)
+            Twist = Math.Clamp(Around(along, neutral, surfaceDir), -75.0 * rad, 75.0 * rad) * weight
+            vec3 normal = quat.FromAxisAngle(along, Twist).Rotate(neutral)
+            ForearmTurn = quat.FromAxisAngle(along, rest + Twist) * Bones.LowerTurn
+            vec3 hinge = normal.Cross(along)
+            Extension = Math.Clamp(Around(hinge, normal, surfaceDir), -55.0 * rad, 60.0 * rad) * weight
+            quat bend = quat.FromAxisAngle(hinge, Extension)
+            vec3 out = bend.Rotate(normal)
+            vec3 up = vec3(0.0, 1.0, 0.0)
+            Deviation = Math.Clamp(Around(out, bend.Rotate(along), up) * side, -18.0 * rad, 25.0 * rad) * weight
+            HandTurn = quat.FromAxisAngle(out, Deviation * side) * bend * ForearmTurn
+            Hand = Bones.End + HandTurn.Rotate(fingers)
+            goal = target - HandTurn.Rotate(fingers)
+        }
+        return true
+    }
+}
+T{
+    WristAndElbowStayWithinLimitsForBothHands()
+    {
+        for i : 0...1 | j : 0...7 | k : 0...2 {
+            float side = i == 0 ? -1.0 | 1.0
+            vec3 root = vec3(0.0, 0.0, 0.0)
+            QuaxelTransform elbow = QuaxelTransform.Make(vec3(0.0, -11.0, 0.0), vec3(1.0, 1.0, 1.0))
+            vec3 wrist = vec3(0.0, -20.0, 2.0)
+            vec3 palm = vec3(0.0, -22.0, 2.45)
+            float a = (float)j * 0.45
+            vec3 wall = vec3(side * Math.Sin(a), 0.0, Math.Cos(a))
+            vec3 target = wall * (0.25 + 15.0 * (float)k) + vec3(0.0, -1.0, 0.0)
+            HellfeatherArmSolution arm
+            T.IsTrue(arm.Solve(root, elbow, wrist, palm, target, wall, i == 1, 1.0))
+            vec3 upper = arm.Bones.Joint - root
+            vec3 lower = arm.Bones.End - arm.Bones.Joint
+            float flex = Math.Atan2(upper.Cross(lower).Length(), upper.Dot(lower)) * QuaxelAngle.RadToDeg
+            T.IsTrue(flex >= 4.99 && flex <= 140.01)
+            T.IsTrue(Math.Abs(arm.Twist) <= 75.01 * QuaxelAngle.DegToRad)
+            T.IsTrue(arm.Extension >= -55.01 * QuaxelAngle.DegToRad && arm.Extension <= 60.01 * QuaxelAngle.DegToRad)
+            T.IsTrue(arm.Deviation >= -18.01 * QuaxelAngle.DegToRad && arm.Deviation <= 25.01 * QuaxelAngle.DegToRad)
+            T.IsTrue((arm.ForearmTurn.Rotate(wrist - elbow.Position) - lower).Length() < 0.001)
+            T.IsTrue(Math.Abs((arm.Hand - arm.Bones.End).Length() - (palm - wrist).Length()) < 0.001)
+        }
+    }
+}

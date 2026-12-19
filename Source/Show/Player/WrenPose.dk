@@ -1,0 +1,253 @@
+// Presentation only. The kept clocks, the collision capsule and the weapon
+// sockets used to resolve hits stay exactly where the simulation put them.
+HellfeatherLinkPose
+#{
+    // Convert a correction in parent-volume coordinates to the space of
+    // this frame's joint. Never integrate offsets on top of last frame's.
+    Apply(QuaxelWorld& world, int node, QuaxelTransform joint, vec3 position, quat turn)
+    {
+        if node <= 0 { return }
+        quat back = joint.Rotation.Inverse()
+        world.SetSocketOffset(node, back.Rotate(position - joint.Position), back * turn * joint.Rotation)
+    }
+
+    Clear(QuaxelWorld& world, int node)
+    {
+        if node > 0 { world.SetSocketOffset(node, vec3(0.0, 0.0, 0.0), quat.Identity()) }
+    }
+}
+
+HellfeatherFootPlant
+{
+    float Rise
+    float Pitch
+    -bool Locked
+    -vec3 Anchor
+    -vec3 LastCenter
+    -vec3 LastForward
+    -vec3 LastTravel
+    -vec3 AnchorToe
+    -HellfeatherStride Stride
+
+    vec3 Landing(bool left, vec3 fallback) { return Stride.Landing(left, fallback) }
+
+    // Phase runs from zero at this foot's strike to four at toe-off.
+    // Hold its XZ point through loading and mid-stance, then ease the
+    // correction away before the opposite foot takes the weight.
+    vec3 StanceOffset(vec3 center, vec3 forward, vec3 sole, float phase)
+    {
+        vec3 zero = vec3(0.0, 0.0, 0.0)
+        if phase < 0.0 || phase >= 4.0 {
+            Locked = false
+            return zero
+        }
+        vec3 travel = vec3(center.X - LastCenter.X, 0.0, center.Z - LastCenter.Z)
+        if Locked {
+            bool sharpCut = travel.Dot(LastTravel) < 0.5 * travel.Length() * LastTravel.Length()
+            if sharpCut || travel.Length() > 0.16 || forward.Dot(LastForward) < 0.99 {
+                Locked = false
+                return zero
+            }
+        } else {
+            if phase >= 1.0 { return zero }
+            Anchor = sole
+            LastTravel = zero
+            Locked = true
+            travel = zero
+        }
+        LastCenter = center
+        LastForward = forward
+        if travel.Length() > 0.0001 { LastTravel = travel }
+        vec3 correction = vec3(Anchor.X - sole.X, 0.0, Anchor.Z - sole.Z)
+        float distance = correction.Length()
+        // A short stride or a newly selected clip can fall behind root
+        // travel. Let the anchor slip before it can pull the hip apart.
+        if distance > 0.17 {
+            correction = correction * (0.17 / distance)
+            Anchor = sole + correction
+        }
+        return correction * Support(phase)
+    }
+
+    -float Support(float phase)
+    {
+        float t = Math.Clamp((phase - 2.4) / 1.6, 0.0, 1.0)
+        return 1.0 - t * t * (3.0 - 2.0 * t)
+    }
+
+    // A heel and a toe can land on different courses of a voxel stair.
+    // Ignore unavailable columns, deep drops and non-walkable ledges.
+    -float Height(QuaxelContactScan& scan, vec3 p, float ground)
+    {
+        float top = scan.HeightAt(p, true)
+        return Math.Abs(top - ground) <= 0.32 ? top | ground
+    }
+
+    Plant(QuaxelWorld& world, QuaxelContactScan& scan, int lower, HellfeatherWrenSide links, int boot, bool left, float ground, float dt, vec3 velocity)
+    {
+        string prefix = left ? "l_" | "r_"
+        int volume = world.VolumeOf(lower)
+        QuaxelTransform hip
+        QuaxelTransform knee
+        QuaxelTransform ankle
+        QuaxelTransform sole
+        if !world.SocketLocal(volume, prefix + "hip", hip) { return }
+        if !world.SocketLocal(volume, prefix + "knee", knee) { return }
+        if !world.SocketLocal(volume, prefix + "ankle", ankle) { return }
+        if !world.SocketLocal(volume, left ? "boot_l" | "boot_r", sole) { return }
+
+        mat4 model = world.ModelMatrix(lower)
+        vec3 forward = Math.Normalize(vec3(model * vec4(0.0, 0.0, 1.0, 0.0)))
+        vec3 lateral = QuaxelAngle.LeftOfXZ(forward)
+        vec3 center = vec3(model * vec4(0.0, 0.0, 0.0, 1.0))
+        float unit = HellfeatherWarrior.VoxelSize
+        vec3 root = hip.Position
+        QuaxelTransform sample = sole
+        vec3 local = vec3(velocity.Dot(lateral), 0.0, velocity.Dot(forward))
+        float phase = Stride.Sample(world, lower, left, local, dt, root, sample)
+        vec3 at = vec3(model * vec4(sample.Position, 1.0))
+        bool held = Locked
+        vec3 shift = StanceOffset(center, forward, at, phase)
+        vec3 contact = sample.Position
+        contact.X += shift.Dot(lateral) / unit
+        contact.Z += shift.Dot(forward) / unit
+        vec3 ahead = sample.Rotation.Rotate(vec3(0.0, 0.0, 1.0))
+        float authoredYaw = Math.Atan2(ahead.X, ahead.Z)
+        float yaw = authoredYaw
+        if phase >= 0.0 {
+            // A change of heading can pull the planted leg across her body
+            // or too far from the pelvis. Let it slide only as far as needed.
+            float side = left ? 1.0 | -1.0
+            contact.X = side * Math.Max(0.075 / unit, side * contact.X)
+            vec3 reach = vec3(contact.X - root.X, 0.0, contact.Z - root.Z)
+            if reach.Length() > 0.445 / unit {
+                vec3 limit = reach * (0.445 / (unit * reach.Length()))
+                contact.X = root.X + limit.X
+                contact.Z = root.Z + limit.Z
+            }
+            yaw = Stride.ToeYaw(left)
+            if Locked {
+                if !held { AnchorToe = QuaxelAngle.TurnLeftXZ(forward, yaw) }
+                float plantedYaw = Math.Atan2(AnchorToe.Dot(lateral), AnchorToe.Dot(forward))
+                yaw += Math.Clamp(plantedYaw - yaw, -0.24, 0.24) * Support(phase)
+            }
+        }
+        at = vec3(model * vec4(contact, 1.0))
+        vec3 direction = QuaxelAngle.TurnLeftXZ(forward, yaw)
+        float heel = Height(scan, at - direction * 0.035, ground)
+        float toe = Height(scan, at + direction * 0.125, ground)
+        float slope = Math.Clamp(Math.Atan2(heel - toe, 0.16), -0.34, 0.34)
+        Pitch = QuaxelAngle.Damp(Pitch, slope, 32.0, dt)
+        // The higher tread limits penetration even while the ankle is rolling.
+        float rise = Math.Max(heel - 0.035 * Math.Sin(Pitch), toe + 0.125 * Math.Sin(Pitch)) - ground
+        Rise = QuaxelAngle.Damp(Rise, rise, rise > Rise ? 55.0 | 29.0, dt)
+        float lift = Math.Max(0.0, at.Y - ground)
+        if phase >= 0.0 {
+            // Clearance is measured from the floor, independently of
+            // how far the hips have dipped to take this step's weight.
+            lift = Math.Max(0.0, (sample.Position.Y + 0.5 * (float)HellfeatherWarrior.LowerHeight) * unit)
+        }
+        float swing = Math.Clamp((lift - 0.012) / 0.105, 0.0, 1.0)
+        quat flat = quat.FromEuler(Pitch, yaw, 0.0)
+        quat raised = quat.FromEuler(0.0, yaw - authoredYaw, 0.0) * sample.Rotation
+        quat footTurn = flat.Slerp(raised, swing) * ankle.Rotation.Inverse()
+        contact.Y += (ground + Rise + lift - at.Y) / unit
+        vec3 goal = contact + footTurn.Rotate(ankle.Position - sole.Position)
+        // Reserve some flex even on the longest stride. Sink into the
+        // loaded foot through midstance, then push off the ball of the foot.
+        float load = phase >= 0.0 && phase < 4.0 ? Math.Sin(phase * QuaxelAngle.Pi * 0.25) | 0.0
+        float minFlex = phase >= 0.0 ? (18.0 + 12.0 * load * load) * QuaxelAngle.DegToRad | 0.0
+        float a = (knee.Position - hip.Position).Length()
+        float b = (ankle.Position - knee.Position).Length()
+        float spanSquared = a * a + b * b + 2.0 * a * b * Math.Cos(minFlex)
+        vec3 across = vec3(goal.X - root.X, 0.0, goal.Z - root.Z)
+        float down = Math.Sqrt(Math.Max(0.0, spanSquared - across.Dot(across)))
+        root.Y -= Math.Clamp(root.Y - goal.Y - down, 0.0, 3.8)
+        vec3 pole = vec3(Math.Sin(yaw), 0.0, Math.Cos(yaw))
+        QuaxelTwoBone ik
+        if !ik.SolveLimited(root, knee.Position + root - hip.Position, ankle.Position + root - hip.Position, goal, pole, minFlex, 2.35) { return }
+        HellfeatherLinkPose.Apply(world, links.Thigh, hip, root, ik.UpperTurn)
+        HellfeatherLinkPose.Apply(world, links.Shin, knee, ik.Joint, ik.LowerTurn)
+        HellfeatherLinkPose.Apply(world, links.Foot, ankle, ik.End, footTurn)
+        HellfeatherLinkPose.Apply(world, boot, sole, ik.End + footTurn.Rotate(sole.Position - ankle.Position), footTurn)
+    }
+}
+
+HellfeatherHandContact
+{
+    float Weight
+    vec3 Target
+    vec3 Press
+
+    // Sample a fan from in front of the shoulder out to the side. The
+    // lower row catches chests, tables and railings below shoulder level.
+    bool Probe(QuaxelWorld& world, QuaxelContactScan& scan, vec3 shoulder, vec3 facing, bool left, vec3& target)
+    {
+        float best = 0.68
+        bool found = false
+        for row : 0...1 {
+            vec3 start = shoulder - vec3(0.0, row == 0 ? 0.115 | 0.395, 0.0)
+            for i : 0...4 {
+                float angle = (left ? 1.0 | -1.0) * (float)i * 0.43
+                vec3 ray = QuaxelAngle.TurnLeftXZ(facing, angle)
+                vec3 hit
+                if !scan.Reach(world, start, ray * 0.68, hit) { continue }
+                float distance = (hit - shoulder).Length()
+                if distance >= best || distance < 0.12 { continue }
+                best = distance
+                target = hit - ray * 0.055
+                Press = ray
+                found = true
+            }
+        }
+        return found
+    }
+
+    Reach(QuaxelWorld& world, QuaxelContactScan& scan, int upper, HellfeatherWrenSide links, int glove, bool left, vec3 facing, bool nearby, float dt)
+    {
+        if !nearby && Weight == 0.0 { return }
+        int volume = world.VolumeOf(upper)
+        QuaxelTransform shoulder
+        QuaxelTransform elbow
+        QuaxelTransform palm
+        string prefix = left ? "l_" | "r_"
+        if !world.SocketLocal(volume, prefix + "shoulder", shoulder) { return }
+        if !world.SocketLocal(volume, prefix + "elbow", elbow) { return }
+        if !world.SocketLocal(volume, left ? "glove_l" | "glove_r", palm) { return }
+        mat4 model = world.ModelMatrix(upper)
+        vec3 pivot = vec3(model * vec4(shoulder.Position, 1.0))
+        vec3 contact
+        bool touch = nearby && Probe(world, scan, pivot, facing, left, contact)
+        if touch {
+            float follow = Weight < 0.01 ? 1.0 | 1.0 - Math.Exp(-28.0 * dt)
+            Target = Target.Lerp(contact, follow)
+        }
+        Weight = QuaxelAngle.Damp(Weight, touch ? 1.0 | 0.0, touch ? 19.0 | 14.0, dt)
+        if Weight < 0.005 {
+            Release(world, links, glove)
+            return
+        }
+        mat4 inv = model.Inverse()
+        vec3 local = vec3(inv * vec4(Target, 1.0))
+        vec3 goal = palm.Position.Lerp(local, Weight)
+        vec3 direction = Math.Normalize(vec3(inv * vec4(Press, 0.0)))
+        vec3 wrist = palm.Position - Math.Normalize(palm.Position - elbow.Position) * 2.23
+        HellfeatherArmSolution arm
+        if !arm.Solve(shoulder.Position, elbow, wrist, palm.Position, goal, direction, left, Weight) { return }
+        HellfeatherLinkPose.Apply(world, links.Arm, shoulder, shoulder.Position, arm.Bones.UpperTurn)
+        HellfeatherLinkPose.Apply(world, links.Forearm, elbow, arm.Bones.Joint, arm.ForearmTurn)
+        HellfeatherLinkPose.Apply(world, links.Hand, palm, arm.Hand, arm.HandTurn)
+        HellfeatherLinkPose.Apply(world, glove, palm, arm.Hand, arm.HandTurn)
+    }
+
+    Release(QuaxelWorld& world, HellfeatherWrenSide links, int glove)
+    {
+        if Weight > 0.0 {
+            HellfeatherLinkPose.Clear(world, links.Arm)
+            HellfeatherLinkPose.Clear(world, links.Forearm)
+            HellfeatherLinkPose.Clear(world, links.Hand)
+            HellfeatherLinkPose.Clear(world, glove)
+        }
+        Weight = 0.0
+    }
+}

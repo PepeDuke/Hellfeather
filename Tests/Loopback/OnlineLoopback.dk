@@ -99,7 +99,7 @@ HellfeatherLoopbackServer
         // Logged in, as after the account form: accounts aren't what this
         // tests, and the server side here moves whoever is connected.
         game.Account.LoggedIn = true
-        game.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        game.Quests.TitheMark = true
         net : game.OnlineNet
         net.Loopback = link
         net.DesyncDumpPath = side.DashScale (0.0)== 1.0 ? "" | ".duck/loopback-desync-test.json"
@@ -398,7 +398,7 @@ T{
         T.IsTrue(gameA.Prepare(worldA))
         gameA.NetClientId = HellfeatherLoopbackDuoServer.ClientAId
         gameA.Account.LoggedIn = true
-        gameA.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        gameA.Quests.TitheMark = true
         netA : gameA.OnlineNet
         netA.Loopback = linkA
         netA.DesyncDumpPath = ""
@@ -413,7 +413,7 @@ T{
         T.IsTrue(gameB.Prepare(worldB))
         gameB.NetClientId = HellfeatherLoopbackDuoServer.ClientBId
         gameB.Account.LoggedIn = true
-        gameB.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        gameB.Quests.TitheMark = true
         netB : gameB.OnlineNet
         netB.Loopback = linkB
         netB.DesyncDumpPath = ""
@@ -437,6 +437,14 @@ T{
         }
         T.AreEqual(netA.Client.State, QuaxelNetConnectionState.Connected)
         T.AreEqual(netB.Client.State, QuaxelNetConnectionState.Connected)
+        // Both players are in one party. Solo Fenmarch discards remote
+        // movement samples, even at matching coordinates in another world.
+        gameA.InCoopInstance = true
+        gameB.InCoopInstance = true
+        netA.PartyState.MemberCount = 2
+        netA.PartyState.Members[0].NetId = netA.Client.LocalNetId
+        netA.PartyState.Members[1].NetId = netB.Client.LocalNetId
+        netB.PartyState = netA.PartyState
         netA.Client.Stats.Corrections = 0
         netB.Client.Stats.Corrections = 0
         netA.Desync.Reset()
@@ -573,7 +581,7 @@ T{
         T.IsTrue(gameA.Prepare(worldA))
         gameA.NetClientId = HellfeatherLoopbackDuoServer.ClientAId
         gameA.Account.LoggedIn = true
-        gameA.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        gameA.Quests.TitheMark = true
         gameA.Actions.Slots.Known[HellfeatherAction.Fireball] = true
         netA : gameA.OnlineNet
         netA.Loopback = linkA
@@ -589,7 +597,7 @@ T{
         T.IsTrue(gameB.Prepare(worldB))
         gameB.NetClientId = HellfeatherLoopbackDuoServer.ClientBId
         gameB.Account.LoggedIn = true
-        gameB.Actions.Slots.Known[HellfeatherAction.Dash] = true
+        gameB.Quests.TitheMark = true
         gameB.Actions.Slots.Known[HellfeatherAction.Fireball] = true
         netB : gameB.OnlineNet
         netB.Loopback = linkB
@@ -963,6 +971,13 @@ T{
         T.AreEqual(netB.Client.State, QuaxelNetConnectionState.Connected)
 
         // Register a pushable crate right in front of the players and a standable bridge nearby.
+        // This fixture sends the body's ownership messages directly, without
+        // a party launch. Enter the matching shared realm on both clients so
+        // they actually simulate and witness the crate under test.
+        gameA.InCoopInstance = true
+        gameB.InCoopInstance = true
+        netA.CoopRealm = gameA.Terrain.Realm.Value
+        netB.CoopRealm = gameB.Terrain.Realm.Value
         vec3 cratePos = stateA.Position + vec3(0.95, 0.0, 0.0)
         cratePos.Y = serverLevel.Terrain.GroundY(cratePos.X, cratePos.Z) + 0.35
         QuaxelBodyNetState crateInit
@@ -1153,6 +1168,8 @@ T{
         }
 
         // 1. Both clients took ownership cleanly, crate moved, ZERO visual snaps, bridge stayed Server-owned.
+        T.IsTrue(gameA.Terrain.FindGameplayBodySlot((uint32)70001) >= 0)
+        T.IsTrue(gameB.Terrain.FindGameplayBodySlot((uint32)70001) >= 0)
         T.IsTrue(sawOwnerA)
         T.IsTrue(sawOwnerB)
         T.IsTrue(srvBodies.TotalOwnershipChanges >= 2)
@@ -1250,5 +1267,28 @@ T{
         for i : 0; i < 30; i++ { game.StepRemoteShots(world, dt) }
         T.AreEqual(net.RemoteShots.Len, (long)0)
         T.AreEqual(net.RemoteShotsBurst, 1)
+
+        // A piercing shaft flies through the same enemy, remains visible
+        // until its range ends, and leaves neither the arrow nor the trail.
+        int variant = HellfeatherMissile.Pierce + HellfeatherMissile.Arrow + HellfeatherArrows.ModelKey(HellfeatherItems.FireArrows)
+        ev.Radius = 0.76
+        game.HearPartyMissile(world, ev, variant)
+        T.AreEqual(net.RemoteShots.Len, (long)1)
+        int shaft = net.RemoteShots[0].Node
+        T.IsTrue(world.Exists(shaft))
+        for i : 0; i < 30; i++ { game.StepRemoteShots(world, dt) }
+        T.AreEqual(net.RemoteShots.Len, (long)1)
+        T.AreEqual(net.RemoteShots[0].Variant, variant)
+        for i : 0; i < 60; i++ { game.StepRemoteShots(world, dt) }
+        T.AreEqual(net.RemoteShots.Len, (long)0)
+        T.IsFalse(world.Exists(shaft))
+
+        int slot = net.EnsureRemoteAvatar(world, ev.OwnerNetId, ev.Origin, game.PlayerRadius())
+        T.IsTrue(slot >= 0)
+        QuaxelPlayerCommand cue
+        cue.Buttons = HellfeatherCommandBuilder.ArmedButtons(HellfeatherAction.Attack, HellfeatherItems.HuntingBow)
+        net.Remotes[slot].ShowAction(world, HellfeatherAction.Attack, cue, ev.Direction)
+        T.AreEqual(net.Remotes[slot].Anim.ActiveActionClip, "shoot")
+        T.AreEqual(net.Remotes[slot].Weapon, HellfeatherItems.HuntingBow)
     }
 }

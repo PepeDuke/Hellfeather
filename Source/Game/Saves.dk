@@ -35,6 +35,9 @@ HellfeatherSaveSummary
     int PlayedSeconds
     // Body, main hand, off hand and head, to dress the menu's preview.
     HellfeatherItems [4] Gear
+    // Available from full saves. The online roster only carries Gear.
+    HellfeatherItems Hands = HellfeatherItems.None
+    HellfeatherItems Feet = HellfeatherItems.None
     // Whether she carries the Tithe-mark, which the preview shows on her arm.
     bool Marked
 
@@ -232,6 +235,8 @@ HellfeatherSaves
             HellfeatherItems item = HellfeatherItems.None
             if ItemNamed(json.Text(json.Find(equipped, (string)shown[i].Name), "item"), item) { summary.Gear[i] = item }
         }
+        ItemNamed(json.Text(json.Find(equipped, (string)HellfeatherSlot.Hands.Name), "item"), summary.Hands)
+        ItemNamed(json.Text(json.Find(equipped, (string)HellfeatherSlot.Feet.Name), "item"), summary.Feet)
         summary.Marked = json.Bool(json.Find(0, "quests"), "titheMark", false)
         return summary
     }
@@ -274,6 +279,12 @@ HellfeatherSaves
     // Names back to enum members. False for a name the game does not know.
     bool ItemNamed(name text, HellfeatherItems& found)
     {
+        // Dash belongs to the Mark. Fireball occupies the same 1x2 cells
+        // in a packed bag, chest, shop or socketed board.
+        if text == "RuneDash" {
+            found = HellfeatherItems.RuneFireball
+            return true
+        }
         // The rusty key became the golden key; older saves still name it.
         if text == "RustyKey" {
             found = HellfeatherItems.GoldenKey
@@ -374,6 +385,7 @@ HellfeatherSaves
             out.Int("y", y)
         }
         if mods.Rarity != HellfeatherRarity.Common { out.Text("rarity", mods.Rarity.Name) }
+        if HellfeatherRunes.IsRune(item) { WriteStone(out, item, mods.Rune) }
         if mods.Stack > 0 { out.Int("stack", mods.Stack) }
         if mods.Unidentified { out.Bool("unidentified", true) }
         if mods.Sealed != (uint)0 { out.Int("sealed", (int)mods.Sealed) }
@@ -412,6 +424,7 @@ HellfeatherSaves
             return false
         }
         mods.Clear()
+        if HellfeatherRunes.IsRune(item) { mods.Rune = ReadStone(json, node, item) }
         HellfeatherRarity rarity = HellfeatherRarity.Common
         if RarityNamed(json.Text(node, "rarity"), rarity) { mods.Rarity = rarity }
         mods.Stack = Math.Max(0, json.Int(node, "stack", 0))
@@ -565,6 +578,9 @@ HellfeatherSim
             }
         }
         RehomeMisworn()
+        // An empty cursor has no "held" field. A correction can put a lifted
+        // item back in a socket or bag, so discard the previous cursor too.
+        Inventory.Items.ClearHeld()
         HellfeatherItems held = HellfeatherItems.None
         HellfeatherItemMods heldMods
         if HellfeatherSaves.ReadItem(json, json.Find(inventory, "held"), held, heldMods) {
@@ -635,7 +651,10 @@ HellfeatherSim
                 if !HellfeatherSaves.ItemNamed(json.Text(entry, "item"), item) { continue }
                 int x = json.Int(entry, "x", -1)
                 int y = json.Int(entry, "y", -1)
-                if Runes.Board.CanPlace(item, x, y) { Runes.Board.Place(item, x, y) }
+                if Runes.Board.CanPlace(item, x, y) {
+                    Runes.Board.Place(item, x, y)
+                    Runes.Board.Sockets[Runes.Board.Sockets.Len - 1].Stone = HellfeatherSaves.ReadStone(json, entry, item)
+                }
             }
         }
         Runes.Board.Bought = Math.Max(0, json.Int(runes, "bought", Runes.Board.Bought))
@@ -646,12 +665,13 @@ HellfeatherSim
     -LoadActions(QuaxelJson& json)
     {
         int actions = json.Find(0, "actions")
-        if actions < 0 { return }
         int bar = json.Find(actions, "bar")
         for member : json.First(bar); member >= 0; member = json.Next(member) {
             HellfeatherActionSlot slot = HellfeatherActionSlot.Left
             HellfeatherAction action = HellfeatherAction.None
-            if HellfeatherSaves.ActionSlotNamed(json.Nodes[member].Key, slot) && HellfeatherSaves.ActionNamed(json.AsText(member), action) { Actions.Slots.Assigned[slot] = action }
+            if HellfeatherSaves.ActionSlotNamed(json.Nodes[member].Key, slot) && HellfeatherSaves.ActionNamed(json.AsText(member), action) {
+                Actions.Slots.Assigned[slot] = action == HellfeatherAction.Dash ? HellfeatherAction.None | action
+            }
         }
         int known = json.Find(actions, "known")
         if json.IsArray(known) {
@@ -661,6 +681,9 @@ HellfeatherSim
                 if HellfeatherSaves.ActionNamed(json.AsText(entry), action) && action.Value < Actions.Slots.Known.Len { Actions.Slots.Known[action.Value] = true }
             }
         }
+        // Old saves knew Dash only when socketed. The quest is authoritative
+        // both on a full load and after merging an online correction.
+        Actions.Slots.SetKnown(HellfeatherAction.Dash, Quests.TitheMark)
         Actions.Slots.Kills = Math.Max(0, json.Int(actions, "kills", Actions.Slots.Kills))
     }
 }
@@ -709,7 +732,6 @@ HellfeatherSim
         LoadHome(io.In)
         LoadProgress(io.In)
         LoadRunes(io.In)
-        LoadActions(io.In)
         LoadRewards(io.In)
         io.Node = io.In.Find(0, "quests")
         if io.Node >= 0 {
@@ -722,6 +744,7 @@ HellfeatherSim
             Quests = quests
             SyncQuestSpots()
         }
+        LoadActions(io.In)
         SavedLit.Clear()
         for entry : io.In.First(io.In.Find(0, "litWaypoints")); entry >= 0; entry = io.In.Next(entry) { SavedLit += (string)io.In.AsText(entry) }
         ApplySavedWaypoints()
@@ -799,6 +822,7 @@ HellfeatherSim
         if module >= 0 && IsValid((HellfeatherZone)module) { io.Out.Text("zone", ((HellfeatherZone)module).Name) }
         else { io.Out.Null("zone") }
         io.Out.Int("playedSeconds", (int)PlayedSeconds)
+        io.Out.Text("origin", Origin.Name)
         if Length(Nickname) > 0 { io.Out.Text("nickname", (name)Nickname) }
         io.Out.EndObject()
 
@@ -848,6 +872,7 @@ HellfeatherSim
         for socket : Runes.Board.Sockets {
             io.Out.BeginObject("")
             io.Out.Text("item", socket.Item.Name)
+            HellfeatherSaves.WriteStone(io.Out, socket.Item, socket.Stone)
             io.Out.Int("x", socket.X)
             io.Out.Int("y", socket.Y)
             io.Out.EndObject()
@@ -945,18 +970,19 @@ HellfeatherSim
     {
         PlayedSeconds = (float)io.In.Int(io.In.Find(0, "summary"), "playedSeconds", 0)
         SetNickname((string)io.In.Text(io.In.Find(0, "summary"), "nickname"))
+        Origin = HellfeatherOrigin.FromName(io.In.Text(io.In.Find(0, "summary"), "origin"))
         LoadInventory(io.In)
         LoadAuthority(io.In)
         LoadHome(io.In)
         LoadProgress(io.In)
         LoadRunes(io.In)
-        LoadActions(io.In)
         io.Node = io.In.Find(0, "quests")
         if io.Node >= 0 {
             HellfeatherQuests quests = Quests
             QuestFields(io, quests)
             Quests = quests
         }
+        LoadActions(io.In)
         LoadRewards(io.In)
         SavedLit.Clear()
         int lit = io.In.Find(0, "litWaypoints")

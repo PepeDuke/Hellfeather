@@ -1,0 +1,477 @@
+// The party shares enemies and terrain. A cast still belongs to the member
+// who made it, including her rune board, combo and the arrow she took.
+HellfeatherCoopMember
+{
+    HellfeatherCombo Combo
+    HellfeatherRuneBoard Board
+    HellfeatherPassiveTree Tree
+    HellfeatherActionSlots Slots
+    HellfeatherAfflictions Afflictions
+    HellfeatherHindrance Hindrance
+    float Dazed
+    int MaxMana
+    int Mana
+    float ManaRegen
+    float AfterburnSeconds
+    float AfterburnMaxSeconds
+    float AfterburnCarry
+
+    // Preserve mana, cooldowns and active effects across equipment changes.
+    RememberSkills(HellfeatherSim& scratch)
+    {
+        Tree = scratch.Passives.Tree
+        Board.CopyFrom(scratch.Runes.Board)
+        scratch.SyncRuneSkills()
+        Slots.Known = scratch.Actions.Slots.Known
+        MaxMana = scratch.PlayerMaxMana()
+        Mana = Math.Min(Mana, MaxMana)
+    }
+}
+
+HellfeatherCoopRuns
+#{
+    -BindFighter(HellfeatherCoopMember& hero, HellfeatherSim& game)
+    {
+        game.CasterNetId = hero.NetId
+        game.Inventory.Items.Equipped = hero.Items.Equipped
+        game.Inventory.Items.EquippedMods = hero.Items.EquippedMods
+        game.Passives.Tree = hero.Tree
+        game.Passives.Level = hero.Level
+        game.PlayerPlace.Position = hero.Position
+        game.PlayerHealth = hero.Health
+        game.PlayerAfflictions = hero.Afflictions
+        game.Hindrance = hero.Hindrance
+        game.DazedSeconds = hero.Dazed
+    }
+
+    -StoreFighter(HellfeatherCoopMember& hero, HellfeatherSim& game)
+    {
+        hero.Health = game.PlayerHealth
+        hero.Afflictions = game.PlayerAfflictions
+        hero.Hindrance = game.Hindrance
+        hero.Dazed = game.DazedSeconds
+        game.CasterNetId = (uint32)0
+    }
+
+    -bool HitMember(HellfeatherCoopRun& run, QuaxelWorld& world, int target, int enemy)
+    {
+        hero :: run.Members[target]
+        place : run.Game.PlayerPlace
+        BindFighter(hero, run.Game)
+        bool hit = run.Game.HitPlayer(world, enemy)
+        StoreFighter(hero, run.Game)
+        run.Game.PlayerPlace = place
+        run.Members[target] :: hero
+        return hit
+    }
+
+    // The party owns one battlefield. Lend it this hero's equipment and active
+    // casts for one step, just as Talk lends the world each member's quest state.
+    -bool StepCaster(HellfeatherCoopMember& hero, HellfeatherSim& game, QuaxelWorld& world, float dt, QuaxelPlayerCommand cmd, bool fresh)
+    {
+        sharedPlace : game.PlayerPlace
+        BindFighter(hero, game)
+        hero.Slots.Tick(dt)
+        game.StepHindrance(world, dt)
+        game.StepPlayerAfflictions(world, dt)
+        bool handled = game.PlayerHeld()
+        if game.PlayerHealth > 0 {
+            action : fresh && !handled ? game.ActionForButtons(cmd) | HellfeatherAction.None
+            bool cast = action == HellfeatherAction.SummonSkeleton || action == HellfeatherAction.SummonCrows || action == HellfeatherAction.CrowsFeed || action == HellfeatherAction.CrowStrike || action == HellfeatherAction.FlameWave || action == HellfeatherAction.Afterburn
+            if cast || game.Skeletons.Len > 0 || game.Crows.Len > 0 || hero.AfterburnSeconds > 0.0 || hero.Mana < hero.MaxMana {
+                AdvanceSkills(hero, game, world, dt, cmd, cast ? action | HellfeatherAction.None)
+            }
+            handled = handled || cast
+        } else if hero.FallenSeconds == 0.0 {
+            game.DropSummons(world, hero.NetId)
+            game.PlayerAfflictions.Clear(world)
+            game.Hindrance.Clear()
+            game.DazedSeconds = 0.0
+            hero.AfterburnSeconds = 0.0
+            hero.AfterburnMaxSeconds = 0.0
+            hero.AfterburnCarry = 0.0
+        }
+        StoreFighter(hero, game)
+        game.PlayerPlace = sharedPlace
+        return handled
+    }
+
+    -AdvanceSkills(HellfeatherCoopMember& hero, HellfeatherSim& game, QuaxelWorld& world, float dt, QuaxelPlayerCommand cmd, HellfeatherAction action)
+    {
+        bool cast = action != HellfeatherAction.None
+        game.CurrentCommand = cmd
+        if cast { CopyInventory(game.Inventory.Items, hero.Items) }
+        game.Runes.Board.CopyFrom(hero.Board)
+        game.Actions.Slots = hero.Slots
+        game.PlayerMana = hero.Mana
+        game.ManaRegen = hero.ManaRegen
+        game.Combo = hero.Combo
+        game.AfterburnSeconds = hero.AfterburnSeconds
+        game.AfterburnMaxSeconds = hero.AfterburnMaxSeconds
+        game.AfterburnCarry = hero.AfterburnCarry
+
+        game.RegenerateMana(dt)
+        if cast {
+            game.SteerByCommand(world, cmd, true)
+            game.UseRequested(world, cmd.MoveDirection())
+            kind : HellfeatherAction.Get(action)
+            if kind.Item != HellfeatherItems.None { hero.RecordToSend = true }
+        }
+        game.StepCasterSkills(world, dt)
+        game.StepAfterburn(world, dt)
+
+        if cast { CopyInventory(hero.Items, game.Inventory.Items) }
+        hero.Slots = game.Actions.Slots
+        hero.Mana = game.PlayerMana
+        hero.ManaRegen = game.ManaRegen
+        hero.Combo = game.Combo
+        hero.AfterburnSeconds = game.AfterburnSeconds
+        hero.AfterburnMaxSeconds = game.AfterburnMaxSeconds
+        hero.AfterburnCarry = game.AfterburnCarry
+    }
+}
+
+// Keep the cast's support values with a projectile through flight.
+HellfeatherPartyImpact
+{
+    HellfeatherSupports Supports
+    float Stagger
+    int Fire
+    int Cold
+    int Lightning
+    bool ForceBurn
+    int Power
+
+    Set(HellfeatherSupports mods, int fire, int cold)
+    {
+        Supports = mods
+        Fire = fire + mods.Fire
+        Cold = cold + mods.Cold
+        Lightning = 0
+        ForceBurn = false
+        Stagger = 0.0
+    }
+}
+
+HellfeatherCoopShot
+{
+    HellfeatherPartyImpact Impact
+    QuaxelProjectileState State
+    int BreakPower
+    int Variant
+    int [16] Hit
+    int HitCount
+
+    bool HitBefore(int enemy)
+    {
+        for i : 0; i < HitCount; i++ { if Hit[i] == enemy { return true } }
+        return false
+    }
+
+    bool KeepFlying(int enemy)
+    {
+        if Variant < HellfeatherMissile.Pierce { return false }
+        Hit[HitCount] = enemy
+        HitCount++
+        return HitCount < Hit.Len
+    }
+}
+
+HellfeatherCoopRun
+{
+    AddShot(QuaxelProjectileSpawnEvent ev, int variant)
+    {
+        HellfeatherCoopShot shot
+        shot.State = QuaxelProjectileSim.FromSpawn(ev)
+        shot.Variant = variant
+        Projectiles += shot
+    }
+}
+
+HellfeatherPartyStrike
+{
+    HellfeatherPartyImpact Impact
+    vec3 Aim
+    vec3 Origin
+    float Reach
+    int Damage
+    bool Sweep
+    int ComboPercent
+    bool Finisher
+    HellfeatherAction Action
+}
+
+HellfeatherCoopRuns
+#{
+    // Use the instance's kill/loot path. Secondary hits are terminal,
+    // just as RuneBlast never calls RuneHit in the single-player sim.
+    // Lag compensation and missile travel choose a contact. The simulation
+    // owns resistances, afflictions, death, and all secondary rune effects.
+    -bool PartyImpact(HellfeatherSim& game, QuaxelWorld& world, int target, vec3 origin, int dealt, HellfeatherPartyImpact impact)
+    {
+        int physical = Math.Max(0, dealt - impact.Fire - impact.Cold - impact.Lightning)
+        if game.DamageEnemyDirect(world, target, origin, physical, impact.Fire, impact.Cold, impact.Lightning, impact.ForceBurn) {
+            if impact.Stagger > 0.0 && game.Enemies[target].Health > 0 { game.Enemies[target].Stagger = Math.Max(game.Enemies[target].Stagger, impact.Stagger) }
+            game.RuneImpact(world, impact.Supports, game.Enemies[target].Place.Position, impact.Fire, impact.Cold)
+        }
+        return game.Enemies[target].Health <= 0
+    }
+
+    -PartyShot(HellfeatherCoopRun& run, int m, QuaxelPlayerCommand cmd, vec3 aim, float speed, float radius, float reach, int damage, int variant, HellfeatherPartyImpact impact, QuaxelNetServer& server)
+    {
+        QuaxelProjectileSpawnEvent ev
+        ev.ProjectileNetId = run.NextProjectileNetId
+        run.NextProjectileNetId++
+        ev.OwnerNetId = run.Members[m].NetId
+        ev.SpawnTick = run.ServerTick
+        ev.ActionSeq = (uint8)(cmd.ActionSeq & (uint32)255)
+        ev.Origin = run.Members[m].Position + vec3(0.0, 0.7, 0.0)
+        ev.Direction = aim
+        ev.Speed = speed
+        ev.Radius = radius
+        ev.MaxRange = reach
+        ev.Damage = Math.Max(1, damage)
+        run.AddShot(ev, variant)
+        run.Projectiles[run.Projectiles.Len - 1].BreakPower = run.Members[m].Items.Stats().BreakPower()
+        run.Projectiles[run.Projectiles.Len - 1].Impact = impact
+        uint8 [256] buf
+        int len = 0
+        if HellfeatherMissile.Encode(ev, variant, buf, len) {
+            BroadcastReliableToParty(run, server, QuaxelPacketKind.ProjectileSpawn, buf, len)
+        }
+    }
+
+    // Only a direct strike needs a lag-compensated query at the end of
+    // this tick. Projectiles instead advance against live targets each tick.
+    // Use the member's equipped weapon and the very same reach as the
+    // validated attack. Breaking a fence does not require hitting an enemy.
+    -StrikePartyProps(HellfeatherCoopRun& run, QuaxelWorld& world, int m, QuaxelPlayerCommand cmd, HellfeatherPartyStrike hit)
+    {
+        uint32 source = run.Members[m].NetId
+        uint8 seq = (uint8)(cmd.ActionSeq & (uint32)255)
+        int power = run.Members[m].Items.Stats().BreakPower()
+        cat : HellfeatherItems.CategoryOf(run.Members[m].Items.Equipped[HellfeatherSlot.MainHand])
+        if hit.Action == HellfeatherAction.Attack {
+            run.Game.ApplyCasterBreak(world, HellfeatherBreakTable.MakeBasicSwing(cat, power, hit.Origin, hit.Aim, hit.Reach), source, seq)
+        } else if hit.Action == HellfeatherAction.Cleave {
+            run.Game.ApplyCasterBreak(world, HellfeatherBreakTable.MakeCleaveArc(cat, power, hit.Origin, hit.Aim, hit.Reach, hit.ComboPercent), source, seq)
+            if hit.Finisher { run.Game.ApplyCasterBreak(world, HellfeatherBreakTable.MakeCleaveArc(cat, power, hit.Origin, hit.Aim * -1.0, hit.Reach, hit.ComboPercent), source, seq) }
+        } else if hit.Action == HellfeatherAction.Thrust {
+            run.Game.ApplyCasterBreak(world, HellfeatherBreakTable.MakeThrustLunge(cat, power, run.Members[m].Position, hit.Origin, hit.Aim), source, seq)
+            run.Game.ApplyCasterBreak(world, HellfeatherBreakTable.MakeThrustEnd(cat, power, hit.Origin, hit.Aim), source, seq)
+        } else if hit.Action == HellfeatherAction.Volley {
+            vec3 at = hit.Origin
+            at.Y = run.Game.Terrain.GroundY(at.X, at.Z)
+            run.Game.ApplyCasterBreak(world, HellfeatherBreakTable.MakeArrowHit(hit.Origin, at, vec3(0.0, -1.0, 0.0), power, false, true), source, seq)
+        }
+    }
+
+    -bool ShotHitsPartyProps(HellfeatherCoopRun& run, QuaxelWorld& world, HellfeatherCoopShot shot, vec3 prev, bool hitEnemy)
+    {
+        vec3 at = shot.State.Position
+        bool blocked = hitEnemy || run.Game.Terrain.BlocksFlight(at.X, at.Z) || run.Game.ProjectileHitsPlacement(world, prev, at, shot.State.Radius * 0.5)
+        if shot.State.IsEnemyProjectile { return blocked }
+        if shot.Variant == HellfeatherMissile.Fireball {
+            if !blocked { return false }
+            // An enemy hit has already triggered its runes in PartyImpact.
+            if !hitEnemy { run.Game.RuneImpact(world, shot.Impact.Supports, at, shot.Impact.Fire, shot.Impact.Cold) }
+            blast : HellfeatherBreakTable.MakeFireballImpact(at, shot.Impact.Power, shot.Impact.ForceBurn)
+            run.Game.ApplyCasterBreak(world, blast, shot.State.OwnerNetId, shot.State.ActionSeq)
+            return true
+        }
+        if shot.BreakPower <= 0 { return blocked }
+        bool pierce = shot.Variant >= HellfeatherMissile.Pierce
+        if !blocked && shot.Variant < HellfeatherMissile.Arrow { return false }
+        impact : HellfeatherBreakTable.MakeArrowHit(prev, at, shot.State.Direction, shot.BreakPower, pierce, false)
+        hit : run.Game.ApplyCasterBreak(world, impact, shot.State.OwnerNetId, shot.State.ActionSeq)
+        if hit.HitAnything { return !pierce || run.Game.Terrain.BlocksFlight(at.X, at.Z) }
+        return blocked
+    }
+
+    -bool PartyAttack(HellfeatherCoopRun& run, int m, QuaxelPlayerCommand cmd, QuaxelNetServer& server, HellfeatherPartyStrike& hit)
+    {
+        action : run.Game.ActionForButtons(cmd)
+        kind : HellfeatherAction.Get(action)
+        bool basic = action == HellfeatherAction.Attack
+        if !basic && !HellfeatherAction.IsCombo(action) && action != HellfeatherAction.Volley { return false }
+        weapon : run.Members[m].Items.Equipped[HellfeatherSlot.MainHand]
+        category : HellfeatherBasic.Of(weapon)
+        if kind.NeedsBow && category != HellfeatherBasic.Shoot { return false }
+        stats : run.Members[m].Items.Stats()
+        run.Members[m].Tree.ApplyTo(stats)
+        range : stats.Damage()
+        int base = Math.Max(1, (range.Min + range.Max) / 2)
+        hit.Aim = HellfeatherCommandBuilder.AimDirectionFromYaw(cmd.AimYaw)
+        hit.Origin = run.Members[m].Position
+        hit.Action = action
+        if basic && HellfeatherItems.IsWand(weapon) {
+            bool bone = category == HellfeatherBasic.Shard
+            HellfeatherSupports plain
+            hit.Impact.Set(plain, stats.FireDamage + (bone ? 0 | base), stats.ColdDamage + (bone ? base | 0))
+            hit.Impact.Lightning = stats.LightningDamage
+            int dmg = hit.Impact.Fire + hit.Impact.Cold + hit.Impact.Lightning
+            PartyShot(run, m, cmd, hit.Aim, bone ? 19.0 | 16.0, 0.24, 12.0, dmg, bone ? HellfeatherMissile.Shard | HellfeatherMissile.Ember, hit.Impact, server)
+            return false
+        }
+        group : run.Members[m].Board.Skill(action)
+        int power = Math.Max(100, group.Power)
+        int added = group.Supports.Fire + group.Supports.Cold
+        int percent = run.Members[m].Combo.Trigger(action)
+        bool finisher = HellfeatherAction.IsCombo(action) && run.Members[m].Combo.LastEmpowered
+        hit.ComboPercent = percent
+        hit.Finisher = finisher
+        float distance = (float)cmd.AimDistance * 0.01
+        if kind.NeedsBow || (basic && category == HellfeatherBasic.Shoot) {
+            bool pierce = action == HellfeatherAction.PiercingShot
+            bool fan = action == HellfeatherAction.Multishot
+            int potency = 100
+            if pierce { potency = HellfeatherRunes.PiercingPercent(power) }
+            if fan { potency = HellfeatherRunes.MultishotPercent(power) }
+            if action == HellfeatherAction.Volley { potency = HellfeatherRunes.VolleyPercent(power) }
+            int physical = Math.Max(1, base * potency / 100 * percent / 100) + stats.BowDamage
+            int fire = stats.FireDamage
+            int cold = stats.ColdDamage
+            bool burn = false
+            ammo : run.Members[m].Items.TakeArrow()
+            if ammo != HellfeatherItems.None { run.Members[m].RecordToSend = true }
+            HellfeatherItems.ArrowBonus(ammo, physical, fire, cold, burn)
+            int dmg = physical + fire + cold + added
+            hit.Impact.Set(group.Supports, fire, cold)
+            hit.Impact.ForceBurn = burn
+            if pierce && finisher { hit.Impact.Stagger = 0.38 }
+            if action == HellfeatherAction.Volley {
+                hit.Origin = hit.Origin + hit.Aim * (distance > 0.0 ? Math.Min(distance, HellfeatherRunes.VolleyMaxReach) | HellfeatherRunes.VolleyReach)
+                hit.Damage = dmg
+                hit.Reach = HellfeatherRunes.VolleyRadius
+                hit.Sweep = true
+                return true
+            }
+            int variant = HellfeatherMissile.Arrow + HellfeatherArrows.ModelKey(ammo)
+            if pierce { variant += HellfeatherMissile.Pierce }
+            float speed = HellfeatherRunes.ArrowSpeed * (pierce ? 1.25 | 1.0)
+            int half = fan ? (finisher ? 4 | 2) | 0
+            float step = finisher ? 0.19 | HellfeatherRunes.MultishotSpread
+            for n : -half; n <= half; n++ {
+                vec3 dir = run.Game.TurnLeftXZ(hit.Aim, step * (float)n)
+                PartyShot(run, m, cmd, dir, speed, pierce && finisher ? 0.76 | 0.25, speed * HellfeatherRunes.ArrowLife, dmg, variant, hit.Impact, server)
+            }
+            return false
+        }
+        if action == HellfeatherAction.Fireball {
+            bool blue = run.Members[m].AfterburnSeconds > 0.0
+            int dmg = run.Game.FireSpellDamage(HellfeatherRunes.FireballDamage(power), stats, percent, hit.Origin, blue)
+            hit.Impact.Set(group.Supports, dmg, 0)
+            hit.Impact.Power = power
+            hit.Impact.ForceBurn = blue
+            PartyShot(run, m, cmd, hit.Aim, 13.5, 0.45, 21.6, dmg + added, HellfeatherMissile.Fireball, hit.Impact, server)
+            if finisher {
+                hit.Impact.Set(group.Supports, dmg / 3, 0)
+                hit.Impact.ForceBurn = blue
+                for n : -1; n <= 1; n += 2 {
+                    vec3 dir = run.Game.TurnLeftXZ(hit.Aim, 0.32 * (float)n)
+                    PartyShot(run, m, cmd, dir, 13.5, 0.45, 21.6, dmg / 3 + added, HellfeatherMissile.Fireball, hit.Impact, server)
+                }
+            }
+            return false
+        }
+        hit.Impact.Set(group.Supports, stats.FireDamage, stats.ColdDamage)
+        hit.Sweep = !basic
+        hit.Damage = Math.Max(12, base)
+        hit.Reach = 2.2
+        if basic {
+            if category == HellfeatherBasic.Crush { hit.Impact.Stagger = 0.24 }
+            if category == HellfeatherBasic.Slash { hit.Reach = 2.45 }
+            if category == HellfeatherBasic.Jab { hit.Reach = 1.7 }
+        } else if action == HellfeatherAction.Cleave {
+            hit.Reach = finisher ? 3.58 | 2.8
+            hit.Damage = hit.Damage * 5 / 4 * power / 100
+        } else if action == HellfeatherAction.Thrust {
+            hit.Origin = hit.Origin + hit.Aim * 2.7
+            hit.Reach = finisher ? 3.4 | 1.9
+            if finisher { hit.Impact.Stagger = 0.5 }
+            hit.Damage = hit.Damage * power / 100
+        }
+        hit.Impact.Lightning = stats.LightningDamage
+        added += stats.FireDamage + stats.ColdDamage + stats.LightningDamage
+        hit.Damage = Math.Max(1, hit.Damage * percent / 100 + added)
+        return true
+    }
+}
+T{
+    PartyMissilesBlastInSpheresAndSlowOnlyOnce()
+    {
+        HellfeatherCoopRun run()
+        QuaxelWorld world()
+        run.Game.GameNetRole = QuaxelNetRole.Server
+        vec3 [] places = {vec3(0.0, 0.0, 0.0), vec3(5.5, 0.0, 0.0), vec3(4.5, 0.0, 4.5)}
+        for point : places {
+            EnemyController enemy
+            enemy.Awake = true
+            enemy.Health = 100
+            enemy.MaxHealth = 1000
+            enemy.Place.Position = point
+            run.Game.Enemies += ::enemy
+        }
+        HellfeatherSupports mods
+        mods.Snap = true
+        mods.Explode = true
+        HellfeatherPartyImpact impact
+        impact.Set(mods, 20, 20)
+        for i : 0; i < 2; i++ { HellfeatherCoopRuns.PartyImpact(run.Game, world, 0, places[0], 40, impact) }
+        T.AreEqual(run.Game.Enemies[0].Health, 2)
+        T.AreEqual(run.Game.Enemies[1].Health, 94)
+        T.AreEqual(run.Game.Enemies[2].Health, 100)
+        T.AreEqual(run.Game.Snow.Len, (long)1)
+        run.Game.StepSnow(world, 0.1)
+        T.AreEqual(run.Game.Enemies[0].Afflictions.Slow(), 20)
+        T.AreEqual(run.Game.Enemies[2].Afflictions.Slow(), 0)
+    }
+
+    PartyMissilesPreserveQuiverComboAndCaster()
+    {
+        HellfeatherCoopRun run()
+        HellfeatherCoopMember member
+        member.NetId = (uint32)77
+        for i : 0; i < member.Board.Opened.Len; i++ { member.Board.Opened[i] = true }
+        member.Board.Place(HellfeatherItems.RunePiercingShot, 4, 4)
+        member.Board.Place(HellfeatherItems.PullRune, 5, 4)
+        member.Board.Place(HellfeatherItems.AddedCold, 3, 4)
+        member.Board.Place(HellfeatherItems.ColdSnap, 2, 5)
+        member.Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.HuntingBow
+        member.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.HideQuiver
+        member.Items.EquippedMods[HellfeatherSlot.OffHand].Potions[0] = HellfeatherItems.FrostArrows
+        member.Items.EquippedMods[HellfeatherSlot.OffHand].Arrows[0] = 5
+        run.Members += ::member
+        QuaxelNetServer server
+        QuaxelPlayerCommand cmd
+        HellfeatherPartyStrike hit
+        cmd.Buttons = HellfeatherCommandBuilder.ButtonsForAction(HellfeatherAction.PiercingShot)
+        for i : 0; i < 3; i++ {
+            T.IsFalse(HellfeatherCoopRuns.PartyAttack(run, 0, cmd, server, hit))
+        }
+        T.AreEqual(run.Projectiles.Len, (long)3)
+        T.AreEqual(run.Members[0].Combo.Charges, 3)
+        T.IsTrue(run.Projectiles[0].Variant >= HellfeatherMissile.Pierce)
+        T.IsTrue(run.Projectiles[0].Impact.Supports.Pull)
+        T.AreEqual(run.Projectiles[0].Impact.Cold, 10)
+        T.IsTrue(run.Projectiles[0].KeepFlying(5))
+        T.IsTrue(run.Projectiles[0].HitBefore(5))
+        T.IsFalse(run.Projectiles[0].HitBefore(6))
+        cmd.Buttons = HellfeatherCommandBuilder.ButtonsForAction(HellfeatherAction.Multishot)
+        T.IsFalse(HellfeatherCoopRuns.PartyAttack(run, 0, cmd, server, hit))
+        T.AreEqual(run.Members[0].Combo.Charges, 2)
+        T.AreEqual(run.Projectiles.Len, (long)12)
+        for p : run.Projectiles {
+            T.AreEqual(HellfeatherMissile.Ammo(p.Variant), HellfeatherItems.FrostArrows)
+            T.AreEqual(p.State.OwnerNetId, (uint32)77)
+        }
+        T.AreEqual(run.Members[0].Items.EquippedMods[HellfeatherSlot.OffHand].Arrows[0], 1)
+        cmd.Buttons = HellfeatherCommandBuilder.ButtonsForAction(HellfeatherAction.Attack)
+        run.Members[0].Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.BoneWand
+        T.IsFalse(HellfeatherCoopRuns.PartyAttack(run, 0, cmd, server, hit))
+        T.AreEqual(run.Projectiles[12].Variant, HellfeatherMissile.Shard)
+        cmd.Buttons = HellfeatherCommandBuilder.ButtonsForAction(HellfeatherAction.SummonCrows)
+        T.IsFalse(HellfeatherCoopRuns.PartyAttack(run, 0, cmd, server, hit))
+        T.AreEqual(run.Projectiles.Len, (long)13)
+    }
+}

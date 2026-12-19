@@ -2,7 +2,7 @@
 
 ## Status (built from the concept sheets)
 
-Every model below except Wren's rework now exists in `Assets/`, built by `Tools/Models/act1.py` from the sheets in `Act1-refs`. The tool crops each sheet's front and side views into `Assets/Reference/Act1`, makes the model solid where both silhouettes agree, and poses enemies and people into clips by bending that hull (pitching the upper body, swinging the legs). The raven's frames come straight from its sprite atlas, and the Silver Spark is generated.
+The models below are in `Assets/`. The original concept-sheet models use `Tools/Models/act1.py` and the sheets in `Act1-refs`. Wren and the other rigged models use the recipes below. The tool crops each sheet's front and side views into `Assets/Reference/Act1`, makes the model solid where both silhouettes agree, and poses enemies and people into clips by bending that hull (pitching the upper body, swinging the legs). The raven's frames come straight from its sprite atlas, and the Silver Spark is generated.
 
 ```
 python Tools/Models/act1.py --import <folder of sheets>   crop the views (once)
@@ -23,11 +23,27 @@ python Tools/Models/act1.py RoadDrake Moth                 rebuild some of them
   ```
   python Tools/Models/enemies.py PilgrimPenitent --preview
   ```
-- **Wren and her gear.** `Tools/Models/player.py` builds Wren on the rig twice, from the same bones, clips and sockets: `Warrior.qvox` in her basic attire (vest and shorts, barefoot, the Tithe-mark) and `WarriorLeatherArmor.qvox` in Leather Armor (the oilcloth coat, jerkin, boots and scarf). Both share one box, so `HellfeatherWarrior.Height` (81) fits either. Every frame carries three sockets: `hand_r` for the weapon (hanging head-down with the Battle Axe's big blade turned back, so the wind-up lifts it overhead and the strike brings the big blade down; check a turn with `inspect_models.py <body> --gear hand_r=BattleAxe`, which places gear exactly as the engine does, and try others with `--twist`), `hand_l` for the shield and `head` for the helmet. `Tools/Models/gear.py` builds what rides them, at her scale, each with a `grip`: `MinersHelmet`, `IronHelm`, `RoundShield`, `ShortSword` and `MillstoneMaul`; `BattleAxe.qvox` is the hand-made original. In game, `HellfeatherWardrobe` (`Warrior.dk`) swaps her body for the Body slot and puts the Head, MainHand and OffHand items on their sockets whenever they change. She starts in plain Leather Armor and the Miner's Helmet with her axe. A new body armor needs a variant in `player.py` and a line in `HellfeatherWarrior.BodyModel`; a new helmet, weapon or shield needs a recipe in `gear.py` and a line in `HellfeatherWarrior.GearModel`.
+- **Wren and her gear.** Build from the Hellfeather root. The previews assemble the actual QVOX pieces before runtime contact correction and secondary motion.
   ```
   python Tools/Models/player.py --preview
   python Tools/Models/gear.py
+  python Tools/Models/inspect_wren.py --check
+  python Tools/Models/inspect_wren.py
+  python Tools/Models/inspect_wren.py --turn 150 --out WrenBack
+  python Tools/Models/inspect_wren_actions.py
   ```
+  The bare, leather, ring, scale and plate outfits share the same 78-voxel standing height and 43-voxel lower canvas. Keep both dimensions in sync with `HellfeatherWarrior`. The two body clocks drive the pelvis and torso independently. Each frame carries the original hand, foot, waist, head, mark and back sockets plus joint origins. `wren_limbs.py` exports the rigid pieces using those same pivots. `WrenLinks.dk` attaches them on dress, including the marked or unmarked right forearm. Gloves and hands share a grip. The base outfit uses a fitted linen wrap and each coat has two independent panels.
+
+  Edit gait poses in `player.py` and attack and ability poses in `wren_actions.py`. Frames 2 and 6 are the right and left footfalls in every eight-frame gait. Swings call start on frame 0 and whoosh on frame 2. Frame 3 is the combat check. Only a confirmed hit should produce impact feedback. After changing a clip, rebuild all variants and run the clock and contact tests.
+
+  ```
+  ./build.ps1 -Platform headless
+  ../Duck/duck.cmd test Hellfeather.dkp --filter Wren
+  ../Duck/duck.cmd test Hellfeather.dkp --filter WristAndElbow
+  ../Duck/duck.cmd test Hellfeather.dkp --filter HellfeatherWardrobe
+  ```
+
+  `WrenMotion.dk` applies local presentation offsets after gameplay selects the pose. `WrenPose.dk` samples both soles, locks stance and reaches with free hands. `WrenArm.dk` limits elbow flexion, forearm rotation and wrist motion using conservative working ranges based on [Norkin and White, table A.1](https://fadavispt.mhmedical.com/content.aspx?bookid=3621&sectionid=303386712). The server uses the same authored sockets and clocks for combat without running cosmetic offsets.
 - **The raven** is rebuilt by `Tools/Models/raven.py` on the Bird rig, with two sets of wings: folded while it sits, and jointed spread wings (arm, hand and fingered primaries) for `fly` and `land`. The clips keep the sprite atlas's names and timings. Its voxels are 0.025 like the people's, and `HellfeatherRavens.Height` is its box height (37). Perched it sits as a raven does: chest up, a short neck, the bill level and the long tail sloping toward the perch. `act1.py` no longer builds it.
   ```
   python Tools/Models/raven.py --preview
@@ -55,7 +71,7 @@ Everything Act I in [Story.md](Story.md) needs that the game doesn't have a mode
 
 | File | Height | Description |
 |---|---|---|
-| `Warrior.qvox` (rework, optional) | 78 | **Wren Carrow**, thief-taker and ex-miner. A lean woman in her thirties, worn oilcloth coat over a leather jerkin, miner's leather cap pushed back, scarf over her mouth for the Grey Cough. A rolled-up right sleeve shows the **Tithe-mark**: silver lines like a woven lattice running wrist to elbow. Woodsman's axe. Clips: `idle` (slight hunch, a cough every few loops), `walk`, `attack`. A `dash` clip (Lattice Step, a smeared lunge) would help later. |
+| `Warrior.qvox` (rework, optional) | 78 | **Wren Carrow**, thief-taker and ex-miner. A lean woman in her thirties, worn oilcloth coat over a leather jerkin, miner's leather cap pushed back, scarf over her mouth for the Grey Cough. A rolled-up right sleeve shows the **Tithe-mark**: silver lines like a woven lattice running wrist to elbow. Woodsman's axe. Clips: `idle` (slight hunch, a cough every few loops), `walk`, `attack`. The `dash` clip shows Lattice Step, a lunge powered by the Tithe-mark. |
 
 ## 2. NPCs (Ravenford, Orra's Hill, Hobb's Mill)
 
@@ -150,7 +166,7 @@ Reeds and shrines are already code-built in `Source/Acts/ActOne/Fenmarch.dk`. Sw
 | `DuckPond.qvox` (decal-like) | Fennick Water | A floating mat of black feathers on water. |
 | `TitheBracelet.qvox` | Drops, lore | A tin wristband stamped with the **Barred Eye** (an eye closed by a bar). Small. |
 | `IronFrame.qvox` | Undercroft | An upright iron bearer frame with wrist shackles and silver wire running from the shackles into the floor. Empty version (the Hollowed Bearer has a full one). |
-| `RingPedestal.qvox` | Undercroft, boss arena | A stone pedestal where every silver wire meets, with a socket in the top. The Dash rune is pried from it. |
+| `RingPedestal.qvox` | Undercroft, boss arena | A stone pedestal where every silver wire meets, with a socket in the top. The Crows Rune is pried from it. |
 | `WireRun.qvox` | Undercroft | A straight floor segment of silver wire for Silver Sparks to travel. Tileable. |
 | `RavenPerch.qvox` | Ravenford roofs | A T-perch with two ravens, used as rooftop dressing. |
 
@@ -169,7 +185,7 @@ These are pictures, not sculpts. Each one becomes both the inventory icon and th
 | The Ringwright's Grey Key | Quest | A plain grey ring with the Orran Eye engraved *inside* the band. |
 | Mardra's Ring Shards | Charm | Three shards of a grey ring on a leather thong. |
 | Greyneck's Quill | Amulet | One long grey-white quill on a chain. |
-| Rune of Lattice Step | Rune | The Dash rune on a silver-veined stone, pried from a pedestal. |
+| Crows Rune | Rune | A violet raven with outstretched wings on a stone pried from the ring pedestal. |
 | Ravenford Woodsman's Axe | Axe | Wren's axe: a plain bearded axe head and a dark ash haft wrapped in leather. |
 
 ---

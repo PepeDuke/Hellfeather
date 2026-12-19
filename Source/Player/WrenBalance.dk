@@ -1,0 +1,94 @@
+// The simulation and the visible waist use this same turn. Keep balance
+// in world space so turning to aim does not steer a running lean.
+HellfeatherCharacterAnim
+{
+    -vec3 Lean
+    -vec3 LeanRate
+    -vec3 LastStride
+
+    ResetLean()
+    {
+        Lean = vec3(0.0, 0.0, 0.0)
+        LeanRate = Lean
+        LastStride = Lean
+    }
+
+    StepLean(vec3 stride, float maxSpeed, float dt)
+    {
+        if dt <= 0.0 { return }
+        vec3 flat = vec3(stride.X, 0.0, stride.Z)
+        vec3 acceleration = (flat - LastStride) / dt
+        // The middle heading separates acceleration along the run from
+        // the sideways force of a cut. Braking still works at zero speed.
+        vec3 heading = flat + LastStride
+        LastStride = flat
+        float speed = flat.Length()
+        vec3 target = flat * (0.145 / Math.Max(0.1, Math.Max(speed, maxSpeed)))
+        if heading.Length() > 0.01 {
+            heading = Math.Normalize(heading)
+            vec3 across = QuaxelAngle.LeftOfXZ(heading)
+            float drive = Math.Clamp(acceleration.Dot(heading) / 28.0, -1.0, 1.0)
+            float bank = Math.Clamp(acceleration.Dot(across) / 24.0, -1.0, 1.0)
+            target += heading * (drive * 0.072) + across * (bank * 0.10)
+        }
+        float amount = target.Length()
+        if amount > 0.22 { target = target * (0.22 / amount) }
+        if ActionPlaying { target = target * (ActionLockLower ? 0.20 | 0.38) }
+
+        // Closed-form critically damped response. A long step or a
+        // sudden reversal never requires extra integration substeps.
+        float rate = ActionPlaying ? 30.0 | 23.0
+        float decay = Math.Exp(-rate * dt)
+        vec3 displacement = Lean - target
+        vec3 change = (LeanRate + displacement * rate) * dt
+        Lean = target + (displacement + change) * decay
+        LeanRate = (LeanRate - change * rate) * decay
+        if speed < 0.0001 && Lean.Length() < 0.00001 && LeanRate.Length() < 0.0001 { ResetLean() }
+    }
+
+    quat WaistRotation()
+    {
+        vec3 forward = UpperWorldFacing()
+        float pitch = Lean.Dot(forward)
+        float roll = -Lean.Dot(QuaxelAngle.LeftOfXZ(forward))
+        // Roll about the sight line first. Pitch changes elevation only,
+        // leaving its horizontal projection exactly at the requested yaw.
+        return quat.FromEuler(0.0, UpperTwist, 0.0) * quat.FromEuler(pitch, 0.0, 0.0) * quat.FromEuler(0.0, 0.0, roll)
+    }
+}
+T{
+    WrenBalanceBanksThroughACutAndSettlesWithoutTurningTheSightLine()
+    {
+        HellfeatherCharacterAnim rig
+        vec3 up = vec3(0.0, 1.0, 0.0)
+        vec3 north = vec3(0.0, 0.0, 1.0)
+        vec3 west = vec3(1.0, 0.0, 0.0)
+        rig.Initialize(north)
+        rig.UpperTwist = -0.62
+        vec3 aim = rig.UpperWorldFacing()
+        float dt = 1.0 / 60.0
+        vec3 previous = up
+        for i : 0; i < 120; i++ {
+            float turn = Math.Clamp(((float)i - 30.0) / 18.0, 0.0, 1.0)
+            float speed = Math.Clamp((float)i * dt * 26.0, 0.0, 4.0)
+            if i >= 65 { speed = Math.Max(0.0, 4.0 - (float)(i - 65) * dt * 32.0) }
+            vec3 heading = QuaxelAngle.TurnLeftXZ(north, turn * QuaxelAngle.Pi * 0.5)
+            rig.StepLean(heading * speed, 4.0, dt)
+            quat waist = rig.WaistRotation()
+            vec3 top = waist.Rotate(up)
+            vec3 sight = waist.Rotate(north)
+            T.IsTrue(Math.Normalize(vec3(sight.X, 0.0, sight.Z)).Dot(aim) > 0.99999)
+            T.IsTrue(top.Y >= Math.Cos(0.221))
+            T.IsTrue((top - previous).Length() < 0.05)
+            if i == 30 { T.IsTrue(top.Dot(north) > 0.13) }
+            if i == 39 { T.IsTrue(top.Dot(QuaxelAngle.LeftOfXZ(heading)) > 0.005) }
+            if i == 65 { T.IsTrue(top.Dot(west) > 0.13) }
+            if i == 76 { T.IsTrue(top.Dot(west) < 0.0) }
+            previous = top
+        }
+        T.IsTrue((previous - up).Length() < 0.0001)
+        rig.StepLean(west * 8.0, 4.0, dt)
+        rig.ResetLean()
+        T.IsTrue((rig.WaistRotation().Rotate(up) - up).Length() < 0.0001)
+    }
+}

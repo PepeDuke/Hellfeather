@@ -1,0 +1,103 @@
+// One gate per connected character. Changing areas keeps its clock. A
+// recording already contains the accepted inputs and bypasses this gate.
+HellfeatherDashGate
+{
+    -uint32 LastAction
+    -uint32 ReadyAt
+    -bool Down
+
+    QuaxelPlayerCommand Filter(QuaxelPlayerCommand cmd, bool guessed, bool eligible, uint32 tick)
+    {
+        bool dash = cmd.HasButton(QuaxelCommandButtons.Dash)
+        bool real = !guessed && !cmd.Guessed
+        bool fresh = real && cmd.ActionSeq > LastAction
+        bool start = dash && fresh && !Down && eligible && tick >= ReadyAt
+        // Consume refused presses as well. A held key cannot become a
+        // new press when a cooldown finishes or the mark is earned.
+        if fresh { LastAction = cmd.ActionSeq }
+        if real { Down = dash }
+        if start {
+            ReadyAt = tick + (uint32)Math.Round(HellfeatherDash.Cooldown / (float)Quaxel.FixedDeltaSeconds())
+        } else if dash {
+            cmd.Buttons = (uint16)(cmd.Buttons & (uint16)(~(uint16)QuaxelCommandButtons.Dash))
+        }
+        return cmd
+    }
+}
+#{
+    bool AreaReady(HellfeatherAreaRuns& areas, int slot)
+    {
+        if slot < 0 || slot >= areas.Runs.Len || !areas.Runs[slot].Active { return false }
+        if !areas.Runs[slot].Game.Quests.TitheMark || areas.Runs[slot].Game.PlayerHealth <= 0 { return false }
+        if areas.Runs[slot].Game.PlayerHeld() || areas.Runs[slot].Game.PlayerAfflictions.Hobbled() { return false }
+        // Movement precedes the area's simulation. Preview its cooldown
+        // tick on a copy so a press exactly three seconds later is legal.
+        HellfeatherActionSlots slots = areas.Runs[slot].Game.Actions.Slots
+        slots.Tick((float)Quaxel.FixedDeltaSeconds())
+        return slots.Cooldowns[HellfeatherAction.Dash] <= 0.0
+    }
+}
+T{
+    DashGateChecksFrostbiteAndTheExactReadyTick()
+    {
+        HellfeatherAreaRuns areas
+        HellfeatherAreaRun run()
+        run.Active = true
+        run.Game.PlayerHealth = 100
+        areas.Runs += ::run
+        T.IsFalse(HellfeatherDashGate.AreaReady(areas, 0))
+        areas.Runs[0].Game.Quests.TitheMark = true
+        areas.Runs[0].Game.PlayerAfflictions.Meter[HellfeatherStatus.Chill] = 0.8
+        T.IsFalse(areas.Runs[0].Game.PlayerHeld())
+        T.IsFalse(HellfeatherDashGate.AreaReady(areas, 0))
+        areas.Runs[0].Game.PlayerAfflictions.Meter[HellfeatherStatus.Chill] = 0.5
+        T.IsTrue(HellfeatherDashGate.AreaReady(areas, 0))
+        areas.Runs[0].Game.Actions.Slots.Spend(HellfeatherAction.Dash)
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        for tick : 1; tick <= 178; tick++ { areas.Runs[0].Game.Actions.Slots.Tick(dt) }
+        T.IsFalse(HellfeatherDashGate.AreaReady(areas, 0))
+        areas.Runs[0].Game.Actions.Slots.Tick(dt)
+        T.IsTrue(HellfeatherDashGate.AreaReady(areas, 0))
+        T.IsTrue(areas.Runs[0].Game.Actions.Slots.Cooldowns[HellfeatherAction.Dash] > 0.0)
+    }
+
+    DashGateRequiresANewRealPressAndUsesServerTime()
+    {
+        HellfeatherDashGate gate
+        HellfeatherMoveState standing
+        QuaxelPlayerCommand press
+        press.Tick = (uint32)50000
+        press.ActionSeq = (uint32)1
+        press.AimYaw = QuaxelPlayerCommand.QuantizeYaw(QuaxelAngle.Pi * 0.5)
+        press.Buttons = (uint16)((uint16)QuaxelCommandButtons.Dash | (uint16)QuaxelCommandButtons.Primary)
+        QuaxelPlayerCommand denied = gate.Filter(press, false, false, (uint32)1)
+        T.IsFalse(denied.HasButton(QuaxelCommandButtons.Dash))
+        T.IsTrue(denied.HasButton(QuaxelCommandButtons.Primary))
+        HellfeatherMoveState still = HellfeatherServerMoves.TakeCommand(standing, denied, false, HellfeatherDash.Duration)
+        T.AreEqual(still.DashSeconds, 0.0)
+        // Earning the mark does not resurrect the denied press.
+        QuaxelPlayerCommand release
+        release.ActionSeq = press.ActionSeq
+        gate.Filter(release, false, true, (uint32)2)
+        T.IsFalse(gate.Filter(press, false, true, (uint32)3).HasButton(QuaxelCommandButtons.Dash))
+        gate.Filter(release, false, true, (uint32)4)
+        press.ActionSeq = (uint32)2
+        T.IsFalse(gate.Filter(press, true, true, (uint32)5).HasButton(QuaxelCommandButtons.Dash))
+        QuaxelPlayerCommand first = gate.Filter(press, false, true, (uint32)6)
+        T.IsTrue(first.HasButton(QuaxelCommandButtons.Dash))
+        HellfeatherMoveState moving = HellfeatherServerMoves.TakeCommand(standing, first, false, HellfeatherDash.Duration)
+        T.AreEqual(moving.DashSeconds, HellfeatherDash.Duration)
+        T.IsTrue(moving.DashDirection.X > 0.999)
+        uint32 ready = (uint32)6 + (uint32)Math.Round(HellfeatherDash.Cooldown / (float)Quaxel.FixedDeltaSeconds())
+        release.ActionSeq = press.ActionSeq
+        gate.Filter(release, false, true, (uint32)7)
+        press.ActionSeq = (uint32)3
+        T.IsFalse(gate.Filter(press, false, true, ready - (uint32)2).HasButton(QuaxelCommandButtons.Dash))
+        release.ActionSeq = press.ActionSeq
+        gate.Filter(release, false, true, ready - (uint32)1)
+        press.ActionSeq = (uint32)4
+        T.IsTrue(gate.Filter(press, false, true, ready).HasButton(QuaxelCommandButtons.Dash))
+        press.ActionSeq = (uint32)5
+        T.IsFalse(gate.Filter(press, false, true, ready * (uint32)2).HasButton(QuaxelCommandButtons.Dash))
+    }
+}

@@ -54,6 +54,7 @@ HellfeatherWaypoints
         flame.ColorStart = 0xe6f6ff
         flame.ColorMiddle = 0x3c9cff
         flame.ColorEnd = 0x0e2a88
+        flame.Contact = QuaxelEffectContact.Pass
         return flame
     }
 
@@ -80,6 +81,7 @@ HellfeatherWaypoints
         flame.ColorStart = 0xf0fcff
         flame.ColorMiddle = 0x2ca4ff
         flame.ColorEnd = 0x0b2da6
+        flame.Contact = QuaxelEffectContact.Pass
         return flame
     }
 
@@ -95,6 +97,7 @@ HellfeatherWaypoints
         flame.ColorStart = 0xfbeaff
         flame.ColorMiddle = 0xa24dff
         flame.ColorEnd = 0x2a0a4a
+        flame.Contact = QuaxelEffectContact.Pass
         return flame
     }
 
@@ -103,6 +106,7 @@ HellfeatherWaypoints
         QuaxelEffectStyle smoke = QuaxelEffectStyle.Smoke()
         smoke.Rate = 3.0
         smoke.DensityStart = 0.4
+        smoke.Contact = QuaxelEffectContact.Pass
         return smoke
     }
 
@@ -218,10 +222,11 @@ HellfeatherSim
 
 HellfeatherSim
 {
-    LightWaypoint(int i)
+    LightWaypoint(QuaxelWorld& world, int i)
     {
         if Waypoints[i].Lit { return }
         Waypoints[i].Lit = true
+        ShowSound(world, HellfeatherSound.WaypointLit)
         Banner.Show("Waypoint lit: " + Waypoints[i].Name, 3.0)
     }
 }
@@ -330,11 +335,18 @@ HellfeatherSim
         int [] placements
         int [] nodes
         Terrain.DrainPlacementEvents(placements, nodes)
-        for e : 0; e < placements.Len; e++ {
+        // A stream pass can release and rebuild the same render slot. Only
+        // act on its last event. The world-space flame and hum outlive that
+        // render handle. Its point light belongs to the new node.
+        if placements.Len > 0 {
             for i : 0; i < Waypoints.Len; i++ {
-                if Waypoints[i].Placement != placements[e] { continue }
-                if nodes[e] == 0 { FireplaceGone(world, i) }
-                else { FireplaceStands(i, nodes[e]) }
+                for e : (int)placements.Len - 1; e >= 0; e-- {
+                    if Waypoints[i].Placement != placements[e] { continue }
+                    Waypoints[i].LightNode = 0
+                    if nodes[e] == 0 { FireplaceGone(world, i) }
+                    else { FireplaceStands(i, nodes[e]) }
+                    break
+                }
             }
         }
         for i : 0; i < Waypoints.Len; i++ {
@@ -347,7 +359,7 @@ HellfeatherSim
                 People.Spots[spot].Top = (float)tall * HellfeatherArt.FineVoxel + 0.2
             }
             People.Spots[spot].Feet = Waypoints[i].Feet
-            if !Waypoints[i].Lit && PlayerHealth > 0 && Math.Hypot(Waypoints[i].Feet.X - player.X, Waypoints[i].Feet.Z - player.Z) <= HellfeatherWaypoints.LightReach { LightWaypoint(i) }
+            if !Waypoints[i].Lit && PlayerHealth > 0 && Math.Hypot(Waypoints[i].Feet.X - player.X, Waypoints[i].Feet.Z - player.Z) <= HellfeatherWaypoints.LightReach { LightWaypoint(world, i) }
             if Waypoints[i].Lit && Waypoints[i].Node != 0 { BurnWaypoint(world, i) }
         }
     }
@@ -363,18 +375,28 @@ HellfeatherSim
         int [] nodes
         Terrain.DrainPlacementEvents(placements, nodes)
         for i : 0; i < Waypoints.Len; i++ {
-            FireplaceGone(world, i)
             Waypoints[i].Placement = -1
-            if Waypoints[i].Realm != Terrain.Realm { continue }
+            if Waypoints[i].Realm != Terrain.Realm {
+                FireplaceGone(world, i)
+                continue
+            }
             if Waypoints[i].Zone >= 0 {
                 int site = Terrain.WaypointSiteOf(Waypoints[i].Zone)
                 Waypoints[i].Placement = site >= 0 ? Terrain.WaypointPlacement(site) | -1
             }
             else { Waypoints[i].Placement = Terrain.FixedFirePlacement(Waypoints[i].Name) }
-            if Waypoints[i].Placement < 0 { continue }
-            Waypoints[i].Feet = Terrain.PlacementPosition(Waypoints[i].Placement)
+            if Waypoints[i].Placement < 0 {
+                FireplaceGone(world, i)
+                continue
+            }
+            vec3 feet = Terrain.PlacementPosition(Waypoints[i].Placement)
             int node = Terrain.PlacementNodeOf(Waypoints[i].Placement)
-            if node != 0 { FireplaceStands(i, node) }
+            if node == 0 || !(Waypoints[i].Feet (0.05)== feet) { FireplaceGone(world, i) }
+            Waypoints[i].Feet = feet
+            if node != 0 {
+                Waypoints[i].LightNode = 0
+                FireplaceStands(i, node)
+            }
         }
         WaypointLayout = Terrain.Layouts
         WaypointsBound = true
@@ -382,12 +404,12 @@ HellfeatherSim
 
     // A click on a fireplace in reach: a cold one lights, a lit one shows
     // where else she can go.
-    UseWaypoint(int spot)
+    UseWaypoint(QuaxelWorld& world, int spot)
     {
         int i = WaypointOfSpot(spot)
         if i < 0 { return }
         if !Waypoints[i].Lit {
-            LightWaypoint(i)
+            LightWaypoint(world, i)
             return
         }
         // Blue fire, without heat: in it she sees every fire she has lit.

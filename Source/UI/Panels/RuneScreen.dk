@@ -1,14 +1,12 @@
 // Paints the rune board panel into the sprite atlas below the passive tree: the
-// shared stone and frame, the board recess with every cell sealed, a recess for
-// what the board grants, and beside the panel the tiles for an open cell and for
+// shared stone and frame, a single board recess with every cell sealed, and
+// beside the panel the tiles for an open cell and for
 // one that can be bought. Coordinates are logical pixels.
 HellfeatherRuneArt
 #{
     #int Top = 1280
     #int BoardX = 8
     #int BoardY = 36
-    #int InfoY = 200
-    #int InfoHeight = 44
     #int TilesX = 180
     #int OpenTileX = 180
     #int PlusTileX = 198
@@ -20,9 +18,11 @@ HellfeatherRuneArt
     #int GlyphPercent = 75
     #int FadedStone = 0x7a7163
 
-    int LitIconX(HellfeatherItems item) { return 190 + ((item - HellfeatherItems.RuneCleave) % 9) * 34 }
+    int LitIndex(HellfeatherItems item) { return item >= HellfeatherItems.AddedCold ? 15 + item - HellfeatherItems.AddedCold | item - HellfeatherItems.RuneCleave }
 
-    int LitIconY(HellfeatherItems item) { return LitTop + ((item - HellfeatherItems.RuneCleave) / 9) * 34 }
+    int LitIconX(HellfeatherItems item) { return 190 + (LitIndex(item) % 9) * 34 }
+
+    int LitIconY(HellfeatherItems item) { return LitTop + (LitIndex(item) / 9) * 34 }
 
     Paint(QuaxelUi& ui)
     {
@@ -32,6 +32,7 @@ HellfeatherRuneArt
         HellfeatherInventoryArt.PaintStone(ui, Top)
         HellfeatherInventoryArt.PaintFrame(ui, Top)
         HellfeatherInventoryArt.PaintClose(ui, Top)
+        HellfeatherLoomArt.Paint(ui)
         HellfeatherInventoryArt.Well(ui, BoardX, Top + BoardY, columns * cell, rows * cell)
         // Sealed cells are solid: a wall of raised stone blocks, each its own shade.
         for row : 0; row < rows; row++ {
@@ -39,7 +40,6 @@ HellfeatherRuneArt
                 SealedBlock(ui, BoardX + column * cell, Top + BoardY + row * cell, column, row)
             }
         }
-        HellfeatherInventoryArt.Well(ui, BoardX, Top + InfoY, columns * cell, InfoHeight)
         PaintOpenTile(ui, OpenTileX, TileY)
         // The plus that marks a cell a point can open, cut into a sealed block.
         SealedBlock(ui, PlusTileX, TileY, 3, 7)
@@ -74,8 +74,9 @@ T{
     {
         int cell = HellfeatherInventoryArt.Cell
         T.IsTrue(HellfeatherRuneArt.BoardX + HellfeatherRuneBoard.Columns * cell <= HellfeatherInventoryArt.PanelWidth - 6)
-        T.IsTrue(HellfeatherRuneArt.BoardY + HellfeatherRuneBoard.Rows * cell < HellfeatherRuneArt.InfoY)
-        T.IsTrue(HellfeatherRuneArt.InfoY + HellfeatherRuneArt.InfoHeight <= HellfeatherInventoryArt.PanelHeight - 6)
+        int bottom = HellfeatherRuneArt.BoardY + HellfeatherRuneBoard.Rows * cell
+        T.IsTrue(bottom <= HellfeatherInventoryArt.PanelHeight - 6)
+        T.IsTrue(bottom + cell > HellfeatherInventoryArt.PanelHeight - 6)
         T.IsTrue(HellfeatherRuneArt.Top + HellfeatherInventoryArt.PanelHeight <= HellfeatherInventoryArt.AtlasHeight)
     }
 
@@ -117,6 +118,10 @@ HellfeatherRuneScreen
     // The warrior's level, set by the game. Each level past the first buys a cell.
     int Level = 1
     HellfeatherItems Held
+    HellfeatherRuneStone HeldStone
+    int MetaCell = -1
+    bool RightDown
+    -bool RightWasDown
     // What each click did to her runes, for the game to log online and clear.
     HellfeatherItemAction [] ItemLog
     -bool MouseWasDown
@@ -135,18 +140,54 @@ HellfeatherRuneScreen
         Board.Place(HellfeatherItems.RuneCleave, start, start)
     }
 
-    Toggle() { Open = !Open }
+    // The R shortcut only toggles the main board. The loom can open its
+    // own two tabs, but neither a shortcut nor a stored tab can reopen them.
+    Toggle()
+    {
+        if Open && Tab == 0 { Close() }
+        else { OpenBoard() }
+    }
+
+    OpenBoard()
+    {
+        Close()
+        Open = true
+    }
+
+    OpenLoom()
+    {
+        Close()
+        Tab = 1
+        Open = true
+    }
+
+    Close()
+    {
+        Open = false
+        Tab = 0
+        CanWeave = false
+        MetaCell = -1
+        Armed = false
+        Merge = false
+        Submit = false
+        MissUntil = 0.0
+        FlashUntil = 0.0
+    }
 
     int Points() { return Level - 1 - Board.Bought }
 
     bool Captures(int mouseX, int mouseY) { return OverPanel(mouseX, mouseY) }
 
+    PlacePanel(int width, int height, int scale)
+    {
+        Scale = scale
+        PanelX = HellfeatherInventoryArt.PanelLeft(width, Scale, false)
+        PanelY = HellfeatherInventoryArt.PanelTop(height, Scale)
+    }
+
     bool OverPanel(int mouseX, int mouseY)
     {
-        if !Open { return false }
-        int x = mouseX / Scale
-        int y = mouseY / Scale
-        return x >= PanelX && y >= PanelY && x < PanelX + HellfeatherInventoryArt.PanelWidth && y < PanelY + HellfeatherInventoryArt.PanelHeight
+        return Open && HellfeatherInventoryArt.InsidePanel(mouseX / Scale - PanelX, mouseY / Scale - PanelY)
     }
 
     // Runs once per frame after the overlay is cleared.
@@ -155,13 +196,16 @@ HellfeatherRuneScreen
         HellfeatherInventoryArt.EnsurePainted(ui)
         bool pressed = down && !MouseWasDown
         MouseWasDown = down
-        if !Open { return }
-        Scale = ui.ScaleFor(width, height)
-        PanelX = HellfeatherRuneScreen.Margin
-        PanelY = Math.Max(0, (height / Scale - HellfeatherInventoryArt.PanelHeight) / 2)
+        bool right = RightDown && !RightWasDown
+        RightWasDown = RightDown
+        if !Open {
+            if Tab != 0 || MetaCell >= 0 { Close() }
+            return
+        }
+        PlacePanel(width, height, ui.ScaleFor(width, height))
         PointerX = mouseX / Scale - PanelX
         PointerY = mouseY / Scale - PanelY
-        if pressed { Click() }
+        WorkshopInput(pressed, right)
         if Open { Draw(ui) }
     }
 
@@ -195,10 +239,6 @@ HellfeatherRuneScreen
 
     -Click()
     {
-        if OnClose() {
-            Open = false
-            return
-        }
         if !OnBoard() { return }
         if Held != HellfeatherItems.None {
             int x = DropX()
@@ -217,13 +257,33 @@ HellfeatherRuneScreen
     // socket at a cell with her points. True when it did.
     bool DoAt(HellfeatherItemActionKind kind, int x, int y)
     {
+        if kind == HellfeatherItemActionKind.RuneInside {
+            int index = MetaIndex(x)
+            if index < 0 || y < 0 || y >= 16 { return false }
+            stone : Board.Sockets[index].Stone
+            item : Held
+            carried : HeldStone
+            if !stone.Exchange(y % 4, y / 4, item, carried) { return false }
+            Held = item
+            HeldStone = carried
+            Board.Sockets[index].Stone = stone
+            Board.Version++
+            return true
+        }
         if kind == HellfeatherItemActionKind.RunePlace {
             if Held == HellfeatherItems.None || !Board.CanPlace(Held, x, y) { return false }
+            HellfeatherRuneStone swapped
+            int only = -1
+            Board.Overlaps(Held, x, y, only)
+            if only >= 0 { swapped = Board.Sockets[only].Stone }
             Held = Board.Place(Held, x, y)
+            Board.Sockets[Board.Sockets.Len - 1].Stone = HeldStone
+            HeldStone = swapped
             return true
         }
         if kind == HellfeatherItemActionKind.RuneLift {
             if Held != HellfeatherItems.None || Board.SocketAt(x, y) < 0 { return false }
+            HeldStone = Board.Sockets[Board.SocketAt(x, y)].Stone
             Held = Board.Lift(x, y)
             return true
         }
@@ -249,6 +309,16 @@ HellfeatherRuneScreen
     {
         int cell = HellfeatherInventoryArt.Cell
         ui.OverlaySprite(PanelX, PanelY, 0, HellfeatherRuneArt.Top, HellfeatherInventoryArt.PanelWidth, HellfeatherInventoryArt.PanelHeight)
+        if MetaCell >= 0 {
+            DrawInside(ui)
+            return
+        }
+        if Tab != 0 {
+            DrawLoomTabs(ui)
+            if Tab == 1 || !CanWeave { DrawWeaving(ui) }
+            else { DrawCombine(ui) }
+            return
+        }
         string title = "RUNES"
         ui.OverlayText(OnGridX((HellfeatherInventoryArt.PanelWidth - (int)Length(title) * 6) / 2), OnGridY(9), title, 0xFFE8B070)
         int points = Points()
@@ -265,7 +335,7 @@ HellfeatherRuneScreen
         }
         DrawRunes(ui)
         DrawPointer(ui)
-        DrawInfo(ui)
+        DrawSocketTip(ui)
     }
 
     -DrawRunes(QuaxelUi& ui)
@@ -277,7 +347,7 @@ HellfeatherRuneScreen
             HellfeatherItemKind kind = HellfeatherItems.Get(item)
             int x = HellfeatherRuneArt.BoardX + Board.Sockets[i].X * cell
             int y = HellfeatherRuneArt.BoardY + Board.Sockets[i].Y * cell
-            ui.OverlayOutlinedSprite(OnGridX(x), OnGridY(y), HellfeatherRuneArt.LitIconX(item), HellfeatherRuneArt.LitIconY(item), kind.Width * cell, kind.Height * cell, HellfeatherInventoryArt.IconOutline)
+            HellfeatherRuneArt.Icon(ui, item, Board.Sockets[i].Stone, OnGridX(x), OnGridY(y), true)
             if i == hovered { ui.OverlayRect(OnGridX(x + 1), OnGridY(y + 1), kind.Width * cell - 1, kind.Height * cell - 1, 0x30FFFFFF) }
         }
         for a : 0; a < Board.Sockets.Len; a++ {
@@ -295,7 +365,7 @@ HellfeatherRuneScreen
         HellfeatherRuneSocket second = Board.Sockets[b]
         HellfeatherItemKind ka = HellfeatherItems.Get(first.Item)
         HellfeatherItemKind kb = HellfeatherItems.Get(second.Item)
-        uint rgb = HellfeatherRunes.ThemeColor(HellfeatherRunes.ThemeOf(first.Item))
+        uint rgb = HellfeatherRunes.ThemeColor(HellfeatherRunes.ThemeOfAction(Board.SkillAt(a) == HellfeatherAction.None ? Board.SkillAt(b) | Board.SkillAt(a)))
         uint glow = (uint)0x60000000 | rgb
         uint core = (uint)0xFF000000 | rgb
         if first.X + ka.Width == second.X || second.X + kb.Width == first.X {
@@ -338,61 +408,23 @@ HellfeatherRuneScreen
         }
     }
 
-    -Line(QuaxelUi& ui, int row, string text, uint color)
+    -DrawSocketTip(QuaxelUi& ui)
     {
-        ui.OverlayText(OnGridX(HellfeatherRuneArt.BoardX + 5), OnGridY(HellfeatherRuneArt.InfoY + 4 + row * 11), text, color)
-    }
-
-    // The rune under the mouse, or else every skill the board grants and how strong.
-    -DrawInfo(QuaxelUi& ui)
-    {
-        int hovered = Held == HellfeatherItems.None && OnBoard() ? Board.SocketAt(CellX(), CellY()) | -1
+        if Held != HellfeatherItems.None || !OnBoard() { return }
+        int hovered = Board.SocketAt(CellX(), CellY())
+        HellfeatherTooltip tip
         if hovered >= 0 {
             item : Board.Sockets[hovered].Item
-            HellfeatherItemKind kind = HellfeatherItems.Get(item)
-            skill : HellfeatherRunes.SkillOf(item)
-            found : Board.Skill(skill)
-            actionKind : HellfeatherAction.Get(skill)
-            theme : HellfeatherRunes.ThemeName(HellfeatherRunes.ThemeOf(item))
-            category : HellfeatherRunes.CategoryName(actionKind.Category)
-            Line(ui, 0, kind.Name, 0xFFE8B070)
-            Line(ui, 1, theme + "  " + category, 0xFFC8CCD4)
-            Line(ui, 2, "Power " + QuaxelUi.FormatInt(found.Power) + "%  kin " + QuaxelUi.FormatInt(found.Kin), 0xFFDCAE3E)
-            Line(ui, 3, HellfeatherRunes.EffectLine(skill, found.Power), 0xFF8FB4FF)
-            return
+            kind : HellfeatherItems.Get(item)
+            tip.Line(kind.Name, 0xFFE8B070)
+            tip.Rune(item, Board.Sockets[hovered].Stone, Board.Skill(Board.SkillAt(hovered)))
         }
-        if OnBoard() && Held == HellfeatherItems.None && Board.CanExpand(CellX(), CellY(), Points()) {
-            Line(ui, 0, "Open this slot", 0xFFE8B070)
-            Line(ui, 1, "Costs 1 point", 0xFFC8CCD4)
-            return
+        else if Board.CanExpand(CellX(), CellY(), Points()) {
+            tip.Line("Open this slot", 0xFFE8B070)
+            tip.Line("Costs 1 point", 0xFFC8CCD4)
         }
-        int count = 0
-        for action : HellfeatherAction {
-            if !HellfeatherRunes.IsRuneSkill(action) { continue }
-            found : Board.Skill(action)
-            if found.Power > 0 { count++ }
-        }
-        int limit = count > 4 ? 3 | 4
-        int row = 0
-        for action : HellfeatherAction {
-            if !HellfeatherRunes.IsRuneSkill(action) { continue }
-            found : Board.Skill(action)
-            if found.Power <= 0 { continue }
-            if row < limit {
-                HellfeatherActionKind kind = HellfeatherAction.Get(action)
-                string power = QuaxelUi.FormatInt(found.Power) + "%"
-                Line(ui, row, kind.Name, 0xFFC8CCD4)
-                ui.OverlayText(OnGridX(HellfeatherRuneArt.BoardX + HellfeatherRuneBoard.Columns * HellfeatherInventoryArt.Cell - 5 - (int)Length(power) * 6), OnGridY(HellfeatherRuneArt.InfoY + 4 + row * 11), power, 0xFFDCAE3E)
-            }
-            row++
-        }
-        if count > 4 {
-            Line(ui, 3, "+" + QuaxelUi.FormatInt(count - 3) + " more - hover a rune", 0xFFA89880)
-        }
-        if count == 0 {
-            Line(ui, 0, "Socket runes from the bag", 0xFF8A8278)
-            Line(ui, 1, "to learn their skills", 0xFF8A8278)
-        }
+        else { return }
+        tip.Draw(ui, OnGridX(PointerX), OnGridY(PointerY))
     }
 }
 @{

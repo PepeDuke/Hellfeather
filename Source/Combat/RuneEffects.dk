@@ -1,0 +1,174 @@
+HellfeatherRuneSnow
+{
+    vec3 Center
+    float Seconds
+    int Effect
+}
+
+HellfeatherSim
+{
+    HellfeatherRuneSnow [] Snow
+
+    // A hit can start one blast of each element. The blast calls the ordinary
+    // damage path, never RuneHit, so one explosion cannot recursively seed others.
+    bool RuneHit(QuaxelWorld& world, HellfeatherAction skill, int enemy, vec3 origin, int physical, int fire, int cold, int lightning, bool burn)
+    {
+        group : Runes.Board.Skill(skill)
+        fire += group.Supports.Fire
+        cold += group.Supports.Cold
+        if !DamageEnemyDirect(world, enemy, origin, physical, fire, cold, lightning, burn) { return false }
+        RuneImpact(world, group.Supports, Enemies[enemy].Place.Position, fire, cold)
+        return true
+    }
+
+    RuneImpact(QuaxelWorld& world, HellfeatherSupports mods, vec3 at, int fire, int cold)
+    {
+        if mods.Explode && fire > 0 { RuneBlast(world, at, (float)HellfeatherRunes.BlastRadius, Math.Max(1, fire * HellfeatherRunes.BlastFirePercent / 100), 0) }
+        if mods.Snap && cold > 0 {
+            RuneBlast(world, at, (float)HellfeatherRunes.FrostRadius, 0, Math.Max(1, cold * HellfeatherRunes.BlastColdPercent / 100))
+            Snowfall(world, at)
+        }
+    }
+
+    RuneBlast(QuaxelWorld& world, vec3 at, float radius, int fire, int cold)
+    {
+        burst : HellfeatherSkillArt.FireballBurst()
+        burst.SpawnRadius = radius * 0.7
+        burst.Burst = 72
+        burst.SpeedMin = 2.5
+        burst.SpeedMax = 6.0
+        if cold > 0 {
+            burst.ColorStart = 0xffffff
+            burst.ColorMiddle = 0x86e5ff
+            burst.ColorEnd = 0x344e88
+        }
+        ShowEffect(world, burst, at, vec3(0.0, 1.0, 0.0))
+        if !EnemiesRunHere() { return }
+        for i : 0; i < Enemies.Len; i++ {
+            if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
+            if (Enemies[i].Place.Position - at).Length() <= radius {
+                DamageEnemyDirect(world, i, at, 0, fire, cold, 0, false)
+            }
+        }
+    }
+
+    Snowfall(QuaxelWorld& world, vec3 at)
+    {
+        vec3 center = vec3(at.X, Terrain.GroundY(at.X, at.Z) + 0.08, at.Z)
+        for patch : Snow {
+            if (patch.Center - center).Length() < 1.0 {
+                patch.Seconds = HellfeatherRunes.SnowDuration
+                return
+            }
+        }
+        if Snow.Len >= 32 {
+            if Snow[0].Effect > 0 { world.StopEffect(Snow[0].Effect) }
+            Snow -= [0]
+        }
+        frost : HellfeatherSkillArt.BurningGroundLook((float)HellfeatherRunes.FrostRadius)
+        frost.ColorStart = 0xe6fcff
+        frost.ColorMiddle = 0x9fe5ff
+        frost.ColorEnd = 0x487aba
+        frost.Flicker = false
+        frost.SpawnRadius = (float)HellfeatherRunes.FrostRadius - 0.1
+        frost.SpeedMax = 0.45
+        frost.LifeMin = 0.9
+        frost.LifeMax = 1.6
+        frost.Gravity = 0.5
+        HellfeatherRuneSnow patch
+        patch.Center = center
+        patch.Seconds = HellfeatherRunes.SnowDuration
+        patch.Effect = ShowEffect(world, frost, center, vec3(0.0, 1.0, 0.0))
+        Snow += patch
+    }
+
+    StepSnow(QuaxelWorld& world, float delta)
+    {
+        for -patch : Snow {
+            patch.Seconds -= delta
+            if patch.Seconds <= 0.0 {
+                if patch.Effect > 0 { world.StopEffect(patch.Effect) }
+                Snow -= patch
+                continue
+            }
+            if !EnemiesRunHere() { continue }
+            for i : 0; i < Enemies.Len; i++ {
+                if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
+                if (Enemies[i].Place.Position - patch.Center).Length() <= (float)HellfeatherRunes.FrostRadius {
+                    Enemies[i].Afflictions.SnowSeconds = 0.3
+                }
+            }
+        }
+    }
+
+    // Draw nearby enemies into the projectile path, respecting terrain and props.
+    DrawToShot(QuaxelWorld& world, vec3 at, float delta)
+    {
+        if !EnemiesRunHere() { return }
+        for i : 0; i < Enemies.Len; i++ {
+            if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
+            pose : Enemies[i].Place
+            vec3 offset = at - pose.Position
+            if offset.Length() > 4.0 { continue }
+            offset.Y = 0.0
+            float distance = offset.Length()
+            if distance < 0.1 { continue }
+            pose.Position = Walk(pose.Position, offset / distance, 6.0, Enemies[i].Radius, Math.Min(delta, distance / 6.0))
+            PlaceEnemy(world, i, pose)
+        }
+    }
+
+    StepMinionSupports(float delta)
+    {
+        if MirrorsEnemies() { return }
+        if Skeletons.Len > 0 {
+            group : Runes.Board.Skill(HellfeatherAction.SummonSkeleton)
+            for minion : Skeletons {
+                if minion.OwnerNetId != CasterNetId { continue }
+                int hp = minion.Health
+                int maximum = minion.MaxHealth
+                int extra = minion.SupportLife
+                float carry = minion.Regeneration
+                HellfeatherRunes.Tend(group, delta, hp, maximum, extra, carry)
+                minion.Health = hp
+                minion.MaxHealth = maximum
+                minion.SupportLife = extra
+                minion.Regeneration = carry
+            }
+        }
+        if Crows.Len > 0 {
+            group : Runes.Board.Skill(HellfeatherAction.SummonCrows)
+            for crow : Crows {
+                if crow.OwnerNetId != CasterNetId || crow.Retreating { continue }
+                int hp = crow.Health
+                int maximum = crow.MaxHealth
+                int extra = crow.SupportLife
+                float carry = crow.Regeneration
+                HellfeatherRunes.Tend(group, delta, hp, maximum, extra, carry)
+                crow.Health = hp
+                crow.MaxHealth = maximum
+                crow.SupportLife = extra
+                crow.Regeneration = carry
+            }
+        }
+    }
+}
+
+HellfeatherRunes
+#{
+    Tend(HellfeatherRuneSkill group, float delta, int& hp, int& maximum, int& extra, float& carry)
+    {
+        if hp <= 0 { return }
+        int life = group.Supports.Life * group.Power / 100
+        maximum += life - extra
+        extra = life
+        hp = Math.Min(hp, maximum)
+        if hp >= maximum || group.Supports.Renewal == 0 { carry = 0.0 }
+        else {
+            carry += HellfeatherRunes.RegenRate * delta * (float)group.Supports.Renewal
+            int healed = (int)carry
+            hp = Math.Min(maximum, hp + healed)
+            carry -= (float)healed
+        }
+    }
+}

@@ -1,0 +1,246 @@
+// Read the actual socket hierarchy after the step. Testing AimDir alone
+// misses a detached upper body or a second write that cancels the twist.
+HellfeatherAimCheck
+#{
+    vec3 Facing(QuaxelWorld& world, int node)
+    {
+        vec4 axis = world.ModelMatrix(node) * vec4(0.0, 0.0, 1.0, 0.0)
+        return Math.Normalize(vec3(axis.X, 0.0, axis.Z))
+    }
+
+    float Twist(QuaxelWorld& world, int lower, int upper)
+    {
+        return QuaxelAngle.SignedAngleXZ(Facing(world, lower), Facing(world, upper))
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+}
+T{
+    WrenAimKeepsTheCursorAboveHerWhileSheReversesAndSidesteps()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.PinWorldSeed = true
+        game.WorldSeed = (uint)7
+        T.IsTrue(game.Prepare(world))
+        int lower = game.Controllers[0].VisualNode
+        int upper = game.Controllers[0].UpperVisualNode
+        vec3 cursor = vec3(0.0, 0.0, 0.0)
+        T.IsTrue(game.MouseAimAt(world, 480, 90, 960, 540, cursor))
+        game.HasMouseAimOverride = true
+        game.MouseAimOverride = cursor
+        QuaxelKey [4] keys = {QuaxelKey.W, QuaxelKey.S, QuaxelKey.A, QuaxelKey.D}
+        string [4] clips = {"run", "walk_back", "strafe_l", "strafe_r"}
+        for i : 0...3 {
+            QuaxelInputState input
+            input.SetDown(keys[i], true)
+            vec3 move = HellfeatherMovement.Direction(world.GetCamera(game.CameraNode), input)
+            if i == 0 { T.IsTrue(cursor.Dot(move) > 0.99) }
+            if i == 1 { T.IsTrue(cursor.Dot(move) < -0.99) }
+            // Hold beyond the former 0.28 s post-attack grace period, with
+            // no attack. W to S and A to D are both changes of stride only.
+            vec3 start = game.PlayerPlace.Position
+            for step : 0; step < 36; step++ {
+                game.Simulate(world, input, 1)
+                T.AreNotEqual(world.CurrentClipName(lower), "turn_180")
+                T.IsTrue(Math.Abs(HellfeatherAimCheck.Twist(world, lower, upper)) <= QuaxelAngle.Pi * 0.25 + 0.001)
+                if i == 1 && step == 1 {
+                    // The second tick must still brake at the pivot rate.
+                    HellfeatherMoveState braking = game.CaptureMoveState(world, 0)
+                    T.IsTrue(braking.PivotBraking && braking.TurnCooldown > 0.0)
+                    float loss = HellfeatherLocomotionConfig.PivotDeceleration * (float)Quaxel.FixedDeltaSeconds() * 2.0
+                    T.IsTrue(Math.Abs(braking.Velocity.Dot(cursor) - (braking.MaxSpeed - loss)) < 0.025)
+                }
+            }
+            T.IsTrue((game.PlayerPlace.Position - start).Dot(move) > 0.5)
+            T.AreEqual(world.CurrentClipName(lower), clips[i])
+            T.IsFalse(game.Controllers[0].Anim.ActionPlaying)
+            T.IsTrue(HellfeatherAimCheck.Facing(world, upper).Dot(cursor) > 0.99)
+            T.IsTrue(game.PlayerAimFacing(world).Dot(cursor) > 0.99)
+            T.IsTrue(HellfeatherCommandBuilder.AimDirectionFromYaw(game.CurrentCommand.AimYaw).Dot(cursor) > 0.999)
+        }
+        T.AreEqual(game.AnimationDrift(), 0)
+    }
+
+    WrenAimCrossesTheRearSeamWithoutFlippingTheShoulders()
+    {
+        QuaxelWorld world()
+        vec3 forward = vec3(0.0, 0.0, 1.0)
+        float rad = QuaxelAngle.DegToRad
+        for side : 0...1 {
+            float sign = side == 0 ? 1.0 | -1.0
+            HellfeatherCharacterAnim rig
+            rig.Initialize(forward)
+            rig.RefreshAim(world, 0, 0, QuaxelAngle.TurnLeftXZ(forward, sign * 40.0 * rad))
+            vec3 target = QuaxelAngle.TurnLeftXZ(forward, -sign * 179.0 * rad)
+            T.IsTrue(rig.TriggerAction(world, 0, 0, HellfeatherAction.Attack, target))
+            T.IsTrue(sign * rig.UpperTwist > 39.0 * rad)
+            for step : 0...19 {
+                vec3 before = rig.UpperWorldFacing()
+                rig.StepRemoteAnimation(world, 0, 0, forward * 4.0, target, 4.0, 1.0 / 60.0)
+                float travel = QuaxelAngle.SignedAngleXZ(before, rig.UpperWorldFacing())
+                T.IsTrue(sign * travel >= -0.001 && Math.Abs(travel) < 22.0 * rad)
+                T.IsTrue(Math.Abs(rig.UpperTwist) < 45.01 * rad)
+            }
+            T.IsTrue(rig.UpperWorldFacing().Dot(target) > 0.999)
+            // Cross from +179 to -179 repeatedly with a steady cursor.
+            for step : 0...29 {
+                vec3 previous = rig.LowerFacing
+                vec3 travel = QuaxelAngle.TurnLeftXZ(target, (step % 2 == 0 ? 179.0 | -179.0) * rad)
+                rig.StepRemoteAnimation(world, 0, 0, travel * 4.0, target, 4.0, 1.0 / 60.0)
+                T.IsTrue(rig.LowerFacing.Dot(previous) > 0.999)
+                T.IsTrue(rig.UpperWorldFacing().Dot(target) > 0.999)
+            }
+        }
+    }
+
+    WrenAimHoldsTheLastFireballSampleDuringRecovery()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Runes.Board.Place(HellfeatherItems.RuneFireball, 4, 4)
+        game.SyncRuneSkills()
+        vec3 forward = game.Controllers[0].Anim.UpperWorldFacing()
+        game.HasMouseAimOverride = true
+        game.MouseAimOverride = forward
+        game.RequestedAction = HellfeatherAction.Fireball
+        QuaxelInputState input
+        game.Simulate(world, input, 8)
+        T.IsTrue(game.FireballCastTimer > 0.0 && game.FireballCastTimer < (float)Quaxel.FixedDeltaSeconds())
+        vec3 release = QuaxelAngle.TurnLeftXZ(forward, 0.49)
+        game.MouseAimOverride = release
+        game.Simulate(world, input, 1)
+        T.AreEqual(game.PlayerShots.Len, 1)
+        vec3 shot = game.PlayerShots[0].Velocity
+        T.IsTrue(Math.Normalize(vec3(shot.X, 0.0, shot.Z)).Dot(release) > 0.999)
+        game.MouseAimOverride = forward * -1.0
+        game.Simulate(world, input, 2)
+        T.IsTrue(HellfeatherAimCheck.Facing(world, game.Controllers[0].UpperVisualNode).Dot(release) > 0.999)
+    }
+
+    WrenAimSmallOffsetsTwistTheVisibleTorsoBothWaysWhileRunning()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.PinWorldSeed = true
+        game.WorldSeed = (uint)7
+        T.IsTrue(game.Prepare(world))
+        int lower = game.Controllers[0].VisualNode
+        int upper = game.Controllers[0].UpperVisualNode
+        QuaxelInputState input
+        input.SetDown(QuaxelKey.W, true)
+        QuaxelCamera camera = world.GetCamera(game.CameraNode)
+        camera.UpdateBounds(960, 540)
+        vec3 forward = HellfeatherMovement.Direction(camera, input)
+        for side : 0...1 {
+            float sign = side == 0 ? 1.0 | -1.0
+            vec3 target = QuaxelAngle.TurnLeftXZ(forward, sign * 30.0 * QuaxelAngle.DegToRad)
+            mat4 screen = camera.ViewProjection(world.WorldPosition(game.CameraNode))
+            vec4 pixel = screen * vec4(game.PlayerPlace.Position + target * 5.0, 1.0)
+            vec3 cursor = vec3(0.0, 0.0, 0.0)
+            T.IsTrue(game.MouseAimAt(world, (int)((pixel.X + 1.0) * 480.0), (int)((pixel.Y + 1.0) * 270.0), 960, 540, cursor))
+            T.IsTrue(cursor.Dot(target) > 0.999)
+            game.HasMouseAimOverride = true
+            game.MouseAimOverride = cursor
+            game.Simulate(world, input, 32)
+            float twist = HellfeatherAimCheck.Twist(world, lower, upper)
+            T.IsTrue(sign * twist > 0.35 && sign * twist < 0.65)
+            T.IsTrue(HellfeatherAimCheck.Facing(world, lower).Dot(forward) > 0.98)
+            T.IsTrue(HellfeatherAimCheck.Facing(world, upper).Dot(cursor) > 0.99)
+            T.AreEqual(world.CurrentClipName(lower), "run")
+        }
+    }
+
+    WrenAimIdleFollowsNewCursorPixelsWithoutAnOverrideOrAction()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.PinWorldSeed = true
+        T.IsTrue(game.Prepare(world))
+        int lower = game.Controllers[0].VisualNode
+        int upper = game.Controllers[0].UpperVisualNode
+        vec3 start = game.PlayerPlace.Position
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        int [2] pixels = {230, 730}
+        for x : pixels {
+            HellfeatherIntent intent
+            intent.HasCursorAim = game.MouseAimAt(world, x, 270, 960, 540, intent.CursorAim)
+            T.IsTrue(intent.HasCursorAim)
+            // Supply a real cursor intent, just as ReadIntent does with a
+            // window. No aim override or movement is available as fallback.
+            for step : 0; step < 45; step++ {
+                world.BeginStep()
+                world.AdvanceAnimations(dt)
+                game.AdvanceKeptPoses(world, dt)
+                T.IsTrue(game.SimStep(world, intent, dt))
+                world.UpdateSockets()
+                world.EndStep()
+                T.IsTrue(Math.Abs(HellfeatherAimCheck.Twist(world, lower, upper)) <= QuaxelAngle.Pi * 0.25 + 0.001)
+            }
+            T.IsTrue(HellfeatherAimCheck.Facing(world, upper).Dot(intent.CursorAim) > 0.99)
+            T.AreEqual(world.CurrentClipName(lower), "idle")
+            T.IsFalse(game.Controllers[0].Anim.ActionPlaying)
+            T.IsTrue((game.PlayerPlace.Position - start).Length() < 0.001)
+        }
+    }
+
+    WrenAimAReplayKeepsCommandYawIndependentOfTravel()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.PinWorldSeed = true
+        game.WorldSeed = (uint)7
+        T.IsTrue(game.Prepare(world))
+        vec3 aim = vec3(0.0, 0.0, 1.0)
+        vec3 travel = vec3(0.0, 0.0, -1.0)
+        HellfeatherCommandBuilder builder
+        for tick : 1...36 {
+            QuaxelPlayerCommand cmd = builder.Build((uint32)tick, travel, aim, 0.0, (uint16)0)
+            game.StepPlayerCommand(world, cmd, cmd.Tick, true)
+        }
+        T.IsTrue(game.Controllers[0].Anim.Velocity.Dot(travel) > 0.5)
+        T.IsTrue(game.PlayerAimFacing(world).Dot(aim) > 0.99)
+        T.IsTrue(HellfeatherAimCheck.Facing(world, game.Controllers[0].UpperVisualNode).Dot(aim) > 0.99)
+        T.AreEqual(world.CurrentClipName(game.Controllers[0].VisualNode), "walk_back")
+    }
+
+    WrenAimTheVisibleStrikeAndDamageConeAgreeOnContact()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.PinWorldSeed = true
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        vec3 aim = vec3(0.0, 0.0, 0.0)
+        T.IsTrue(game.MouseAimAt(world, 785, 270, 960, 540, aim))
+        game.HasMouseAimOverride = true
+        game.MouseAimOverride = aim
+        QuaxelInputState input
+        game.Simulate(world, input, 36)
+        int upper = game.Controllers[0].UpperVisualNode
+        T.IsTrue(HellfeatherAimCheck.Facing(world, upper).Dot(aim) > 0.99)
+        // Keep both foes within reach but outside the point-blank allowance.
+        vec3 origin = game.PlayerPlace.Position
+        QuaxelTransform behind = game.Enemies[0].Place
+        behind.Position = origin - aim * 1.35
+        game.PlaceEnemy(world, 0, behind)
+        vec3 front = origin + aim * 1.35
+        int foe = game.AddScripted(world, "EvilDuck", front.X, front.Z)
+        T.IsTrue(foe > 0)
+        int rearHealth = game.Enemies[0].Health
+        int frontHealth = game.Enemies[foe].Health
+        game.RequestSlot(HellfeatherActionSlot.Left)
+        game.Simulate(world, input, 13)
+        T.AreEqual(game.Controllers[0].Anim.UpperPose.Frame, 2)
+        T.AreEqual(game.Enemies[foe].Health, frontHealth)
+        game.Simulate(world, input, 1)
+        T.AreEqual(game.Controllers[0].Anim.UpperPose.Frame, 3)
+        vec3 shown = HellfeatherAimCheck.Facing(world, upper)
+        T.IsTrue(shown.Dot(aim) > 0.99 && shown.Dot(game.PlayerAimFacing(world)) > 0.999)
+        T.IsTrue(game.Enemies[foe].Health < frontHealth)
+        T.AreEqual(game.Enemies[0].Health, rearHealth)
+    }
+}

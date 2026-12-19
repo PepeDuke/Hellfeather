@@ -85,7 +85,7 @@ T{
 
     // II-2: Agnet sends her below, the file, the tutorial at the Loom, then
     // she can carve blank runes.
-    LawsOfWeavingEndsAtTheLoom()
+    LawsOfWeavingRequiresASuccessfulInscription()
     {
         HellfeatherGame game()
         QuaxelWorld world()
@@ -109,6 +109,7 @@ T{
         game.Answer(world, HellfeatherReply.AgnetTutorial)
         int loom = game.People.FindKind(HellfeatherSpotKind.Loom, HellfeatherRealm.Thornmere)
         T.IsTrue(game.HasNews(loom))
+        game.PlayerPlace.Position = game.People.Spots[loom].Feet
         game.Use(world, loom)
         game.Answer(world, HellfeatherReply.Inscribe)
         T.AreEqual(game.Quests.Laws, 4)
@@ -116,7 +117,38 @@ T{
         T.AreEqual(game.Inventory.Items.CountOf(HellfeatherItems.BlankRune), 3)
         game.Use(world, loom)
         game.Answer(world, HellfeatherReply.Carve)
+        T.IsTrue(game.Runes.Open && game.Inventory.Open)
+        T.AreEqual(game.Runes.Tab, 1)
+        T.AreEqual(game.Inventory.Items.CountOf(HellfeatherItems.RuneThread), 3)
+        HellfeatherRuneDrawing empty
+        T.IsFalse(game.WeaveRune(empty))
+        T.AreEqual(game.Quests.Laws, 4)
+        HellfeatherRuneDrawing sketch
+        string pattern = HellfeatherWeaving.Template(HellfeatherItems.RuneFireball)
+        for i : 0...80 { if CodeUnitAt(pattern, i) == 35 { sketch.Toggle(i) } }
+        T.IsTrue(game.WeaveRune(sketch))
         T.AreEqual(game.Inventory.Items.CountOf(HellfeatherItems.BlankRune), 2)
+        T.AreEqual(game.Inventory.Items.CountOf(HellfeatherItems.RuneThread), 2)
+        T.AreEqual(game.Inventory.Items.Held, HellfeatherItems.RuneFireball)
+        T.IsTrue(game.Inventory.Items.HeldMods.Rune.WellMade)
+        T.AreEqual(game.Quests.Laws, 5)
+        game.Runes.Close()
+        game.Use(world, loom)
+        game.Answer(world, HellfeatherReply.Carve)
+        T.IsTrue(game.Runes.Open && game.Runes.Tab == 1)
+        game.Inventory.Items.StowHeld()
+        T.IsTrue(game.Inventory.Items.Add(HellfeatherItems.RuneFireball))
+        T.IsTrue(game.Inventory.Items.Add(HellfeatherItems.RuneFireball))
+        HellfeatherItemAction combine
+        combine.Kind = HellfeatherItemActionKind.RuneCombine
+        combine.A = (int)HellfeatherItems.RuneFireball
+        vec3 here = game.PlayerPlace.Position
+        game.PlayerPlace.Position = here + vec3(10.0, 0.0, 0.0)
+        T.IsFalse(game.DoItemAction(world, combine))
+        T.AreEqual(game.Inventory.Items.CountOf(HellfeatherItems.RuneFireball), 3)
+        game.PlayerPlace.Position = here
+        T.IsTrue(game.DoItemAction(world, combine))
+        T.AreEqual(game.Inventory.Items.HeldMods.Rune.Tier(), 2)
     }
 
     // II-3 and II-4: through the checkpoint, the ledgers and their guards,
@@ -302,6 +334,69 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 {
 }
 T{
+    // Each of these roads used to put the guard in a wall, crowd a
+    // doorway, or leave no room to stand outside the Loom or Guildhall.
+    ThornwickDoorsStayOpenAcrossLayouts()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.GameNetRole = QuaxelNetRole.Server
+        game.PinWorldSeed = true
+        game.StartAt = "thornwick"
+        T.IsTrue(game.Prepare(world))
+        // Include adjacent chunks when a doorway straddles an edge.
+        game.Terrain.ForceRadius = 1
+        HellfeatherRealm mere = HellfeatherRealm.Thornmere
+        int [5] seeds = {5, 7, 12, 13, 16}
+        for seed : seeds {
+            game.WorldSeed = (uint)seed
+            game.Quests.ArchiveBurnt = seed % 2 == 0
+            game.Terrain.Thornwick.ArchiveBurnt = game.Quests.ArchiveBurnt
+            game.Terrain.Camp.CorvinHere = seed % 2 == 0
+            T.IsTrue(game.Terrain.BeginReconfigure(world, HellfeatherRealm.ThornmereConfig(game.TerrainSeed())))
+            game.SetUpThornmere(world)
+            int town = game.Terrain.WaypointSiteOf(HellfeatherZone.Thornwick)
+            T.IsTrue(town >= 0)
+            HellfeatherActTwoPiece hall = game.Quests.ArchiveBurnt ? HellfeatherActTwoPiece.ClothiersGuildhallBurnt | HellfeatherActTwoPiece.ClothiersGuildhall
+            HellfeatherActTwoPiece bench = game.Terrain.Camp.CorvinHere ? HellfeatherActTwoPiece.CorvinsBench | HellfeatherActTwoPiece.CorvinsBenchPacked
+            HellfeatherActTwoPiece [4] camp = {HellfeatherActTwoPiece.PilgrimShrine, HellfeatherActTwoPiece.HesksWagon, HellfeatherActTwoPiece.TinkersCart, bench}
+            for piece : camp {
+                int at = game.PlacementOf(game.ActTwoPieces.Volume[piece])
+                T.IsTrue(at >= 0)
+                T.AreEqual(game.Terrain.Placements[at].Site, game.Terrain.SpawnSiteIndex)
+            }
+            HellfeatherActTwoPiece [5] buildings = {HellfeatherActTwoPiece.CloisterOfLooms, HellfeatherActTwoPiece.TitheHouse, hall, HellfeatherActTwoPiece.InscriptionLoom, HellfeatherActTwoPiece.WrensTent}
+            HellfeatherSpotKind [5] kinds = {HellfeatherSpotKind.Road, HellfeatherSpotKind.Ledgers, HellfeatherSpotKind.Archive, HellfeatherSpotKind.Loom, HellfeatherSpotKind.Entrance}
+            for i : 0; i < 5; i++ {
+                HellfeatherActTwoPiece piece = buildings[i]
+                int at = game.PlacementOf(game.ActTwoPieces.Volume[piece])
+                T.IsTrue(at >= 0)
+                T.AreEqual(game.Terrain.Placements[at].Site, piece == HellfeatherActTwoPiece.WrensTent ? game.Terrain.SpawnSiteIndex | town)
+                vec3 center = game.Terrain.PlacementPosition(at)
+                vec3 door = piece == HellfeatherActTwoPiece.CloisterOfLooms ? game.CloisterDoor | game.People.Spots[game.People.FindKind(kinds[i], mere)].Feet
+                ivec3 cells = world.VolumeCells(game.ActTwoPieces.Volume[piece])
+                float front = (float)cells.Z * HellfeatherArt.FineVoxel * 0.5
+                T.IsTrue(Math.Abs(door.X - center.X) < 0.1)
+                T.IsTrue(door.Z > center.Z + front && door.Z < center.Z + front + 1.0)
+                T.IsTrue(game.Terrain.Stream(world, door, 0))
+                T.IsFalse(game.Terrain.CircleBlocked(door.X, door.Z, game.PlayerRadius()))
+                T.IsFalse(game.Terrain.CircleBlocked(door.X, door.Z + 1.4, game.PlayerRadius()))
+            }
+            int gate = game.PlacementOf(game.ActTwoPieces.Volume[HellfeatherActTwoPiece.ThornwickGate])
+            T.IsTrue(gate >= 0)
+            T.AreEqual(game.Terrain.Placements[gate].Site, town)
+            vec3 arch = game.Terrain.PlacementPosition(gate)
+            T.IsTrue(game.Terrain.Stream(world, arch, 0))
+            T.IsFalse(game.Terrain.CircleBlocked(arch.X, arch.Z, game.PlayerRadius()))
+            for spot : game.People.Spots {
+                if spot.Realm != mere || spot.Kind != HellfeatherSpotKind.Person { continue }
+                if spot.Person != HellfeatherPerson.GateCuff && spot.Person != HellfeatherPerson.Clerk && spot.Person != HellfeatherPerson.Agnet && spot.Person != HellfeatherPerson.Matthew && spot.Person != HellfeatherPerson.Corvin { continue }
+                T.IsTrue(game.Terrain.Stream(world, spot.Feet, 0))
+                T.IsFalse(game.Terrain.CircleBlocked(spot.Feet.X, spot.Feet.Z, game.PlayerRadius()))
+            }
+        }
+    }
+
     // Every one of Thornwick's buildings finds a place in its clearing.
     ThornwickStandsWhole()
     {

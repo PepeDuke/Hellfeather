@@ -35,7 +35,7 @@ window.HELLFEATHER_QUESTS = {
           ]
         }
       ],
-      "gold": 25,
+      "gold": 100,
       "xp": 0,
       "gained": [],
       "rewards": []
@@ -94,7 +94,7 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 3,
       "kind": "talk",
-      "spot": 7,
+      "spot": 13,
       "realm": "Hospice",
       "chose": "Go to Jessa",
       "reply": "GoToJessa",
@@ -127,7 +127,7 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 4,
       "kind": "talk",
-      "spot": 8,
+      "spot": 14,
       "realm": "Hospice",
       "chose": "...",
       "reply": "JessaDies",
@@ -166,7 +166,7 @@ window.HELLFEATHER_QUESTS = {
       "speaker": "Matthew the Journeyman",
       "options": [
         {
-          "text": "Take the silver and look at the runes",
+          "text": "Take the gold and look at the runes",
           "reply": "MatthewPays"
         }
       ],
@@ -174,7 +174,7 @@ window.HELLFEATHER_QUESTS = {
       "kind": "talk",
       "spot": 0,
       "realm": "Fenmarch",
-      "chose": "Take the silver and look at the runes",
+      "chose": "Take the gold and look at the runes",
       "reply": "MatthewPays",
       "banner": "Jessa's garret is open above Pell's",
       "quests": [
@@ -199,7 +199,7 @@ window.HELLFEATHER_QUESTS = {
           ]
         }
       ],
-      "gold": 25,
+      "gold": 100,
       "xp": 100,
       "gained": [],
       "rewards": [
@@ -208,7 +208,7 @@ window.HELLFEATHER_QUESTS = {
           "pickOne": true,
           "items": [
             "RuneCleave",
-            "RuneDash",
+            "RuneThrust",
             "RuneWarCry"
           ]
         }
@@ -277,7 +277,7 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 7,
       "kind": "talk",
-      "spot": 10,
+      "spot": 16,
       "realm": "Garret",
       "chose": "Take them",
       "reply": "SearchGarret",
@@ -332,7 +332,7 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 8,
       "kind": "talk",
-      "spot": 11,
+      "spot": 17,
       "realm": "Garret",
       "chose": "Take the boots",
       "reply": "TakeBoots",
@@ -524,7 +524,7 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 14,
       "kind": "talk",
-      "spot": 9,
+      "spot": 15,
       "realm": "Mill",
       "chose": "Open the millrace door",
       "reply": "OpenMillrace",
@@ -556,7 +556,7 @@ window.HELLFEATHER_QUESTS = {
       "kind": "kill",
       "spot": -1,
       "realm": "Fenmarch",
-      "banner": "Jessa's garret",
+      "banner": "Orra's Crossing",
       "quests": [
         {
           "quest": 1,
@@ -704,31 +704,19 @@ window.HELLFEATHER_QUESTS = {
       "rewards": []
     },
     {
-      "speaker": "Edda the Ravenkeeper",
+      "speaker": "Reeve Hollan",
       "options": [
         {
-          "text": "Hand over twelve feathers",
-          "reply": "GiveFeathers"
-        },
-        {
-          "text": "Trade",
-          "reply": "Browse"
-        },
-        {
-          "text": "What have the ravens found?",
-          "reply": "Hoard"
-        },
-        {
-          "text": "Farewell",
-          "reply": "Leave"
+          "text": "Take the bounty",
+          "reply": "ClaimBounty"
         }
       ],
       "order": 20,
       "kind": "talk",
-      "spot": 1,
+      "spot": 2,
       "realm": "Fenmarch",
-      "chose": "Hand over twelve feathers",
-      "reply": "GiveFeathers",
+      "chose": "Take the bounty",
+      "reply": "ClaimBounty",
       "banner": "Old Greyneck is dead",
       "quests": [
         {
@@ -738,52 +726,11 @@ window.HELLFEATHER_QUESTS = {
             "Reeve Hollan pays for",
             "ducks cleared off the",
             "Ford Road.",
-            "The road is clear. Tell",
-            "the Reeve.",
+            "The Reeve has paid.",
             "",
-            "Edda has her feathers."
-          ]
-        }
-      ],
-      "gold": 0,
-      "xp": 60,
-      "gained": [
-        {
-          "item": "BlackFeather",
-          "count": -12
-        }
-      ],
-      "rewards": [
-        {
-          "from": "Edda",
-          "pickOne": false,
-          "items": [
-            "EddasQuillCharm"
-          ]
-        }
-      ]
-    },
-    {
-      "speaker": "Reeve Hollan",
-      "options": [
-        {
-          "text": "Take the bounty",
-          "reply": "ClaimBounty"
-        }
-      ],
-      "order": 21,
-      "kind": "talk",
-      "spot": 2,
-      "realm": "Fenmarch",
-      "chose": "Take the bounty",
-      "reply": "ClaimBounty",
-      "quests": [
-        {
-          "quest": 1,
-          "state": "Done",
-          "journal": [
-            "The Ford Road is clear",
-            "and the ravens are fed."
+            "Edda at the Rookery wants",
+            "twelve black feathers.",
+            "Carrying 0/12."
           ]
         }
       ],
@@ -793,7 +740,7 @@ window.HELLFEATHER_QUESTS = {
       "rewards": []
     },
     {
-      "order": 22,
+      "order": 21,
       "kind": "arrive",
       "spot": -1,
       "realm": "Undercroft",
@@ -821,7 +768,7 @@ window.HELLFEATHER_QUESTS = {
       "killXp": 600,
       "count": 1,
       "place": "The Undercroft, deeper",
-      "order": 23,
+      "order": 22,
       "kind": "kill",
       "spot": -1,
       "realm": "UndercroftDeep",
@@ -852,9 +799,9 @@ window.HELLFEATHER_QUESTS = {
           "reply": "Sever"
         }
       ],
-      "order": 24,
+      "order": 23,
       "kind": "talk",
-      "spot": 14,
+      "spot": 20,
       "realm": "UndercroftDeep",
       "chose": "Sever",
       "reply": "Sever",
@@ -877,7 +824,7 @@ window.HELLFEATHER_QUESTS = {
       "xp": 300,
       "gained": [
         {
-          "item": "RuneDash",
+          "item": "RuneSummonCrows",
           "count": 1
         },
         {
@@ -886,6 +833,60 @@ window.HELLFEATHER_QUESTS = {
         }
       ],
       "rewards": []
+    },
+    {
+      "speaker": "Edda the Ravenkeeper",
+      "options": [
+        {
+          "text": "Hand over twelve feathers",
+          "reply": "GiveFeathers"
+        },
+        {
+          "text": "Trade",
+          "reply": "Browse"
+        },
+        {
+          "text": "What have the ravens found?",
+          "reply": "Hoard"
+        },
+        {
+          "text": "Farewell",
+          "reply": "Leave"
+        }
+      ],
+      "order": 24,
+      "kind": "talk",
+      "spot": 1,
+      "realm": "Fenmarch",
+      "chose": "Hand over twelve feathers",
+      "reply": "GiveFeathers",
+      "quests": [
+        {
+          "quest": 1,
+          "state": "Done",
+          "journal": [
+            "The Ford Road is clear",
+            "and the ravens are fed."
+          ]
+        }
+      ],
+      "gold": 0,
+      "xp": 60,
+      "gained": [
+        {
+          "item": "BlackFeather",
+          "count": -12
+        }
+      ],
+      "rewards": [
+        {
+          "from": "Edda",
+          "pickOne": false,
+          "items": [
+            "EddasQuillCharm"
+          ]
+        }
+      ]
     },
     {
       "speaker": "Lise Hobb",
@@ -972,7 +973,7 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 27,
       "kind": "talk",
-      "spot": 16,
+      "spot": 22,
       "realm": "Thornmere",
       "chose": "I'll clear the road",
       "reply": "HeskRoad",
@@ -1011,7 +1012,7 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 28,
       "kind": "talk",
-      "spot": 23,
+      "spot": 29,
       "realm": "Thornmere",
       "chose": "Go below",
       "reply": "AgnetFile",
@@ -1057,7 +1058,7 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 29,
       "kind": "talk",
-      "spot": 29,
+      "spot": 35,
       "realm": "Thornmere",
       "chose": "Pay fifty",
       "reply": "PayTithe",
@@ -1091,7 +1092,7 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 30,
       "kind": "talk",
-      "spot": 24,
+      "spot": 30,
       "realm": "Thornmere",
       "chose": "Take the ledgers",
       "reply": "StealLedgers",
@@ -1221,7 +1222,7 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 34,
       "kind": "talk",
-      "spot": 16,
+      "spot": 22,
       "realm": "Thornmere",
       "chose": "Take the buckler",
       "reply": "HeskPays",
@@ -1264,7 +1265,7 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 35,
       "kind": "talk",
-      "spot": 26,
+      "spot": 32,
       "realm": "Thornmere",
       "chose": "Open the ledger",
       "reply": "OpenArchive",
@@ -1321,7 +1322,7 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 37,
       "kind": "talk",
-      "spot": 27,
+      "spot": 33,
       "realm": "Thornmere",
       "chose": "Take it back",
       "reply": "MatthewQuarrel",
@@ -1373,7 +1374,7 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 38,
       "kind": "talk",
-      "spot": 31,
+      "spot": 37,
       "realm": "Cloister",
       "chose": "Take the file",
       "reply": "ReadFile",
@@ -1410,7 +1411,7 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 39,
       "kind": "talk",
-      "spot": 20,
+      "spot": 26,
       "realm": "Thornmere",
       "chose": "Go to the cellar",
       "reply": "ValeRecords",
@@ -1449,7 +1450,7 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 40,
       "kind": "talk",
-      "spot": 23,
+      "spot": 29,
       "realm": "Thornmere",
       "chose": "Learn at the Loom",
       "reply": "AgnetTutorial",
@@ -1474,7 +1475,7 @@ window.HELLFEATHER_QUESTS = {
       "speaker": "The Inscription Loom",
       "options": [
         {
-          "text": "Inscribe",
+          "text": "Take the thread",
           "reply": "Inscribe"
         },
         {
@@ -1484,19 +1485,21 @@ window.HELLFEATHER_QUESTS = {
       ],
       "order": 41,
       "kind": "talk",
-      "spot": 28,
+      "spot": 34,
       "realm": "Thornmere",
-      "chose": "Inscribe",
+      "chose": "Take the thread",
       "reply": "Inscribe",
-      "banner": "You can inscribe",
+      "banner": "Return to the Loom to weave a rune",
       "quests": [
         {
           "quest": 7,
-          "state": "Done",
+          "state": "Active",
           "journal": [
-            "You can inscribe now. The",
-            "Loom carves runes from",
-            "blank stones."
+            "Take a blank and thread.",
+            "Use the Inscription Loom.",
+            "Weave any rune at 80%",
+            "or better. Hesk sells",
+            "spare supplies."
           ]
         }
       ],
@@ -1506,6 +1509,10 @@ window.HELLFEATHER_QUESTS = {
         {
           "item": "LawsOfWeaving",
           "count": 1
+        },
+        {
+          "item": "RuneThread",
+          "count": 3
         }
       ],
       "rewards": [
@@ -1521,6 +1528,42 @@ window.HELLFEATHER_QUESTS = {
       ]
     },
     {
+      "order": 42,
+      "kind": "craft",
+      "spot": 34,
+      "realm": "Thornmere",
+      "chose": "Weave a rune",
+      "reply": "Carve",
+      "banner": "Laws of Weaving complete",
+      "quests": [
+        {
+          "quest": 7,
+          "state": "Done",
+          "journal": [
+            "The thread held.",
+            "You wove your first rune."
+          ]
+        }
+      ],
+      "gold": 0,
+      "xp": 0,
+      "gained": [
+        {
+          "item": "RuneCleave",
+          "count": 1
+        },
+        {
+          "item": "BlankRune",
+          "count": -1
+        },
+        {
+          "item": "RuneThread",
+          "count": -1
+        }
+      ],
+      "rewards": []
+    },
+    {
       "speaker": "DECEASED - TRANSFERRED",
       "options": [
         {
@@ -1532,9 +1575,9 @@ window.HELLFEATHER_QUESTS = {
           "reply": "Leave"
         }
       ],
-      "order": 42,
+      "order": 43,
       "kind": "talk",
-      "spot": 32,
+      "spot": 38,
       "realm": "RecordsCellar",
       "chose": "Take the papers",
       "reply": "ReadTransferred",
@@ -1574,9 +1617,9 @@ window.HELLFEATHER_QUESTS = {
           "reply": "Leave"
         }
       ],
-      "order": 43,
+      "order": 44,
       "kind": "talk",
-      "spot": 16,
+      "spot": 22,
       "realm": "Thornmere",
       "chose": "Tell her what the hospice does",
       "reply": "TellPilgrims",
@@ -1595,9 +1638,9 @@ window.HELLFEATHER_QUESTS = {
           "reply": "ValeKey"
         }
       ],
-      "order": 44,
+      "order": 45,
       "kind": "talk",
-      "spot": 20,
+      "spot": 26,
       "realm": "Thornmere",
       "chose": "Take the hospice key",
       "reply": "ValeKey",
@@ -1632,7 +1675,7 @@ window.HELLFEATHER_QUESTS = {
       "rewards": []
     },
     {
-      "order": 45,
+      "order": 46,
       "kind": "arrive",
       "spot": -1,
       "realm": "SouthWing",
@@ -1661,9 +1704,9 @@ window.HELLFEATHER_QUESTS = {
           "reply": "FreeCorvin"
         }
       ],
-      "order": 46,
+      "order": 47,
       "kind": "talk",
-      "spot": 33,
+      "spot": 39,
       "realm": "SouthWingDeep",
       "chose": "Break the chain",
       "reply": "FreeCorvin",
@@ -1685,7 +1728,7 @@ window.HELLFEATHER_QUESTS = {
       "rewards": []
     },
     {
-      "order": 47,
+      "order": 48,
       "kind": "arrive",
       "spot": -1,
       "realm": "RelayChapel",
@@ -1715,7 +1758,7 @@ window.HELLFEATHER_QUESTS = {
       "killXp": 1200,
       "count": 1,
       "place": "The Relay Chapel",
-      "order": 48,
+      "order": 49,
       "kind": "kill",
       "spot": -1,
       "realm": "RelayChapel",
@@ -1748,9 +1791,9 @@ window.HELLFEATHER_QUESTS = {
           "reply": "Leave"
         }
       ],
-      "order": 49,
+      "order": 50,
       "kind": "talk",
-      "spot": 34,
+      "spot": 40,
       "realm": "RelayChapel",
       "chose": "Sever the relay",
       "reply": "SeverRelay",
@@ -1783,9 +1826,9 @@ window.HELLFEATHER_QUESTS = {
           "reply": "ValeBox"
         }
       ],
-      "order": 50,
+      "order": 51,
       "kind": "talk",
-      "spot": 20,
+      "spot": 26,
       "realm": "Thornmere",
       "chose": "...",
       "reply": "ValeBox",
@@ -1813,9 +1856,9 @@ window.HELLFEATHER_QUESTS = {
           "reply": "Interlude"
         }
       ],
-      "order": 51,
+      "order": 52,
       "kind": "talk",
-      "spot": 20,
+      "spot": 26,
       "realm": "Thornmere",
       "chose": "End of Act II",
       "reply": "Interlude",
@@ -1917,9 +1960,8 @@ window.HELLFEATHER_QUESTS = {
       "act": 2,
       "state": "Done",
       "journal": [
-        "You can inscribe now. The",
-        "Loom carves runes from",
-        "blank stones."
+        "The thread held.",
+        "You wove your first rune."
       ]
     },
     {
@@ -2031,13 +2073,64 @@ window.HELLFEATHER_QUESTS = {
     {
       "id": 7,
       "kind": "Person",
+      "person": "CrossingTrader",
+      "title": "Edda, Crossing Factor",
+      "realm": "OrrasCrossing",
+      "place": "Orra's Crossing",
+      "shop": "THE ROOKERY"
+    },
+    {
+      "id": 8,
+      "kind": "PartyBoard",
+      "person": "None",
+      "title": "Party Board",
+      "realm": "OrrasCrossing",
+      "place": "Orra's Crossing"
+    },
+    {
+      "id": 9,
+      "kind": "Leaderboard",
+      "person": "None",
+      "title": "Leaderboard",
+      "realm": "OrrasCrossing",
+      "place": "Orra's Crossing"
+    },
+    {
+      "id": 10,
+      "kind": "Person",
+      "person": "CrossingMoth",
+      "title": "Moth's Cousin",
+      "realm": "OrrasCrossing",
+      "place": "Orra's Crossing",
+      "shop": "THE LANTERN & MOTH"
+    },
+    {
+      "id": 11,
+      "kind": "Person",
+      "person": "CrossingInnkeeper",
+      "title": "Bram, Dry Feather Host",
+      "realm": "OrrasCrossing",
+      "place": "Orra's Crossing",
+      "shop": "SENN'S NEEDLEHOUSE"
+    },
+    {
+      "id": 12,
+      "kind": "Person",
+      "person": "None",
+      "title": "",
+      "realm": "OrrasCrossing",
+      "place": "Orra's Crossing"
+    },
+    {
+      "id": 13,
+      "kind": "Person",
       "person": "Carmine",
       "title": "Sister Carmine",
       "realm": "Hospice",
       "place": "Orra's Hospice"
     },
     {
-      "id": 8,
+      "id": 14,
       "kind": "Person",
       "person": "Jessa",
       "title": "Jessa Brune",
@@ -2045,7 +2138,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "Orra's Hospice"
     },
     {
-      "id": 9,
+      "id": 15,
       "kind": "Person",
       "person": "OldHobb",
       "title": "Old Hobb",
@@ -2053,7 +2146,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "Hobb's Mill"
     },
     {
-      "id": 10,
+      "id": 16,
       "kind": "Garret",
       "person": "None",
       "title": "Jessa's desk",
@@ -2061,7 +2154,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "Jessa's garret"
     },
     {
-      "id": 11,
+      "id": 17,
       "kind": "Boots",
       "person": "None",
       "title": "Jessa's boots",
@@ -2069,7 +2162,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "Jessa's garret"
     },
     {
-      "id": 12,
+      "id": 18,
       "kind": "Bearer",
       "person": "None",
       "title": "Hollowed Bearer",
@@ -2077,7 +2170,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "The Millrace Undercroft"
     },
     {
-      "id": 13,
+      "id": 19,
       "kind": "Bearer",
       "person": "None",
       "title": "Hollowed Bearer",
@@ -2085,7 +2178,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "The Undercroft, deeper"
     },
     {
-      "id": 14,
+      "id": 20,
       "kind": "Pedestal",
       "person": "None",
       "title": "Ring pedestal",
@@ -2093,7 +2186,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "The Undercroft, deeper"
     },
     {
-      "id": 15,
+      "id": 21,
       "kind": "Remains",
       "person": "None",
       "title": "A child, wrapped",
@@ -2101,7 +2194,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "The Undercroft, deeper"
     },
     {
-      "id": 16,
+      "id": 22,
       "kind": "Person",
       "person": "Hesk",
       "title": "Pilgrim Mother Hesk",
@@ -2110,7 +2203,7 @@ window.HELLFEATHER_QUESTS = {
       "shop": "HESK'S WAGON"
     },
     {
-      "id": 17,
+      "id": 23,
       "kind": "Person",
       "person": "Tolly",
       "title": "Tolly the Tinker",
@@ -2119,7 +2212,7 @@ window.HELLFEATHER_QUESTS = {
       "shop": "TOLLY'S CART"
     },
     {
-      "id": 18,
+      "id": 24,
       "kind": "Person",
       "person": "Corvin",
       "title": "Corvin Hale, the Ringwright",
@@ -2127,7 +2220,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "The Pilgrims' Encampment"
     },
     {
-      "id": 19,
+      "id": 25,
       "kind": "Person",
       "person": "EddaRaven",
       "title": "Edda's raven",
@@ -2135,7 +2228,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "The Pilgrims' Encampment"
     },
     {
-      "id": 20,
+      "id": 26,
       "kind": "Person",
       "person": "Vale",
       "title": "Sister Vale",
@@ -2143,7 +2236,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "The Pilgrims' Encampment"
     },
     {
-      "id": 21,
+      "id": 27,
       "kind": "Person",
       "person": "Pilgrim",
       "title": "A pilgrim",
@@ -2151,7 +2244,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "The Pilgrims' Encampment"
     },
     {
-      "id": 22,
+      "id": 28,
       "kind": "Person",
       "person": "Pilgrim",
       "title": "A pilgrim at the table",
@@ -2159,7 +2252,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "The Pilgrims' Encampment"
     },
     {
-      "id": 23,
+      "id": 29,
       "kind": "Person",
       "person": "Agnet",
       "title": "Mistress Agnet",
@@ -2167,7 +2260,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "Thornwick"
     },
     {
-      "id": 24,
+      "id": 30,
       "kind": "Ledgers",
       "person": "None",
       "title": "The Tithe-House",
@@ -2175,7 +2268,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "Thornwick"
     },
     {
-      "id": 25,
+      "id": 31,
       "kind": "Person",
       "person": "Clerk",
       "title": "A tithe clerk",
@@ -2183,7 +2276,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "Thornwick"
     },
     {
-      "id": 26,
+      "id": 32,
       "kind": "Archive",
       "person": "None",
       "title": "Journeyman & Vale, Factors",
@@ -2191,7 +2284,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "Thornwick"
     },
     {
-      "id": 27,
+      "id": 33,
       "kind": "Person",
       "person": "Matthew",
       "title": "Matthew",
@@ -2199,7 +2292,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "Thornwick"
     },
     {
-      "id": 28,
+      "id": 34,
       "kind": "Loom",
       "person": "None",
       "title": "The Inscription Loom",
@@ -2207,7 +2300,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "Thornwick"
     },
     {
-      "id": 29,
+      "id": 35,
       "kind": "Person",
       "person": "GateCuff",
       "title": "A Red Cuff at the gate",
@@ -2215,7 +2308,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "Thornwick"
     },
     {
-      "id": 30,
+      "id": 36,
       "kind": "Person",
       "person": "Dyer",
       "title": "A dyer",
@@ -2223,7 +2316,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "Thornwick"
     },
     {
-      "id": 31,
+      "id": 37,
       "kind": "Cabinet",
       "person": "None",
       "title": "The expulsion archive",
@@ -2231,7 +2324,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "The Cloister of Looms"
     },
     {
-      "id": 32,
+      "id": 38,
       "kind": "Cabinet",
       "person": "None",
       "title": "DECEASED - TRANSFERRED",
@@ -2239,7 +2332,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "Saint Orra's: Records Cellar"
     },
     {
-      "id": 33,
+      "id": 39,
       "kind": "Person",
       "person": "Corvin",
       "title": "Corvin Hale",
@@ -2247,7 +2340,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "The South Wing, lower wards"
     },
     {
-      "id": 34,
+      "id": 40,
       "kind": "Socket",
       "person": "None",
       "title": "The relay socket",
@@ -2255,7 +2348,7 @@ window.HELLFEATHER_QUESTS = {
       "place": "The Relay Chapel"
     },
     {
-      "id": 35,
+      "id": 41,
       "kind": "Frame",
       "person": "None",
       "title": "A bound patient",
@@ -2267,23 +2360,23 @@ window.HELLFEATHER_QUESTS = {
     {
       "id": "RuneCleave",
       "name": "Cleave Rune",
-      "detail": "War Combo rune: Cleave",
+      "detail": "Cleave deals 150% weapon",
       "gear": "None",
       "price": 180,
       "quest": false
     },
     {
-      "id": "RuneDash",
-      "name": "Dash Rune",
-      "detail": "Wind Aux rune: Dash",
+      "id": "RuneThrust",
+      "name": "Thrust Rune",
+      "detail": "Thrust deals 120% weapon",
       "gear": "None",
-      "price": 180,
+      "price": 200,
       "quest": false
     },
     {
       "id": "RuneWarCry",
       "name": "War Cry Rune",
-      "detail": "War Aux rune: War Cry",
+      "detail": "War Cry lasts 8.0 s",
       "gear": "None",
       "price": 260,
       "quest": false
@@ -2313,6 +2406,22 @@ window.HELLFEATHER_QUESTS = {
       "quest": false
     },
     {
+      "id": "RuneSummonCrows",
+      "name": "Crows Rune",
+      "detail": "1 crow +1 per 2 runes",
+      "gear": "None",
+      "price": 240,
+      "quest": false
+    },
+    {
+      "id": "MardrasRingShards",
+      "name": "Mardra's Ring Shards",
+      "detail": "Heal 2 per melee hit",
+      "gear": "Neck",
+      "price": 600,
+      "quest": false
+    },
+    {
       "id": "BlackFeather",
       "name": "Black Feather",
       "detail": "Edda's ravens trade for these",
@@ -2326,14 +2435,6 @@ window.HELLFEATHER_QUESTS = {
       "detail": "Health 15, Defense 3",
       "gear": "Neck",
       "price": 400,
-      "quest": false
-    },
-    {
-      "id": "MardrasRingShards",
-      "name": "Mardra's Ring Shards",
-      "detail": "Heal 2 per hit",
-      "gear": "Neck",
-      "price": 600,
       "quest": false
     },
     {
@@ -2377,9 +2478,17 @@ window.HELLFEATHER_QUESTS = {
       "quest": true
     },
     {
+      "id": "RuneThread",
+      "name": "Weaving Thread",
+      "detail": "Weave with a blank rune",
+      "gear": "None",
+      "price": 20,
+      "quest": false
+    },
+    {
       "id": "BlankRune",
       "name": "Blank Rune",
-      "detail": "Carve it at the Loom",
+      "detail": "Weave with thread at the loom",
       "gear": "None",
       "price": 90,
       "quest": false

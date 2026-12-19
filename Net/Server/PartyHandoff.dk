@@ -19,6 +19,12 @@ HellfeatherServerHelpers
     }
 }
 
+HellfeatherCoopMember
+{
+    // Private cuts stay with their owner, separate from the shared world.
+    QuaxelTerrainJournal PrivateTerrain
+}
+
 // Only one simulation may write a character record. Keep the current
 // simulation alive until the destination has loaded the latest version.
 HellfeatherCoopRuns
@@ -42,6 +48,12 @@ HellfeatherCoopRuns
             runs.Runs[slot].Members[i].ItemSeq = areas.Runs[a].ItemSeq
             runs.Runs[slot].Members[i].Health = Math.Min(areas.Runs[a].Game.PlayerHealth, runs.Runs[slot].Members[i].MaxHealth)
             runs.Runs[slot].Members[i].LastActionSeq = areas.Runs[a].LastActionSeq
+            prior :: areas.Runs[a]
+            prior.Game.Terrain.KeepRealmEdits(world)
+            member :: runs.Runs[slot].Members[i]
+            prior.Game.Terrain.Journal.MoveTo(member.PrivateTerrain)
+            runs.Runs[slot].Members[i] :: member
+            areas.Runs[a] :: prior
             HellfeatherAreaRuns.ReleaseSavedSlot(areas, a)
         }
         return slot
@@ -59,13 +71,17 @@ HellfeatherCoopRuns
             runs.RecordsSaved++
             area = HellfeatherAreaRuns.OpenAs(areas, world, tpl, clientId, mem.CharacterId, mem.Nickname, ledger)
             if area >= 0 {
+                restored :: areas.Runs[area]
+                mem.PrivateTerrain.MoveTo(restored.Game.Terrain.Journal)
+                restored.Game.Terrain.ResumeRealmEdits(world)
+                areas.Runs[area] :: restored
                 areas.Runs[area].ItemSeq = mem.ItemSeq
                 areas.Runs[area].LastActionSeq = mem.LastActionSeq
             }
         }
         run.Members[idx] :: mem
         runs.Runs[slot] :: run
-        if area >= 0 { RemoveMemberNotify(runs, clientId, ledger, server, true, false) }
+        if area >= 0 { RemoveMemberNotify(runs, world, clientId, ledger, server, true, false) }
         return area
     }
 
@@ -167,6 +183,15 @@ T{
         for i : 0; i < 2; i++ {
             T.AreEqual(HellfeatherAreaRuns.OpenAs(areas, world, tpl, clients[i], chars[i], nicks[i], ledger), i)
         }
+        // A cut on the first screen must survive a failed handoff, a
+        // successful one, a failed return and finally the rebuilt area.
+        uint64 intact = HellfeatherAreaRuns.HashChunkAt(areas, world, 0, 0, 0)
+        int [] removedY
+        int [] colors
+        T.IsTrue(areas.Runs[0].Game.Terrain.CarveTerrainColumn(world, 16, 16, 2, 4, removedY, colors))
+        uint64 damaged = HellfeatherAreaRuns.HashChunkAt(areas, world, 0, 0, 0)
+        T.IsTrue(intact != damaged)
+        T.AreEqual(HellfeatherAreaRuns.HashChunkAt(areas, world, 1, 0, 0), intact)
         // A bag change in town has not reached its autosave yet.
         int before = areas.Runs[0].Game.Inventory.Items.CountOf(HellfeatherItems.HealthPotion)
         T.IsTrue(areas.Runs[0].Game.Inventory.Items.Add(HellfeatherItems.HealthPotion))
@@ -189,6 +214,7 @@ T{
         areas.Runs[1].Game.TripPending = false
         int slot = HellfeatherCoopRuns.OpenFromAreas(runs, areas, world, tpl, handoff, party, clients, chars, nets, nicks, ledger, 2.0)
         T.AreEqual(slot, 0)
+        T.AreEqual(runs.Runs[slot].Game.Terrain.HashChunk(world, 0, 0), intact)
         T.IsFalse(HellfeatherAreaRuns.IsActive(areas, 0))
         T.IsFalse(HellfeatherAreaRuns.IsActive(areas, 1))
         T.AreEqual(runs.Runs[slot].Members[0].Items.CountOf(HellfeatherItems.HealthPotion), before + 1)
@@ -201,13 +227,14 @@ T{
         areas.Limit = 2
         int area = HellfeatherCoopRuns.ResumeSolo(runs, areas, world, tpl, clients[0], ledger, server)
         T.IsTrue(area >= 0)
+        T.AreEqual(HellfeatherAreaRuns.HashChunkAt(areas, world, area, 0, 0), damaged)
         T.AreEqual(HellfeatherCoopRuns.MemberCountAt(runs, slot), 1)
         T.AreEqual(areas.Runs[area].Game.Inventory.Items.CountOf(HellfeatherItems.HealthPotion), before + 2)
         T.AreEqual(areas.Runs[area].ItemSeq, (uint16)83)
         T.AreEqual(areas.Runs[area].Game.Quests.CutscenesSeen, 2)
         T.IsTrue(areas.Runs[area].Game.Waypoints[extra].Lit)
         T.IsTrue(HellfeatherAreaRuns.SaveSlot(areas, area, ledger))
-        HellfeatherCoopRuns.RemoveMemberWithServer(runs, clients[1], ledger, server)
+        HellfeatherCoopRuns.RemoveMemberWithServer(runs, world, clients[1], ledger, server)
         T.AreEqual(HellfeatherCoopRuns.ActiveCount(runs), 0)
         T.AreEqual(areas.RecordsRefused, 0)
         T.AreEqual(runs.RecordsSaved, 3)

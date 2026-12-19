@@ -2,6 +2,145 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 {
 }
 T{
+    TurningTheSuppliesKeepsEveryVoxelAndTier()
+    {
+        QuaxelWorld world()
+        int width = HellfeatherSupplies.Width
+        for kind : 0...3 | tier : 0...2 {
+            int model = HellfeatherSupplies.Build(world, kind, tier)
+            int turned = HellfeatherSupplies.Turn(world, model)
+            T.IsTrue(model >= 0 && turned >= 0)
+            int count = 0
+            int changed = 0
+            int high = 0
+            for x : 0; x < width; x++ | y : 0; y < width; y++ | z : 0; z < width; z++ {
+                int source = world.GetVoxel(model, x, y, z)
+                T.AreEqual(world.GetVoxel(turned, z, y, width - x - 1), source)
+                if source < 0 { continue }
+                if world.GetVoxel(turned, x, y, z) != source { changed++ }
+                if y >= 9 { high++ }
+                count++
+            }
+            T.IsTrue(count > 300 && changed > 100 && high > 4)
+        }
+    }
+
+    AlmsCoffersAreOccasionalAndOnlyOnPilgrimRoads()
+    {
+        for zone : HellfeatherZone {
+            bool pilgrim = zone == HellfeatherZone.HospiceRoad || zone == HellfeatherZone.OrrasHill
+            T.AreEqual(HellfeatherSupplies.Theme(zone) == HellfeatherSupplies.Offering, pilgrim)
+        }
+        int offered = 0
+        for seed : 1...4096 {
+            QuaxelRandom random
+            random.Begin((uint)seed ^ (uint)0x3D565233)
+            int count = HellfeatherSupplies.Count(HellfeatherSupplies.Offering, random)
+            T.IsTrue(count == 0 || count == 1)
+            offered += count
+            for other : 0...3 {
+                if other == HellfeatherSupplies.Offering { continue }
+                int stores = HellfeatherSupplies.Count(other, random)
+                T.IsTrue(stores >= 1 && stores <= 3)
+            }
+        }
+        T.IsTrue(offered * 4 > 4096 && offered * 3 < 4096)
+    }
+
+    AlmsCoffersKeepTheirDistanceAcrossClearingEdges()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int eligible = 0
+        int found = 0
+        for seed : 1...24 {
+            game.Terrain.Realm = seed % 3 == 0 ? HellfeatherRealm.Fenmarch | HellfeatherRealm.Thornmere
+            QuaxelTerrainConfig config = seed % 3 == 0 ? game.FenmarchConfig() | HellfeatherRealm.ThornmereConfig((uint)seed)
+            config.Seed = (uint)seed * (uint)7919
+            T.IsTrue(game.Terrain.Configure(config))
+            for site : game.Terrain.Layout.Sites {
+                if HellfeatherSupplies.Theme(site.Module) == HellfeatherSupplies.Offering { eligible++ }
+            }
+            int [] coffers
+            for p : 0; p < game.Terrain.Placements.Len; p++ {
+                int volume = game.Terrain.Placements[p].Volume
+                bool offering = false
+                for turn : 0...1 | tier : 0...2 {
+                    int variant = turn * HellfeatherSupplies.Variants + HellfeatherSupplies.Offering * 3 + tier
+                    if game.Terrain.Valley.Props.Supplies[variant] == volume { offering = true }
+                }
+                if !offering { continue }
+                int site = game.Terrain.Placements[p].Site
+                T.AreEqual(HellfeatherSupplies.Theme(game.Terrain.Layout.Sites[site].Module), HellfeatherSupplies.Offering)
+                vec3 at = game.Terrain.PlacementPosition(p)
+                for other : coffers {
+                    T.AreNotEqual(game.Terrain.Placements[other].Site, site)
+                    vec3 before = game.Terrain.PlacementPosition(other)
+                    T.IsTrue(Math.Hypot(at.X - before.X, at.Z - before.Z) >= HellfeatherSupplies.OfferingGap)
+                }
+                coffers += p
+                found++
+            }
+        }
+        // The layout can reject an otherwise valid roll for crowding, water
+        // or a reserved path. Check actual density as well as roll frequency.
+        T.IsTrue(found * 6 > eligible && found * 2 < eligible)
+    }
+
+    AShatteredSupplyIsSpentUntilANewWorld()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int supply = -1
+        int [3] population
+        int [2] facing
+        for p : 0; p < game.Terrain.Placements.Len; p++ {
+            for i : 0; i < game.Terrain.Valley.Props.Supplies.Len; i++ {
+                if game.Terrain.Placements[p].Volume != game.Terrain.Valley.Props.Supplies[i] { continue }
+                population[i % 3]++
+                facing[i / HellfeatherSupplies.Variants]++
+                if supply < 0 { supply = p }
+            }
+        }
+        T.IsTrue(supply >= 0)
+        T.IsTrue(population[0] > 0 && population[1] > 0)
+        T.IsTrue(facing[0] > 0 && facing[1] > 0)
+        T.IsTrue(HellfeatherSupplies.Chance(0) < HellfeatherSupplies.Chance(1))
+        T.IsTrue(HellfeatherSupplies.Chance(1) < HellfeatherSupplies.Chance(2))
+        vec3 at = game.Terrain.PlacementPosition(supply)
+        int model = game.Terrain.Placements[supply].Volume
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.Fenmarch, at, false))
+        T.AreEqual(game.Terrain.Placements[supply].Volume, model)
+        T.IsTrue(game.Terrain.PlacementPosition(supply) (0.001)== at)
+        T.IsTrue(game.Terrain.Placements[supply].Stamp >= 0)
+        QuaxelBreakRequest hit
+        hit.Shape = QuaxelBreakShape.Sphere
+        hit.Origin = at + vec3(0.0, 0.65, 0.0)
+        hit.Radius = 1.4
+        hit.BreakPower = 99
+        hit.TargetFlags = QuaxelVoxelMaterial.All
+        hit.CarveToDebris = false
+        game.ApplyWorldBreak(world, hit)
+        T.IsTrue(game.Terrain.Placements[supply].Chipped)
+        T.IsTrue(game.Terrain.Placements[supply].Destroyed)
+        T.IsTrue(game.Terrain.FirstBreaks.Len > 0)
+        T.IsTrue(game.Ground.Place(world, HellfeatherItems.Boots, at))
+        game.StepGroundOwnership(world)
+        long drops = game.Ground.Entries.Len
+        T.IsTrue(game.Travel(world, HellfeatherRealm.Undercroft, true))
+        game.StepGroundOwnership(world)
+        T.IsTrue(game.TravelTo(world, HellfeatherRealm.Fenmarch, at, false))
+        game.StepGroundOwnership(world)
+        T.IsTrue(game.Terrain.Placements[supply].Destroyed)
+        T.IsTrue(game.Terrain.Placements[supply].Chipped)
+        T.IsTrue(game.Ground.Entries[drops - 1].Loaded)
+        T.IsTrue(game.Ground.Entries[drops - 1].Position (0.001)== at)
+        game.ApplyWorldBreak(world, hit)
+        T.AreEqual(game.Ground.Entries.Len, drops)
+    }
+
     WeaponsCarryDistinctBreakingPowerByCategory()
     {
         HellfeatherStats axeStats

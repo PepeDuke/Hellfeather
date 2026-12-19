@@ -1,20 +1,19 @@
 // Wren Carrow, built as a split Lower + Upper voxel rig by Tools/Models/player.py.
-// Assets/WarriorLower*.qvox (5 armor variants) holds her legs, coat tails, belt
-// and `waist` socket; Assets/WarriorUpper*.qvox (10 armor x marked variants)
-// holds her torso, arms, head and `grip`, `hand_r`, `hand_l`, `head` and `mark`
-// sockets. UpperVisual attaches to LowerVisual's `waist` socket so the upper body
+// WarriorLower and WarriorUpper carry the pelvis, torso, head, joint poses and
+// equipment sockets. Articulated pieces attach in WrenLinks.dk. UpperVisual
+// attaches to LowerVisual's `waist` socket so the upper body
 // twists continuously up to +-45 deg on top of any lower-body locomotion clip.
 // Local +Z is forward.
 HellfeatherWarrior
 #{
     // Full standing character height in voxels (used for camera, close-ups, status UI).
-    #int Height = 84
+    #int Height = 78
     // Box height of WarriorLower*.qvox, which the game stands LowerVisual by.
-    #int LowerHeight = 45
+    #int LowerHeight = 43
     #float VoxelSize = 0.025
 
-    // Height of LowerVisual's center when she lies on her back: half the lower
-    // box's 60 cells less her back Z cell (24 bare, 21 with armor coat).
+    // On her back the coat projects nine cells behind the pelvis,
+    // the base outfit six. This offset is independent of canvas cropping.
     float LyingCenterHeight(HellfeatherItems body)
     {
         return body != HellfeatherItems.None ? 0.225 | 0.15
@@ -92,6 +91,60 @@ HellfeatherWarrior
         if item == HellfeatherItems.ChainBoots { return "Assets/ChainBoots.qvox" }
         if item == HellfeatherItems.PlateBoots { return "Assets/PlateBoots.qvox" }
         return ""
+    }
+}
+
+// Interpolate the shoulder and the elbow's local hinge on a copy of the
+// upper clock. Preserve link lengths and the authored wrist/grip relationship.
+// Both the drawn arm and a blade reconstructed without nodes use this arc.
+HellfeatherArmArc
+{
+    int Volume
+    QuaxelTransform Shoulder
+    QuaxelTransform Elbow
+    vec3 Pivot
+    vec3 Joint
+    quat ArmTurn
+    quat ForearmTurn
+
+    bool Sample(QuaxelWorld& world, QuaxelAnimator pose, bool left)
+    {
+        if !pose.Playing || pose.Speed <= 0.0 { return false }
+        string clip = world.ClipNameOf(pose)
+        if clip != "walk" && clip != "run" && clip != "walk_back" && clip != "strafe_l" && clip != "strafe_r" && clip != "walk_fl" && clip != "walk_fr" && clip != "walk_bl" && clip != "walk_br" { return false }
+        float t = Math.Clamp(world.ClipPhaseOf(pose) * 8.0 - (float)pose.Frame, 0.0, 1.0)
+        Volume = world.PoseVolume(pose)
+        pose.Frame = (pose.Frame + 1) % 8
+        int next = world.PoseVolume(pose)
+        string side = left ? "l_" | "r_"
+        QuaxelTransform shoulderNow
+        QuaxelTransform elbowNow
+        QuaxelTransform nextShoulder
+        QuaxelTransform nextElbow
+        if !world.SocketLocal(Volume, side + "shoulder", shoulderNow) || !world.SocketLocal(Volume, side + "elbow", elbowNow) { return false }
+        if !world.SocketLocal(next, side + "shoulder", nextShoulder) || !world.SocketLocal(next, side + "elbow", nextElbow) { return false }
+        Shoulder = shoulderNow
+        Elbow = elbowNow
+        quat arm = Shoulder.Rotation.Slerp(nextShoulder.Rotation, t)
+        quat bend = Shoulder.Rotation.Inverse() * Elbow.Rotation
+        quat nextBend = nextShoulder.Rotation.Inverse() * nextElbow.Rotation
+        ArmTurn = arm * Shoulder.Rotation.Inverse()
+        ForearmTurn = arm * bend.Slerp(nextBend, t) * Elbow.Rotation.Inverse()
+        Pivot = Shoulder.Position.Lerp(nextShoulder.Position, t)
+        Joint = Pivot + ArmTurn.Rotate(Elbow.Position - Shoulder.Position)
+        return true
+    }
+
+    vec3 Carry(vec3 point) { return Joint + ForearmTurn.Rotate(point - Elbow.Position) }
+
+    bool Grip(QuaxelWorld& world, bool left, vec3& offset, quat& rotation)
+    {
+        QuaxelTransform hand
+        if !world.SocketLocal(Volume, left ? "hand_l" | "hand_r", hand) { return false }
+        quat back = hand.Rotation.Inverse()
+        offset = back.Rotate(Carry(hand.Position) - hand.Position)
+        rotation = back * ForearmTurn * hand.Rotation
+        return true
     }
 }
 
@@ -183,6 +236,7 @@ HellfeatherWardrobe
             if MakesNodes {
                 world.ShowAnimator(UpperNode, upperPose)
                 world.SetSocketRotation(UpperNode, savedTwist)
+                if !FitLinks(world, lowerVisual, body) { return false }
             }
             UpperWorn = true
             Body = body
@@ -277,18 +331,22 @@ HellfeatherWardrobe
 
     // WeaponBladeSegment worked out from her pose as data, reading no node:
     // root is her place, visual her lower body's transform under it (her
-    // Anim.VisualPose), lower and upper her two kept clocks and twist her
-    // upper body's turn at the waist. Only the models are read from the world.
-    bool PoseBladeSegment(QuaxelWorld& world, QuaxelTransform root, QuaxelTransform visual, QuaxelAnimator lower, QuaxelAnimator upper, float twist, vec3& outBase, vec3& outTip, float& outRadius)
+    // Anim.VisualPose), lower and upper her two kept clocks, and waistTurn
+    // includes aim and lean. Only the models are read from the world.
+    bool PoseBladeSegment(QuaxelWorld& world, QuaxelTransform root, QuaxelTransform visual, QuaxelAnimator lower, QuaxelAnimator upper, quat waistTurn, vec3& outBase, vec3& outTip, float& outRadius)
     {
         if !Dressed || !HasUpper() { return false }
         int upperVolume = world.PoseVolume(upper)
         QuaxelTransform waist = QuaxelTransform.Make(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0))
-        if !world.SocketFollowTransform(world.PoseVolume(lower), "waist", upperVolume, vec3(0.0, 0.0, 0.0), quat.FromEuler(0.0, twist, 0.0), waist) { return false }
+        if !world.SocketFollowTransform(world.PoseVolume(lower), "waist", upperVolume, vec3(0.0, 0.0, 0.0), waistTurn, waist) { return false }
         if MainHandVolume >= 0 {
             QuaxelTransform grip = QuaxelTransform.Make(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0))
             QuaxelVolumeBounds tight = world.TightVolumeBounds(MainHandVolume)
-            if tight.Occupied && world.SocketFollowTransform(upperVolume, "hand_r", MainHandVolume, vec3(0.0, 0.0, 0.0), quat.FromEuler(0.0, 0.0, 0.0), grip) {
+            vec3 offset = vec3(0.0, 0.0, 0.0)
+            quat rotation = quat.Identity()
+            HellfeatherArmArc arc
+            if arc.Sample(world, upper, false) { arc.Grip(world, false, offset, rotation) }
+            if tight.Occupied && world.SocketFollowTransform(upperVolume, "hand_r", MainHandVolume, offset, rotation, grip) {
                 // As the world's ModelMatrix builds it: from the leaf up.
                 mat4 model = grip.LocalMatrix()
                 model = waist.LocalMatrix() * model
@@ -359,6 +417,7 @@ HellfeatherWardrobe
 
     Forget()
     {
+        ClearLinks()
         Dressed = false
         UpperWorn = false
         UpperNode = 0
@@ -405,6 +464,13 @@ HellfeatherWardrobe
         if made < 0 || LoadedAs(path) >= 0 { return }
         Paths += path
         Loaded += made
+    }
+
+    // Same world only. Share every immutable model, including linked limbs
+    // and coat panels. The other player owns her nodes, pose and clocks.
+    ShareModelsWith(HellfeatherWardrobe& other)
+    {
+        for i : 0; i < Paths.Len; i++ { other.Know(Paths[i], Loaded[i]) }
     }
 
     -int Load(QuaxelWorld& world, string path, bool animated)

@@ -1,0 +1,111 @@
+// Sample the rendered links, including their socket offsets. The lower
+// volume alone only carries the source pose, before leg IK.
+HellfeatherLegTrace
+{
+    float LeastBend = 180.0
+    float MostBend
+    float Highest
+    float Front = -2.0
+    float Rear = 2.0
+    bool Loaded
+    vec3 Anchor
+    int HeldTicks
+    float Drift
+}
+
+HellfeatherWardrobe
+{
+}
+T{
+    WrenLegsBendAndHoldTheirGroundAtTravelSpeed()
+    {
+        QuaxelWorld world()
+        HellfeatherWardrobe gear
+        HellfeatherCharacterAnim rig
+        QuaxelContactScan flat
+        vec3 aim = vec3(0.0, 0.0, 1.0)
+        rig.Initialize(aim)
+        int actor = world.CreateNode()
+        QuaxelTransform place = QuaxelTransform.Make(vec3(0.0, 0.0, 0.0), vec3(1.0, 1.0, 1.0))
+        world.AttachTransform(actor, place)
+        int lower = world.CreateChild(actor)
+        float unit = HellfeatherWarrior.VoxelSize
+        float height = (float)HellfeatherWarrior.LowerHeight * 0.5 * unit
+        world.AttachTransform(lower, QuaxelTransform.Make(vec3(0.0, height, 0.0), vec3(unit, unit, unit)))
+        T.IsTrue(gear.Dress(world, lower, rig.LowerPose, rig.UpperPose, rig.LowerDressed, rig.UpperDressed, HellfeatherItems.LeatherArmor, HellfeatherItems.None, HellfeatherItems.None, HellfeatherItems.None))
+        T.IsTrue(gear.DressHandsAndFeet(world, lower, HellfeatherItems.None, HellfeatherItems.Boots))
+
+        float dt = 1.0 / 60.0
+        float [7] angles = {0.0, 0.0, 0.0, 90.0, -90.0, 135.0, 180.0}
+        float previousStroke = 0.0
+        for gait : 0...6 {
+            float speed = gait == 0 ? 0.75 | (gait == 1 ? 1.8 | 4.0)
+            vec3 heading = QuaxelAngle.TurnLeftXZ(aim, angles[gait] * QuaxelAngle.DegToRad)
+            HellfeatherLegTrace [2] legs
+            int duration = gait < 2 ? 180 | 120
+            for tick : 0; tick < duration; tick++ {
+                world.AdvanceAnimations(dt)
+                rig.AdvanceParts(world, lower, gear.UpperNode, "Wren", dt)
+                rig.StepRemoteAnimation(world, lower, gear.UpperNode, heading * speed, aim, 4.0, dt)
+                vec3 velocity = rig.StrideVelocity()
+                place.Position += velocity * dt
+                world.SetTransform(actor, place)
+                gear.Pose(world, flat, lower, place.Position, velocity, rig.UpperWorldFacing(), true, false, dt)
+                world.UpdateSockets()
+                // Include the first step from rest. On changes of speed
+                // or heading let the hips settle before measuring drift.
+                if gait > 0 && tick < 30 { continue }
+                float frame = rig.PartPhase(world, false) * 8.0
+                for i : 0...1 {
+                    HellfeatherWrenSide links = i == 0 ? gear.RightLinks | gear.LeftLinks
+                    mat4 hip = mat4.Identity()
+                    mat4 knee = mat4.Identity()
+                    mat4 ankle = mat4.Identity()
+                    mat4 boot = mat4.Identity()
+                    T.IsTrue(world.GetSocketMatrix(links.Thigh, "grip", hip))
+                    T.IsTrue(world.GetSocketMatrix(links.Shin, "grip", knee))
+                    T.IsTrue(world.GetSocketMatrix(links.Foot, "grip", ankle))
+                    T.IsTrue(world.GetSocketMatrix(i == 0 ? gear.BootRNode | gear.BootLNode, "grip", boot))
+                    vec3 thigh = vec3(knee[3]) - vec3(hip[3])
+                    vec3 shin = vec3(ankle[3]) - vec3(knee[3])
+                    float bend = Math.Atan2(thigh.Cross(shin).Length(), thigh.Dot(shin)) * QuaxelAngle.RadToDeg
+                    vec3 sole = vec3(boot[3])
+                    float along = (sole - place.Position).Dot(heading)
+                    legs[i].Front = Math.Max(legs[i].Front, along)
+                    legs[i].Rear = Math.Min(legs[i].Rear, along)
+                    legs[i].LeastBend = Math.Min(legs[i].LeastBend, bend)
+                    legs[i].MostBend = Math.Max(legs[i].MostBend, bend)
+                    legs[i].Highest = Math.Max(legs[i].Highest, sole.Y)
+
+                    // Both strikes share a short loaded interval. Allow an
+                    // early toe-off on a fast shuffle or running step.
+                    float phase = Math.Mod(frame + (i == 0 ? 6.0 | 2.0), 8.0)
+                    if phase < 1.35 {
+                        T.IsTrue(Math.Abs(sole.Y) < 0.015)
+                        T.IsTrue(bend > 12.0)
+                        if !legs[i].Loaded { legs[i].Anchor = sole }
+                        else {
+                            legs[i].HeldTicks++
+                            legs[i].Drift = Math.Max(legs[i].Drift, (sole - legs[i].Anchor).Length())
+                        }
+                    }
+                    legs[i].Loaded = phase < 1.35
+                }
+            }
+            float stroke = 0.0
+            for leg : legs {
+                T.IsTrue(leg.HeldTicks >= 3)
+                T.IsTrue(leg.Drift < 0.025)
+                T.IsTrue(leg.Highest > (gait < 2 ? 0.025 | 0.065))
+                T.IsTrue(leg.MostBend - leg.LeastBend > (gait < 2 ? 8.0 | 18.0))
+                stroke += (leg.Front - leg.Rear) * 0.5
+            }
+            // A slower walk must also take a shorter step.
+            if gait <= 2 {
+                T.IsTrue(stroke > previousStroke + 0.04)
+                previousStroke = stroke
+            }
+        }
+        T.AreEqual(rig.Drift, 0)
+    }
+}

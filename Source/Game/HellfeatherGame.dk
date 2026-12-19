@@ -76,10 +76,8 @@ HellfeatherSim
     float WarCryRadius() { return 4.0 }
 
     // A dash covers DashSpeed * DashSecondsTotal world units.
-    float DashSpeed() { return HellfeatherRunes.DashSpeed }
-
-    // Power lengthens the dash, so she goes further at the same speed.
-    float DashSecondsTotal() { return HellfeatherRunes.DashSeconds(RunePower(HellfeatherAction.Dash)) }
+    float DashSpeed() { return HellfeatherDash.Speed }
+    float DashSecondsTotal() { return HellfeatherDash.Duration }
 
     float ManaPerSecond()
     {
@@ -87,9 +85,17 @@ HellfeatherSim
         return stats.ManaPerSecond
     }
 
-    int HealthPotionHeal() { return 40 }
+    int HealthPotionHeal()
+    {
+        kind : HellfeatherItems.Get(HellfeatherItems.HealthPotion)
+        return kind.Base.Amount
+    }
 
-    int ManaPotionRestore() { return 30 }
+    int ManaPotionRestore()
+    {
+        kind : HellfeatherItems.Get(HellfeatherItems.ManaPotion)
+        return kind.Base.Amount
+    }
 
     // A peck misses a target that has backed this far past the duck's reach.
     float PeckDodgeMargin() { return 0.3 }
@@ -148,10 +154,10 @@ HellfeatherSim
     {
         if PlayerHealth <= 0 { return }
         action : Actions.Slots.Assigned[slot]
-        if action != HellfeatherAction.None { RequestedAction = action }
+        if action != HellfeatherAction.None && action != HellfeatherAction.Dash { RequestedAction = action }
     }
 
-    -RegenerateMana(float deltaSeconds)
+    RegenerateMana(float deltaSeconds)
     {
         if PlayerMana >= PlayerMaxMana() {
             ManaRegen = 0.0
@@ -376,7 +382,7 @@ HellfeatherSim
     {
         HellfeatherTerrain probe
         probe.Realm = HellfeatherRealm.Fenmarch
-        if !probe.Configure(FenmarchConfig()) { return false }
+        if !probe.Configure(FenmarchConfig()) || probe.HospicePlacement() < 0 || probe.MillPlacement() < 0 { return false }
         for zone : HellfeatherZone {
             if zone > HellfeatherZone.Fenmarch && zone < HellfeatherZone.Undercroft && !Placed(probe, zone) { return false }
         }
@@ -435,6 +441,7 @@ HellfeatherSim
     // Pays for an action if it is ready: its mana, its cooldown and any item it uses.
     bool Perform(HellfeatherAction action)
     {
+        if action == HellfeatherAction.Dash && !Quests.TitheMark { return false }
         if !Actions.Slots.Ready(action, Means()) { return false }
         HellfeatherActionKind kind = HellfeatherAction.Get(action)
         if !TestMode { PlayerMana -= kind.Mana }
@@ -659,6 +666,9 @@ HellfeatherSim
 
     // An enemy falls to her: the kill counts, it drops its loot, and its
     // statuses end.
+    // The party ledger owns rewards for the shared world, including delayed kills.
+    int [] PartyDeaths
+
     -SlayEnemy(QuaxelWorld& world, int i)
     {
         if !EnemiesRunHere() { return }
@@ -667,8 +677,12 @@ HellfeatherSim
         Enemies[i].RespawnTimer = RespawnSeconds()
         Enemies[i].Stagger = 0.0
         // The kill is reported; its experience, then its loot and feathers.
-        EarnEnemy(world, i, false)
-        CountKill(world, i)
+        if InCoopInstance && GameNetRole == QuaxelNetRole.Server {
+            PartyDeaths += i
+        } else {
+            EarnEnemy(world, i, false)
+            CountKill(world, i)
+        }
         MusicMourn(world, i)
         Enemies[i].Afflictions.Clear(world)
         EnemyAnimSpeed(world, i, 1.0)
@@ -739,7 +753,7 @@ HellfeatherSim
 HellfeatherSim
 {
     // Actions that are not swings take effect at once, even mid-swing.
-    -UseRequested(QuaxelWorld& world, vec3 direction)
+    UseRequested(QuaxelWorld& world, vec3 direction)
     {
         action : RequestedAction
         if action == HellfeatherAction.None || HellfeatherAction.IsSwing(action) { return }
@@ -790,29 +804,41 @@ HellfeatherSim
 
     -StrikeEnemies(QuaxelWorld& world, vec3 origin, HellfeatherAction action)
     {
-        // With a bow, her attack is an arrow where the mouse points.
+        // Ranged attacks use the same release frame without also hitting in melee.
+        if action == HellfeatherAction.Attack && WeaponCategory() == HellfeatherWeaponCategory.Wand {
+            ShootWand(world)
+            return
+        }
         if action == HellfeatherAction.Attack && BowEquipped() {
             ShootBasic(world)
             return
         }
         bool cleave = action == HellfeatherAction.Cleave
         if cleave { MarkTip(HellfeatherTip.Cleave) }
-        float reach = cleave ? CleaveReach() | AxeReach()
+        float reach = cleave ? CleaveReach() | BasicReach()
         HellfeatherDamageRange range = cleave ? CleaveDamage() | AxeDamage()
-        if cleave { range = range.Times(Combo.Trigger(HellfeatherAction.Cleave)) }
+        bool finisher = cleave && SwingMultiplier == HellfeatherCombo.FinisherPercent
+        if cleave { range = range.Times(SwingMultiplier) }
+        if finisher {
+            reach *= 1.28
+            ShowSound(world, HellfeatherSound.FinishCleave)
+            ShowCutCircle(world, origin, reach)
+        }
         if WarCrySeconds > 0.0 { range = range.Times(200) }
-        if cleave { CleaveArc(world, origin) }
-        bool shards = Inventory.Items.Equipped[HellfeatherSlot.Neck] == HellfeatherItems.MardrasRingShards
+        if cleave && !finisher { CleaveArc(world, origin) }
+        bool crushing = !cleave && WeaponCategory() == HellfeatherWeaponCategory.Blunt
+        if !cleave { ShowWeaponStroke(world, origin, WeaponCategory()) }
         // Her elements ride on every blow and build their statuses.
         stats : Stats()
-        int fire = stats.FireDamage
-        int cold = stats.ColdDamage
+        group : Runes.Board.Skill(action)
+        int fire = stats.FireDamage + group.Supports.Fire
+        int cold = stats.ColdDamage + group.Supports.Cold
         int lightning = stats.LightningDamage
         bool landed = false
         for i : 0; i < Enemies.Len; i++ {
             if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
             if GroundDistance(origin, Enemies[i].Place.Position) > reach { continue }
-            if cleave && !InSweep(world, i, origin) { continue }
+            if cleave && !finisher && !InSweep(world, i, origin) { continue }
             if !cleave && !InAttackArc(world, i, origin) { continue }
             Enemies[i].Provoked = true
             // Her client shows a blow ahead only from the server's rolls for
@@ -835,16 +861,18 @@ HellfeatherSim
             // a shocked one staggers and passes some of the blow on.
             int blow = Enemies[i].Afflictions.Worsened(Taken(world, i, origin, damage + fire + cold + lightning))
             float stagger = Enemies[i].Afflictions.StaggerOnHit()
+            if crushing && blow > 0 { stagger = Math.Max(stagger, 0.24) }
             float arc = Enemies[i].Afflictions.ArcShare()
             Enemies[i].Health -= blow
             NoteHit(i, blow)
             landed = true
-            if shards { PlayerHealth = Math.Min(PlayerMaxHealth(), PlayerHealth + Math.Max(0, PlayerAfflictions.Healed(2))) }
+            if stats.HealOnHit > 0 { PlayerHealth = Math.Min(PlayerMaxHealth(), PlayerHealth + Math.Max(0, PlayerAfflictions.Healed(stats.HealOnHit))) }
             bool slain = Enemies[i].Health <= 0
             Bleed(world, Enemies[i].Node, origin, slain)
             if slain { SlayEnemy(world, i) }
             EnemyPlay(world, i, slain ? "death" | "hit")
-            if slain { continue }
+            if cleave { RuneImpact(world, group.Supports, Enemies[i].Place.Position, fire, cold) }
+            if Enemies[i].Health <= 0 { continue }
             if stagger > 0.0 { Enemies[i].Stagger = Math.Max(Enemies[i].Stagger, stagger) }
             if arc > 0.0 { ChainFrom(world, i, (int)((float)blow * arc), 1, HellfeatherStatuses.ArcRadius) }
             AfflictEnemy(world, i, fire, cold, lightning)
@@ -853,7 +881,8 @@ HellfeatherSim
         int breakPower = stats.BreakPower()
         if WarCrySeconds > 0.0 { breakPower = breakPower * 150 / 100 }
         if cleave {
-            QuaxelBreakResult cleaveRes = ApplyWorldBreak(world, HellfeatherBreakTable.MakeCleaveArc(WeaponCategory(), breakPower, origin, PlayerAimFacing(world), reach, 100))
+            QuaxelBreakResult cleaveRes = ApplyWorldBreak(world, HellfeatherBreakTable.MakeCleaveArc(WeaponCategory(), breakPower, origin, PlayerAimFacing(world), reach, SwingMultiplier))
+            if finisher { ApplyWorldBreak(world, HellfeatherBreakTable.MakeCleaveArc(WeaponCategory(), breakPower, origin, PlayerAimFacing(world) * -1.0, reach, SwingMultiplier)) }
             if cleaveRes.HitAnything { landed = true }
         } else if StrikeProps(world, origin, PlayerAimFacing(world), reach, breakPower) {
             landed = true
@@ -1036,6 +1065,8 @@ HellfeatherSim
     // Skills are known while a rune granting them is on the board.
     SyncRuneSkills()
     {
+        // Taking the Mark does not change the board's version.
+        Actions.Slots.SetKnown(HellfeatherAction.Dash, Quests.TitheMark)
         if Runes.Board.Version == RunesSynced { return }
         RunesSynced = Runes.Board.Version
         for action : HellfeatherAction {

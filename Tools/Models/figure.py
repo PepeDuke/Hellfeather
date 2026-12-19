@@ -159,7 +159,10 @@ class Rig:
             pj, pr = posed[bone]
             joint = self.bones[bone][0]
             p = ((point - joint) @ pr.T + pj) * self.scale + origin - 0.5 - np.array([shift[0], y_shift, shift[1]])
-            yaw, pitch, roll = engine_angles(pr @ rest)
+            # A wrist may steer the gear independently of the forearm.
+            # Keep its anchor on the bone even when the grip turns.
+            override = pose.get('socket_' + name)
+            yaw, pitch, roll = override if override is not None else engine_angles(pr @ rest)
             out.append(f'socket {name} {p[0]:.2f} {p[1]:.2f} {p[2]:.2f} {yaw:.0f} {pitch:.0f} {roll:.0f}')
         return out
 

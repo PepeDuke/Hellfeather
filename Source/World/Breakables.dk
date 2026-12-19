@@ -61,14 +61,22 @@ HellfeatherSim
         }
     }
 
-    // Releases all rigid bodies and Copy-on-Write edited placement volumes on level change.
-    ClearDebris(QuaxelWorld& world)
+    -ResetBreakState()
     {
         HasPrevWeaponPose = false
         HellfeatherVault empty
         Vault = empty
         VaultFall.Active = false
-        Terrain.ClearPhysicsAndDestruction(world)
+    }
+
+    // Cinematic debris is transient. Do not release the terrain journals
+    // and dormant bodies of every other level when a scene ends.
+    ClearDebris(QuaxelWorld& world)
+    {
+        ResetBreakState()
+        for i : 0; i < Terrain.PhysicsBodies.Len; i++ {
+            if !Terrain.PhysicsBodies[i].Gameplay { Terrain.DestroyPhysicsBody(world, i) }
+        }
     }
 }
 
@@ -87,15 +95,45 @@ HellfeatherSim
 HellfeatherSim
 {
     // Dispatches a QuaxelBreakRequest against world geometry and plays hit audio.
+    // The party server runs the ordinary impact once, then publishes
+    // successful changes. Clients wait for its ordered event, including
+    // the attacking client, so an echo can never cut the same prop twice.
+    QuaxelBreakEvent [] PartyBreaks
+    uint32 NextPartyBreak
+
     QuaxelBreakResult ApplyWorldBreak(QuaxelWorld& world, QuaxelBreakRequest req)
     {
-        // The co-op server simulates attacks, but its instance terrain stays
-        // intact. A predicted hole here would exist for just one player.
-        if InCoopInstance {
-            QuaxelBreakResult intact
-            return intact
+        return ApplyCasterBreak(world, req, CasterNetId, (uint8)(CurrentCommand.ActionSeq & (uint32)255))
+    }
+
+    QuaxelBreakResult ApplyCasterBreak(QuaxelWorld& world, QuaxelBreakRequest req, uint32 source, uint8 seq)
+    {
+        QuaxelBreakResult intact
+        if InCoopInstance && GameNetRole == QuaxelNetRole.Client && !ApplyingReplicatedBreak { return intact }
+        bool shared = InCoopInstance && GameNetRole == QuaxelNetRole.Server
+        QuaxelBreakEvent ev
+        if shared {
+            // Quantise before the authoritative carve. A fractional voxel
+            // on a seam must be on the same side of both peers' cut.
+            ev.InstanceId = Terrain.EditScope
+            ev.Request = req
+            uint8 [256] buf
+            int len = 0
+            if !QuaxelBreakEventCodec.Encode(ev, buf, len) || !QuaxelBreakEventCodec.Decode(buf, len, ev) { return intact }
+            req = ev.Request
         }
         QuaxelBreakResult res = Terrain.ApplyBreak(world, req)
+        if res.VoxelsRemoved > 0 { RefreshRavenPerches(world) }
+        if EnemiesRunHere() && Terrain.FirstBreaks.Len > 0 { OpenSupplies(world) }
+        if shared && (res.VoxelsRemoved > 0 || res.TerrainColumnsCarved > 0) {
+            NextPartyBreak++
+            ev.BreakId = NextPartyBreak
+            ev.SourceNetId = source
+            ev.ActionSeq = seq
+            ev.Tick = CurrentTick
+            ev.ChunkHashAfter = Terrain.HashChunk(world, Terrain.ChunkCoordOf(req.Origin.X), Terrain.ChunkCoordOf(req.Origin.Z))
+            PartyBreaks += ev
+        }
         if Vault.Count > 0 && res.VoxelsRemoved > 0 && EnemiesRunHere() { CheckVaultSupports(world) }
         if res.HitAnything && (res.VoxelsRemoved > 0 || res.ClumpsSpawned > 0 || res.TerrainColumnsCarved > 0) {
             if GameNetRole == QuaxelNetRole.Client && !ApplyingReplicatedBreak {
@@ -112,9 +150,7 @@ HellfeatherSim
     {
         vec3 dir = Math.Normalize(vec3(facing.X, 0.0, facing.Z))
         if dir.Length() < 0.01 { dir = vec3(0.0, 0.0, 1.0) }
-        vec3 base = origin + vec3(0.0, 0.65, 0.0)
-        vec3 tip = base + dir * reach
-        QuaxelBreakRequest req = HellfeatherBreakTable.MakeWeaponSwing(HellfeatherAction.Attack, WeaponCategory(), Math.Max(breakPower, Stats().BreakPower()), base, tip, 0.32, dir, dir, 100)
+        QuaxelBreakRequest req = HellfeatherBreakTable.MakeBasicSwing(WeaponCategory(), Math.Max(breakPower, Stats().BreakPower()), origin, dir, reach)
         QuaxelBreakResult res = ApplyWorldBreak(world, req)
         return res.HitAnything
     }
@@ -125,7 +161,7 @@ HellfeatherSim
     // Live weapon-node swept collision called each fixed step while swinging.
     StepWeaponBreak(QuaxelWorld& world, bool swinging, int frame, HellfeatherAction action)
     {
-        if !swinging || BowEquipped() {
+        if !swinging || BowEquipped() || (action == HellfeatherAction.Attack && WeaponCategory() == HellfeatherWeaponCategory.Wand) {
             HasPrevWeaponPose = false
             return
         }
@@ -134,7 +170,7 @@ HellfeatherSim
         float radius = 0.22
         // From her pose as data, not from her nodes: the same reach on a
         // server that draws nothing.
-        if Controllers.Len == 0 || !Wardrobe.PoseBladeSegment(world, PlayerPlace, Controllers[0].Anim.VisualPose, Controllers[0].Anim.LowerPose, Controllers[0].Anim.UpperPose, Controllers[0].Anim.UpperTwist, curBase, curTip, radius) {
+        if Controllers.Len == 0 || !Wardrobe.PoseBladeSegment(world, PlayerPlace, Controllers[0].Anim.VisualPose, Controllers[0].Anim.LowerPose, Controllers[0].Anim.UpperPose, Controllers[0].Anim.WaistRotation(), curBase, curTip, radius) {
             HasPrevWeaponPose = false
             return
         }
@@ -166,6 +202,34 @@ HellfeatherSim
     {
         BreakableVolumes.Clear()
         Terrain.ResetDestructionForNewWorld(world)
+        Terrain.RememberBodies = true
+        Terrain.RequestedScope = (uint64)0
+        Terrain.EnterEditScope((uint64)0)
+        PartyBreaks.Clear()
+        NextPartyBreak = (uint32)0
+        Terrain.Journal.Realms.Clear()
+        // Only static dressing can share the chunk mesh. Keep lamps, animated
+        // trees, reeds, banners, quest objects and architectures independent.
+        QuaxelDestructibleMaterial lightWood = QuaxelDestructibleMaterial.Wood()
+        lightWood.Hardness = 3
+        for volume : props.Supplies {
+            RegisterBreakable(volume, lightWood)
+            Terrain.RegisterStaticProp(volume)
+        }
+        for rock : props.Rocks { Terrain.RegisterStaticProp(rock) }
+        for wall : props.Walls { Terrain.RegisterStaticProp(wall) }
+        Terrain.RegisterStaticProp(props.Gibbet)
+        Terrain.RegisterStaticProp(props.Shrine)
+        Terrain.RegisterStaticProp(Terrain.Town.Volumes.Crate)
+        Terrain.RegisterStaticProp(Terrain.Town.Volumes.Barrel)
+        Terrain.RegisterStaticProp(Terrain.Town.Volumes.Rail)
+        Terrain.RegisterStaticProp(Landmarks.ChurchPew)
+        Terrain.RegisterStaticProp(pieces.Volume[HellfeatherActTwoPiece.FeatherSack])
+        Terrain.RegisterStaticProp(pieces.Volume[HellfeatherActTwoPiece.WaterBarrels])
+        Terrain.RegisterStaticProp(pieces.Volume[HellfeatherActTwoPiece.SwanNest])
+        Terrain.RegisterStaticProp(pieces.Volume[HellfeatherActTwoPiece.StakePalisade])
+        Terrain.RegisterStaticProp(pieces.Volume[HellfeatherActTwoPiece.Bookshelf])
+        Terrain.RegisterStaticProp(pieces.Volume[HellfeatherActTwoPiece.RecordShelf])
 
         // Act I natural props: trees, rocks, stone walls, banners, reeds, braziers, gibbets.
         for i : 0; i < 3; i++ {
@@ -179,6 +243,7 @@ HellfeatherSim
         RegisterBreakable(props.Banner, QuaxelDestructibleMaterial.Wood())
         RegisterBreakable(props.Brazier, QuaxelDestructibleMaterial.Stone())
         RegisterBreakable(props.Gibbet, QuaxelDestructibleMaterial.Wood())
+        RegisterBreakable(props.Shrine, QuaxelDestructibleMaterial.Wood())
 
         // Ravenford crates, barrels, stalls, rails and destructible houses/walls.
         RegisterBreakable(Terrain.Town.Volumes.Crate, QuaxelDestructibleMaterial.Wood())
@@ -235,7 +300,6 @@ HellfeatherSim
         RegisterBreakable(Landmarks.ChurchPew, QuaxelDestructibleMaterial.Wood())
 
         // Gameplay-critical landmarks stay indestructible.
-        Terrain.RegisterDestructibleVolume(props.Shrine, QuaxelDestructibleMaterial.Indestructible())
         Terrain.RegisterDestructibleVolume(Terrain.WaypointFire, QuaxelDestructibleMaterial.Indestructible())
         Terrain.RegisterDestructibleVolume(Landmarks.Fireplace, QuaxelDestructibleMaterial.Indestructible())
         Terrain.RegisterDestructibleVolume(Terrain.Town.Church, QuaxelDestructibleMaterial.Indestructible())
@@ -294,5 +358,237 @@ HellfeatherSim
         if volume < 0 { return }
         Terrain.RegisterDestructibleVolume(volume, mat)
         BreakableVolumes += volume
+    }
+}
+
+
+// Four stores along the road, each in plain rope, silver or gilt bindings.
+// The wraps and visible contents are built at the terrain pitch.
+HellfeatherSupplies
+#{
+    #int Creel = 0
+    #int Offering = 1
+    #int CableDrum = 2
+    #int Bobbins = 3
+
+    int Theme(int zone)
+    {
+        if zone == HellfeatherZone.Fenmarch || zone == HellfeatherZone.Croft || zone == HellfeatherZone.FennickWater || zone == HellfeatherZone.Shallows { return Creel }
+        if zone == HellfeatherZone.OrrasHill || zone == HellfeatherZone.HospiceRoad { return Offering }
+        if zone == HellfeatherZone.HobbsMill || zone == HellfeatherZone.Undercroft || zone == HellfeatherZone.UndercroftDeep { return CableDrum }
+        if zone == HellfeatherZone.Cloister || zone == HellfeatherZone.RecordsCellar || zone == HellfeatherZone.SouthWing || zone == HellfeatherZone.SouthWingDeep { return Bobbins }
+        return -1
+    }
+
+    // Alms belong on pilgrimage routes. A site may have one, independent
+    // of its binding tier and the first-break loot roll.
+    #float OfferingGap = 24.0
+
+    int Count(int kind, QuaxelRandom& random)
+    {
+        if kind == Offering { return random.Below(100) < 30 ? 1 | 0 }
+        return 1 + random.Below(3)
+    }
+
+    int Chance(int tier) { return tier == 2 ? 80 | (tier == 1 ? 45 | 18) }
+
+    #int Width = 14
+    #int Variants = 12
+
+    // The shafts sweep outwards from under the folded scarf. Two offset rows
+    // of barbs leave a slit on the trailing edge instead of a solid spike.
+    -Plume(QuaxelWorld& world, int volume, int x, int z, int dx, int dz, int height, int sheen)
+    {
+        for i : 0; i <= height; i++ {
+            int u = x + (int)Math.Round((float)(dx * i) / (float)height)
+            int v = z + (int)Math.Round((float)(dz * i) / (float)height)
+            int y = 6 + i
+            int stem = i < 2 ? 0xb9a77d | (i < height ? 0x58526a | 0x302d46)
+            world.SetVoxel(volume, u, y, v, HellfeatherArt.Rgb(stem))
+            if i == 0 || i == height { continue }
+            int across = dx >= 0 ? 1 | -1
+            world.SetVoxel(volume, u + across, y, v, HellfeatherArt.Rgb(i == height - 1 ? sheen | 0x232035))
+            if i != height - 2 { world.SetVoxel(volume, u, y, v + 1, HellfeatherArt.Rgb(0x191723)) }
+            world.SetVoxel(volume, u, y - 1, v, HellfeatherArt.Rgb(0x242034))
+        }
+    }
+
+    -WeaveCreel(QuaxelWorld& world, int volume, int tier, int binding)
+    {
+        int [8] widths = {88, 98, 116, 128, 138, 142, 128, 154}
+        int [3] scarf = {0x993d29, 0x306975, 0x703053}
+        int [3] hem = {0xd88353, 0x9ed3c9, 0xf3c554}
+        for z : 1...12 | x : 1...12 {
+            int dx = x * 2 - 13
+            int dz = z * 2 - 13
+            int r = dx * dx + dz * dz
+            for y : 0...7 {
+                if r > widths[y] { continue }
+                int grain = HellfeatherArt.Hash(x, y, z) % 17
+                int tone = (x + z + y * 2) % 5 < 3 ? 0x95633b | 0x764624
+                if y == 0 || y == 6 { tone = 0x512d1b }
+                if y == 2 { tone = 0x553826 }
+                if y == 7 { tone = (x + z) % 3 == 0 ? 0xaa7542 | 0xd49d58 }
+                if r <= widths[y] - 50 {
+                    if y == 7 { continue }
+                    tone = y == 6 ? 0x30252a | 0x442d1c
+                }
+                world.SetVoxel(volume, x, y, z, HellfeatherArt.Rgb(HellfeatherArt.Shade(tone, 93 + grain)))
+            }
+        }
+        // Split willow hoops, lashed to the rim on both ends.
+        for side : 0...1 {
+            int x = side == 0 ? 1 | 12
+            int grip = side == 0 ? 0 | 13
+            for z : 4...9 {
+                int y = z == 4 || z == 9 ? 7 | 8
+                world.SetVoxel(volume, grip, y, z, HellfeatherArt.Rgb(y == 7 ? 0x815231 | 0xb9854b))
+                if y == 7 {
+                    HellfeatherArt.Box(world, volume, x, 5, z, x + 1, 9, z + 1, binding)
+                    world.SetVoxel(volume, grip, 8, z, binding)
+                }
+            }
+        }
+        // Overlap the rim with a folded cloth and two uneven loose ends.
+        for x : 4...8 {
+            int fold = x == 5 || x == 8 ? 78 | 112
+            int cloth = HellfeatherArt.Rgb(HellfeatherArt.Shade(scarf[tier], fold))
+            int low = x == 4 || x == 8 ? 5 | (x == 6 ? 4 | 3)
+            for y : low...8 {
+                int color = y == low + 1 ? HellfeatherArt.Rgb(hem[tier]) | cloth
+                world.SetVoxel(volume, x, y, 13, color)
+            }
+            HellfeatherArt.Box(world, volume, x, 7, 9, x + 1, 9, 13, cloth)
+        }
+        HellfeatherArt.Box(world, volume, 5, 6, 13, 8, 8, 14, binding)
+        world.SetVoxel(volume, 6, 7, 13, HellfeatherArt.Rgb(0xffdb89))
+        Plume(world, volume, 5, 6, -3, -3, 5, 0x6d7487)
+        Plume(world, volume, 7, 5, 1, -3, 7, 0x62697c)
+        Plume(world, volume, 8, 7, 3, -1, 5, 0x83929e)
+        Plume(world, volume, 6, 8, -2, 1, 4, 0x635b6d)
+    }
+
+    int Build(QuaxelWorld& world, int kind, int tier)
+    {
+        int volume = world.CreateVolume(Width, Width, Width)
+        if volume < 0 { return -1 }
+        int binding = HellfeatherArt.Rgb(tier == 0 ? 0x9b713a | (tier == 1 ? 0xa6c0cd | 0xe7b34e))
+        if kind == Creel { WeaveCreel(world, volume, tier, binding) }
+        else if kind == Offering { AlmsCoffer(world, volume, tier) }
+        else if kind == CableDrum { MillReel(world, volume, tier, binding) }
+        else { LoomTray(world, volume, tier, binding) }
+        return volume
+    }
+
+    // Turn the visible cloth or latch from +Z to +X. The collider, damage
+    // mask and terrain stamp all derive from this same rotated template.
+    int Turn(QuaxelWorld& world, int model)
+    {
+        if model < 0 { return -1 }
+        int volume = world.CreateVolume(Width, Width, Width)
+        if volume < 0 { return -1 }
+        for x : 0; x < Width; x++ | y : 0; y < Width; y++ | z : 0; z < Width; z++ {
+            int color = world.GetVoxel(model, x, y, z)
+            if color >= 0 { world.SetVoxel(volume, z, y, Width - 1 - x, color) }
+        }
+        return volume
+    }
+
+}
+
+HellfeatherTerrain : QuaxelTerrain
+{
+    // After quest buildings, roads and fires have claimed their space.
+    // Avoid the sanctuary, stair landings and the boss arena.
+    -PlaceSupplies()
+    {
+        if Realm == HellfeatherRealm.OrrasCrossing || HellfeatherRealm.IsInterior(Realm) { return }
+        vec3 [] coffers
+        for site : Layout.Sites {
+            int theme = HellfeatherSupplies.Theme(site.Module)
+            if theme < 0 || site.Index == SpawnSiteIndex || IsThroneSite(site) { continue }
+            if Realm == HellfeatherRealm.Undercroft && site.Index == DeepestSite() { continue }
+            QuaxelRandom random
+            random.Begin(site.Seed ^ (uint)0x3D565233)
+            int count = HellfeatherSupplies.Count(theme, random)
+            if count == 0 { continue }
+            bool offering = theme == HellfeatherSupplies.Offering
+            if offering && site.PortCount == 0 { continue }
+            QuaxelTerrainPlacer offers()
+            for group : 0; group < count; group++ {
+                int roll = random.Below(100)
+                int tier = roll < 7 ? 2 | (roll < 33 ? 1 | 0)
+                int turn = (group + (int)(site.Seed & (uint)1)) % 2
+                int model = Valley.Props.Supplies[turn * HellfeatherSupplies.Variants + theme * 3 + tier]
+                if model < 0 { continue }
+                for n : 0...11 {
+                    float x = 0.0
+                    float z = 0.0
+                    if offering {
+                        // Follow the same road axes as the pilgrims' shrines.
+                        int port = random.Below(site.PortCount)
+                        float along = random.Range(3.5, site.Radius - 3.0)
+                        float side = random.Range(OrrasHill.ShrineOffset, OrrasHill.ShrineOffset + 1.5)
+                        if random.Below(2) == 1 { side = -side }
+                        x = site.PortX[port] * along - site.PortZ[port] * side
+                        z = site.PortZ[port] * along + site.PortX[port] * side
+                        // Neighbouring clearings can bend together. Compare the
+                        // actual world positions, allowing for cell snapping.
+                        vec3 at = WorldPoint(site.X + x, site.Z + z)
+                        bool close = false
+                        for other : coffers {
+                            if Math.Hypot(other.X - at.X, other.Z - at.Z) < HellfeatherSupplies.OfferingGap + QuaxelTerrain.Cell { close = true }
+                        }
+                        if close { continue }
+                    }
+                    else {
+                        float angle = random.Range(0.0, 6.2831853)
+                        float distance = random.Range(3.5, site.Radius - 1.0)
+                        x = Math.Cos(angle) * distance
+                        z = Math.Sin(angle) * distance
+                    }
+                    if !ModuleGroundOpen(site, x, z, 1.1) { continue }
+                    int width = HellfeatherSupplies.Width
+                    offers.OfferProp(group, model, x, z, width / 2, width, QuaxelTerrain.Cell)
+                }
+            }
+            int placed = PlaceOffers(site.Index, offers)
+            if offering && placed > 0 { coffers += PlacementPosition((int)Placements.Len - 1) }
+        }
+    }
+}
+
+HellfeatherSim
+{
+    // A cut into one store spends one roll, including a miss. The server
+    // and offline game use the same authority stream as enemy rewards.
+    -OpenSupplies(QuaxelWorld& world)
+    {
+        for p : Terrain.FirstBreaks {
+            int index = -1
+            for i : 0; i < Terrain.Valley.Props.Supplies.Len; i++ {
+                if Terrain.Valley.Props.Supplies[i] == Terrain.Placements[p].Volume { index = i % HellfeatherSupplies.Variants }
+            }
+            if index < 0 { continue }
+            int tier = index % 3
+            int kind = index / 3
+            QuaxelRandom rolls = Authority.LendRolls()
+            bool found = rolls.Below(100) < HellfeatherSupplies.Chance(tier)
+            int reward = rolls.Below(100)
+            int amount = 2 + tier * 4 + rolls.Below(4 + tier * 3)
+            Authority.KeepRolls(rolls)
+            if !found { continue }
+            vec3 spot = DropSpotAround(Terrain.PlacementPosition(p))
+            long before = Ground.Entries.Len
+            if reward < 45 { Ground.PlaceGold(world, amount, spot) }
+            else if kind == HellfeatherSupplies.Creel { Ground.PlaceFeathers(world, tier + 1, spot) }
+            else {
+                HellfeatherItems item = kind == HellfeatherSupplies.Offering ? HellfeatherItems.HealthPotion | HellfeatherItems.ManaPotion
+                if kind == HellfeatherSupplies.CableDrum { item = HellfeatherItems.BarbedArrows }
+                HellfeatherItemMods empty
+                Ground.PlaceWith(world, item, Authority.Seal(item, empty), spot)
+            }
+            if InCoopInstance && Ground.Entries.Len > before { Ground.Entries[before].IsPublicDrop = true }
+        }
     }
 }

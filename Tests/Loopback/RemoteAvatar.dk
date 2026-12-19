@@ -15,6 +15,14 @@ T{
         T.AreEqual(world.VolumeCount, volumeCount)
         T.AreNotEqual(net.Remotes[0].LowerNode, net.Remotes[1].LowerNode)
         T.AreNotEqual(net.Remotes[0].UpperNode, net.Remotes[1].UpperNode)
+        // The articulated parts share their volumes, just like the torso.
+        // Check a socket on each half so omitting those parts cannot pass.
+        string [] parts = {"Assets/WrenHandRLeatherArmor.qvox", "Assets/WarriorTailLLeatherArmor.qvox"}
+        for path : parts {
+            int shared = net.Remotes[0].Wardrobe.LoadedAs(path)
+            T.IsTrue(shared >= 0)
+            T.AreEqual(net.Remotes[1].Wardrobe.LoadedAs(path), shared)
+        }
         net.DespawnRemoteAvatar(world, (uint32)7)
         T.IsTrue(world.Has(net.Remotes[1].LowerNode, QuaxelComponents.Voxels))
         T.IsTrue(world.Has(net.Remotes[1].UpperNode, QuaxelComponents.Voxels))
@@ -51,6 +59,12 @@ T{
         net.Client.PumpLoopback(link)
 
         int watcher = server.FindPeerSlotByNetId(net.Client.LocalNetId)
+        // The observer and actor are in the same Fenmarch instance. On
+        // private ground the client discards even visible peer snapshots.
+        game.InCoopInstance = true
+        net.PartyState.MemberCount = 2
+        net.PartyState.Members[0].NetId = net.Client.LocalNetId
+        net.PartyState.Members[1].NetId = actor.LocalNetId
         server.SetPeerInterestFilter(watcher, true)
         uint32 [] visible = {actor.LocalNetId}
         server.SetPeerVisibleNetIds(watcher, visible)
@@ -71,6 +85,10 @@ T{
                 T.IsTrue(actor.SendCommand(cmd, link))
             }
             server.PumpLoopback(link)
+            // This loopback server has no movement simulation. Publish a
+            // moving root so the watcher sees actual travel between samples.
+            move.Position = move.Position + move.Velocity * dt
+            T.IsTrue(server.SetPeerMoveState(actor.ClientId, move))
             server.StepTick(link)
             // Lose the first snapshot containing the tap.
             if tick == 3 { link.ServerToClient.Reset() }
@@ -92,6 +110,49 @@ T{
                 T.AreEqual(net.Client.RemoteEntities.TakeRemoteAction(actor.LocalNetId, link.NowSeconds + 0.1), (uint16)0)
             }
         }
+        T.AreEqual(net.Remotes[0].Anim.Drift, 0)
+    }
+
+    RemoteStrideFollowsDrawnTravelAndResetsAcrossWarps()
+    {
+        QuaxelWorld world()
+        HellfeatherOnlineClient* net()
+        vec3 at = vec3(0.0, 0.5, 0.0)
+        vec3 forward = vec3(0.0, 0.0, 1.0)
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        T.AreEqual(net.EnsureRemoteAvatar(world, (uint32)7, at, 0.5), 0)
+        T.IsTrue(net.Remotes[0].Anim.VisualKnown)
+        QuaxelContactScan scan
+        scan.X = -9
+        scan.Z = -9
+        for x : 0...18 | z : 0...18 {
+            scan.Walkable[x][z] = true
+            scan.Height[x][z] = 0.125
+        }
+        net.Remotes[0].ShowStep(world, scan, at, forward, 0.5, 4.0, dt)
+        T.AreEqual(net.Remotes[0].Anim.CurrentSpeed(), 0.0)
+        T.IsTrue(net.Remotes[0].Wardrobe.Inertia.Started)
+        T.IsTrue(net.Remotes[0].Wardrobe.LeftPlant.Rise > 0.0)
+        for tick : 0...19 {
+            world.AdvanceAnimations(dt)
+            net.Remotes[0].Anim.AdvanceParts(world, net.Remotes[0].LowerNode, net.Remotes[0].UpperNode, "remote test", dt)
+            at = at + forward * (4.0 * dt)
+            net.Remotes[0].ShowStep(world, scan, at, forward, 0.5, 4.0, dt)
+            world.UpdateSockets()
+        }
+        T.IsTrue(Math.Abs(net.Remotes[0].Anim.CurrentSpeed() - 4.0) < 0.001)
+        T.AreEqual(world.CurrentClipName(net.Remotes[0].LowerNode), "run")
+        at = at + vec3(4.0 * dt, 0.0, 0.0)
+        net.Remotes[0].ShowStep(world, scan, at, forward, 0.5, 4.0, dt)
+        T.IsTrue(net.Remotes[0].Wardrobe.Inertia.LastVelocity.X > 3.99)
+        net.Remotes[0].ShowStep(world, scan, at, forward, 0.5, 4.0, dt)
+        T.AreEqual(net.Remotes[0].Anim.CurrentSpeed(), 0.0)
+        T.IsTrue(net.Remotes[0].Anim.TriggerAction(world, net.Remotes[0].LowerNode, net.Remotes[0].UpperNode, HellfeatherAction.Attack, forward))
+        at = at + vec3(30.0, 0.0, 0.0)
+        net.Remotes[0].ShowStep(world, scan, at, forward, 0.5, 4.0, dt)
+        T.AreEqual(net.Remotes[0].Anim.CurrentSpeed(), 0.0)
+        T.AreEqual(net.Remotes[0].Wardrobe.LeftPlant.Rise, 0.0)
+        T.AreEqual(world.CurrentClipName(net.Remotes[0].UpperNode), "attack")
         T.AreEqual(net.Remotes[0].Anim.Drift, 0)
     }
 

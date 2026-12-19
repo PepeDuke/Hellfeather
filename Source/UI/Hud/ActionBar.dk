@@ -16,18 +16,16 @@ HellfeatherActionBar
     int UnspentPoints
     // Seconds of play, set by the game, for the P plate's glow while points wait.
     float Clock
-    // Active combo skill, its rhythm (0..3) and spendable stacks (0..3), set by the game.
-    HellfeatherAction ComboSkill
-    int ComboRhythm
-    int ComboStacks
+    HellfeatherCombo ComboState
+    HellfeatherBasic Basic
     // Raven portals she carries, shown on the button beside the bar, and a
     // click on it, for the game to act on.
     int Portals
     int PanelRequest = -1
     bool [5] PanelOpen
     bool Trading
-    // The rune board stays dark until the Tithe-mark wakes it.
-    bool RunesLocked
+    // The Tithe-mark awakens both the rune board and the dedicated dash.
+    bool RunesLocked = true
     bool PortalRequest
     -bool MouseWasDown
     -bool Placed
@@ -53,8 +51,26 @@ HellfeatherActionBar
         if !Placed { return false }
         int x = mouseX / Scale - BarX
         int y = mouseY / Scale - BarY
+        if OverDash(mouseX / Scale, mouseY / Scale) { return true }
         if PanelUnder(mouseX / Scale, mouseY / Scale) >= 0 { return true }
         return x >= HellfeatherActionArt.BodyLeft && y >= 0 && x < HellfeatherActionArt.BodyRight && y < HellfeatherActionArt.BarHeight
+    }
+
+    // The key belongs to the left raven, outside the panel shortcuts.
+    -int DashX
+    -int DashY
+    int HealthRight
+
+    -bool ShowsDash() { return Placed && !RunesLocked }
+
+    AddDashMask(HellfeatherHudMask& mask)
+    {
+        if ShowsDash() { mask.Add(DashX, DashY, HellfeatherActionArt.Icon, HellfeatherActionArt.Icon) }
+    }
+
+    bool OverDash(int pointerX, int pointerY)
+    {
+        return ShowsDash() && pointerX >= DashX && pointerX < DashX + HellfeatherActionArt.Icon && pointerY >= DashY && pointerY < DashY + HellfeatherActionArt.Icon
     }
 
     // The portal button, and its key plate under it, at the right of the action slots.
@@ -68,32 +84,51 @@ HellfeatherActionBar
 
     // Runs once per frame after the overlay is cleared. ClearWidth is how many
     // screen pixels from the left an open panel leaves uncovered, and Blocked
-    // means a panel drawn over the bar takes this click.
+    // means a panel drawn over the bar takes hover and clicks.
     Update(QuaxelUi& ui, int width, int height, int mouseX, int mouseY, bool down, int clearWidth, bool blocked, HellfeatherActionMeans means)
+    {
+        Place(ui, width, height, clearWidth)
+        UpdatePlaced(ui, mouseX, mouseY, down, blocked, means)
+    }
+
+    UpdatePlaced(QuaxelUi& ui, int mouseX, int mouseY, bool down, bool blocked, HellfeatherActionMeans means)
     {
         HellfeatherInventoryArt.EnsurePainted(ui)
         bool pressed = down && !MouseWasDown
         MouseWasDown = down
-        Place(ui, width, height, clearWidth)
-        int pointerX = mouseX / Scale
-        int pointerY = mouseY / Scale
+        int pointerX = blocked ? -1 | mouseX / Scale
+        int pointerY = blocked ? -1 | mouseY / Scale
         if pressed && !blocked { Click(pointerX, pointerY) }
         Draw(ui, pointerX, pointerY, means)
     }
 
     // Centered in the uncovered part of the window when the bar fits there,
     // between a panel on the left and one on the right.
-    -Place(QuaxelUi& ui, int width, int height, int clearWidth)
+    Place(QuaxelUi& ui, int width, int height, int clearWidth)
     {
         Scale = ui.ScaleFor(width, height)
         GridWide = width / Scale
         int clear = clearWidth / Scale
         int left = Math.Max(0, CoveredLeft / Scale)
         int fit = HellfeatherActionArt.BarWidth
-        if clear - left < fit { left = 0 }
-        if clear < fit { clear = GridWide }
+        if clear - left < fit {
+            left = 0
+            clear = GridWide
+        }
         BarX = left + (clear - left - fit) / 2
+        // Both corner frames have the same inset. Windows may cover the bar,
+        // but sliding it into either globe would obscure the controls.
+        int inset = (HealthRight + Scale - 1) / Scale
+        if GridWide >= fit + 2 * inset { BarX = Math.Clamp(BarX, inset, GridWide - inset - fit) }
+        else { BarX = (GridWide - fit) / 2 }
         BarY = Math.Max(0, height / Scale - HellfeatherActionArt.BarHeight - Margin)
+        int size = HellfeatherActionArt.Icon
+        DashX = Math.Max(0, BarX + (HellfeatherActionArt.BodyLeft - size) / 2)
+        DashY = BarY + HellfeatherActionArt.BarHeight - size - 1
+        // All six buffs and afflictions fit in two columns. If a narrow
+        // viewport or panel brings them under the tail, clear the perch.
+        int effectsRight = HealthRight / Scale + 3 + 2 * HellfeatherStatusColumn.Tile + HellfeatherStatusColumn.Gap
+        if DashX < effectsRight + 1 { DashY = Math.Max(0, BarY - 24 - size) }
         RailX = BarX + HellfeatherActionArt.PanelX
         RailY = BarY + HellfeatherActionArt.PanelY
         Placed = true
@@ -104,7 +139,7 @@ HellfeatherActionBar
     {
         HellfeatherAction [] list
         for action : HellfeatherAction {
-            if Slots.Known[action] { list += action }
+            if action != HellfeatherAction.Dash && Slots.Known[action] { list += action }
         }
         return list
     }
@@ -205,6 +240,7 @@ HellfeatherActionBar
         // Over the icons, so a tall icon never hides its key.
         DrawLabels(ui)
         DrawPortal(ui, pointerX, pointerY)
+        if ShowsDash() { DrawDash(ui, pointerX, pointerY) }
         int hovered = PanelUnder(pointerX, pointerY)
         for panel : HellfeatherHudPanel {
             int x = RailX
@@ -239,16 +275,28 @@ HellfeatherActionBar
         ui.OverlayText(x + 18, y + 2, HellfeatherActionArt.PanelKey(HellfeatherHudPanel.Passives), pulse > 0.5 ? (uint)0xFFFFE08A | (uint)0xFFE8C850)
     }
 
-    // Three combo pips inlaid along the bottom edge of a Combo skill's icon.
-    // The active rhythm skill lights amber (bright gold at 3 when empowered);
-    // other Combo skills in the SAME rune category light cyan to show spendable stacks.
+    // Amber builds rhythm. A blue pip previews an early switch bonus.
+    // Gold rims follow the attacks still eligible for a full finisher.
     -DrawComboPips(QuaxelUi& ui, HellfeatherAction action, int iconX, int iconY, int size)
     {
         if !HellfeatherAction.IsCombo(action) || !Slots.Known[action] { return }
-        bool isCurrent = ComboSkill == action
-        bool sameCategory = ComboSkill != HellfeatherAction.None && HellfeatherRunes.ThemeOfAction(action) == HellfeatherRunes.ThemeOfAction(ComboSkill)
-        int lit = isCurrent ? ComboRhythm | (sameCategory ? ComboStacks | 0)
-        uint litColor = isCurrent ? (ComboRhythm >= 3 ? (uint)0xFFFFE066 | (uint)0xFFF08A2A) | (uint)0xFF70E8FF
+        bool current = ComboState.LastSkill == action
+        bool same = ComboState.LastSkill != HellfeatherAction.None && HellfeatherRunes.ThemeOfAction(action) == HellfeatherRunes.ThemeOfAction(ComboState.LastSkill)
+        int lit = current ? ComboState.Rhythm | (same ? ComboState.Stacks | 0)
+        uint litColor = current ? (uint)0xFFF08A2A | (uint)0xFF70E8FF
+        if ComboState.ReadyFor(action) {
+            lit = ComboState.Charges
+            litColor = 0xFFFFDF68
+            float pulse = 0.5 + 0.5 * Math.Sin(Clock * 8.5)
+            uint glow = (uint)(25 + (int)(pulse * 38.0)) << 24 | (uint)0xFFB32A
+            ui.OverlayRect(iconX, iconY, size, size, glow)
+            Outline(ui, iconX, iconY, size, size, pulse > 0.45 ? (uint)0xFFFFE987 | (uint)0xFFD58D22)
+            // The thin line under the pips drains with the switch window.
+            float full = lit == HellfeatherCombo.MaxStacks ? HellfeatherCombo.DecaySeconds | HellfeatherCombo.ChainSeconds
+            int remaining = (int)Math.Ceil((float)size * Math.Clamp(ComboState.Timer / full, 0.0, 1.0))
+            ui.OverlayRect(iconX, iconY + size, size, 1, 0xFF56351B)
+            ui.OverlayRect(iconX, iconY + size, remaining, 1, 0xFFFFF2BA)
+        }
         int pipW = (size - 4) / 3
         int total = pipW * 3 + 2
         int startX = iconX + (size - total) / 2
@@ -289,6 +337,10 @@ HellfeatherActionBar
 
     -Icon(QuaxelUi& ui, int action, int x, int y)
     {
+        if action == HellfeatherAction.Attack {
+            ui.OverlaySprite(x, y, HellfeatherActionArt.BasicX(Basic), HellfeatherActionArt.BasicY(HellfeatherActionArt.Icon), HellfeatherActionArt.Icon, HellfeatherActionArt.Icon)
+            return
+        }
         ui.OverlaySprite(x, y, HellfeatherActionArt.IconX(action), HellfeatherActionArt.IconY(action), HellfeatherActionArt.Icon, HellfeatherActionArt.Icon)
     }
 
@@ -331,12 +383,14 @@ HellfeatherActionBar
                 sourceX = HellfeatherActionArt.KeyIconX(action)
                 sourceY = HellfeatherActionArt.KeyIconY(action)
             }
+            if action == HellfeatherAction.Attack {
+                sourceX = HellfeatherActionArt.BasicX(Basic)
+                sourceY = HellfeatherActionArt.BasicY(size)
+            }
             ui.OverlaySprite(iconX, iconY, sourceX, sourceY, size, size)
             HellfeatherActionKind kind = HellfeatherAction.Get(action)
-            float cooling = Slots.CooldownShare(action)
-            // Cooldown drains from the top down, and an unaffordable action turns red.
-            if cooling > 0.0 { ui.OverlayRect(iconX, iconY, size, (int)Math.Ceil(cooling * (float)size), 0xB0000000) }
-            else if !Slots.Ready(action, means) { ui.OverlayRect(iconX, iconY, size, size, 0x80A01010) }
+            bool cooling = DrawCooldown(ui, action, iconX, iconY, size)
+            if !cooling && !Slots.Ready(action, means) { ui.OverlayRect(iconX, iconY, size, size, 0x80A01010) }
             if kind.Item != HellfeatherItems.None {
                 string count = QuaxelUi.FormatInt(HellfeatherAction.RemainingCasts(action, means))
                 Shadowed(ui, iconX + size - (int)Length(count) * 6, iconY + size - 8, count, 0xFFE8E0D0)
@@ -345,6 +399,23 @@ HellfeatherActionBar
         }
         if slot == Picking { Outline(ui, x, y, width, height, 0xFFE8B070) }
         else if Picking < 0 && SlotUnder(pointerX, pointerY) == slot { ui.OverlayRect(x, y, width, height, 0x30FFFFFF) }
+    }
+
+    // Both the action slots and Dash shade only the remaining portion of the icon.
+    -bool DrawCooldown(QuaxelUi& ui, HellfeatherAction action, int x, int y, int size)
+    {
+        float remaining = Slots.CooldownShare(action)
+        if remaining <= 0.0 { return false }
+        ui.OverlayRect(x, y, size, (int)Math.Ceil(remaining * (float)size), 0xB0000000)
+        return true
+    }
+
+    -DrawDash(QuaxelUi& ui, int pointerX, int pointerY)
+    {
+        int size = HellfeatherActionArt.Icon
+        Icon(ui, HellfeatherAction.Dash, DashX, DashY)
+        DrawCooldown(ui, HellfeatherAction.Dash, DashX, DashY, size)
+        if Picking < 0 && OverDash(pointerX, pointerY) { ui.OverlayRect(DashX, DashY, size, size, 0x20FFFFFF) }
     }
 
     -DrawPortal(QuaxelUi& ui, int pointerX, int pointerY)
@@ -391,6 +462,12 @@ HellfeatherActionBar
 
     -DrawTooltip(QuaxelUi& ui, int pointerX, int pointerY, HellfeatherActionMeans means)
     {
+        if Picking < 0 && OverDash(pointerX, pointerY) {
+            HellfeatherActionKind dash = HellfeatherAction.Get(HellfeatherAction.Dash)
+            string title = dash.Name + "   " + QuaxelUi.FormatInt((int)dash.Cooldown) + "s cooldown   0 mana"
+            Tooltip(ui, pointerX, pointerY, title, dash.Detail, 0xFFE8B070)
+            return
+        }
         int panel = PanelUnder(pointerX, pointerY)
         if Picking < 0 && panel >= 0 {
             string hint = "Shortcut  " + HellfeatherActionArt.PanelKey(panel)
@@ -412,6 +489,11 @@ HellfeatherActionBar
         }
         if action < 0 { return }
         HellfeatherActionKind kind = HellfeatherAction.Get((HellfeatherAction)action)
+        if action == HellfeatherAction.Attack { kind = HellfeatherBasic.Describe(Basic) }
+        if ComboState.ReadyFor((HellfeatherAction)action) {
+            kind.Detail = HellfeatherCombo.FinisherHint((HellfeatherAction)action)
+            kind.Name = kind.Name + "   " + QuaxelUi.FormatInt(ComboState.Charges) + " / 3"
+        }
         string detail = kind.Detail
         if !Slots.Known[action] && kind.Agility { detail = "Socket its rune: R" }
         else if kind.NeedsShield && !means.HasShield { detail = "Equip a shield  " + kind.Detail }

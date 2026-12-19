@@ -1,0 +1,113 @@
+// Leave Quaxel's 54-byte Fireball unchanged. Other projectiles add one
+// game-specific byte, keeping both ammo and penetration on remote clients.
+HellfeatherMissile
+#{
+    #int Fireball = 0
+    #int Ember = 1
+    #int Shard = 2
+    #int Arrow = 3
+    #int Pierce = 8
+
+    HellfeatherItems Ammo(int variant)
+    {
+        int key = (variant & 7) - Arrow
+        if key == 1 { return HellfeatherItems.FireArrows }
+        if key == 2 { return HellfeatherItems.FrostArrows }
+        if key == 3 { return HellfeatherItems.BarbedArrows }
+        if key == 4 { return HellfeatherItems.BoneArrows }
+        return HellfeatherItems.None
+    }
+
+    bool Encode(QuaxelProjectileSpawnEvent ev, int variant, uint8 [256]& data, int& count)
+    {
+        if !QuaxelCoopCodec.EncodeProjectileSpawn(ev, data, count) { return false }
+        if variant != Fireball {
+            data[count] = (uint8)variant
+            count++
+        }
+        return true
+    }
+
+    bool Decode(uint8 [256]& data, int count, QuaxelProjectileSpawnEvent& ev, int& variant)
+    {
+        variant = Fireball
+        if count == 55 {
+            variant = (int)data[54]
+            if variant > 15 || (variant >= Pierce && variant < Pierce + Arrow) { return false }
+            count--
+        }
+        return QuaxelCoopCodec.DecodeProjectileSpawn(data, count, ev)
+    }
+}
+T{
+    PartyMissilesPreserveTheArrowAndPierceFlag()
+    {
+        uint8 [256] buf
+        int count = 0
+        QuaxelProjectileSpawnEvent shot
+        int variant = 0
+        T.IsTrue(HellfeatherMissile.Encode(shot, 0, buf, count))
+        T.AreEqual(count, 54)
+        T.IsTrue(HellfeatherMissile.Decode(buf, count, shot, variant))
+        T.AreEqual(variant, 0)
+        for item : HellfeatherItems {
+            if !HellfeatherItems.IsArrow(item) { continue }
+            int tag = HellfeatherMissile.Pierce + HellfeatherMissile.Arrow + HellfeatherArrows.ModelKey(item)
+            T.IsTrue(HellfeatherMissile.Encode(shot, tag, buf, count))
+            T.AreEqual(count, 55)
+            T.IsTrue(HellfeatherMissile.Decode(buf, count, shot, variant))
+            T.AreEqual(variant, tag)
+            T.AreEqual(HellfeatherMissile.Ammo(variant), item)
+        }
+    }
+
+    PartyMissilesKeepTheBasePacketAndIdentifyEveryVariant()
+    {
+        QuaxelProjectileSpawnEvent ev
+        ev.OwnerNetId = (uint32)22
+        ev.ProjectileNetId = (uint32)45005
+        ev.Direction = vec3(0.0, 0.0, 1.0)
+        ev.Radius = 0.45
+        ev.Speed = 18.0
+        ev.MaxRange = 14.0
+        ev.Damage = 45
+        uint8 [256] buf
+        int len = 0
+        QuaxelProjectileSpawnEvent read
+        int variant = 0
+        for v : 0; v <= 15; v++ {
+            if v >= 8 && v < 11 { continue }
+            T.IsTrue(HellfeatherMissile.Encode(ev, v, buf, len))
+            T.AreEqual(len, v == 0 ? 54 | 55)
+            T.IsTrue(HellfeatherMissile.Decode(buf, len, read, variant))
+            T.AreEqual(variant, v)
+            T.AreEqual(read.Damage, ev.Damage)
+            T.AreEqual(read.OwnerNetId, ev.OwnerNetId)
+        }
+        buf[54] = (uint8)8
+        T.IsFalse(HellfeatherMissile.Decode(buf, len, read, variant))
+    }
+}
+
+HellfeatherSim
+{
+    int ShowPartyMissile(QuaxelWorld& world, vec3 at, vec3 dir, int variant, bool lance, int& trail)
+    {
+        if variant == HellfeatherMissile.Fireball { return ShowFireball(world, at, dir, trail) }
+        if !MakesNodes() { return 0 }
+        bool wand = variant == HellfeatherMissile.Ember || variant == HellfeatherMissile.Shard
+        bool bone = variant == HellfeatherMissile.Shard
+        ammo : HellfeatherMissile.Ammo(variant)
+        if wand { ammo = bone ? HellfeatherItems.FrostArrows | HellfeatherItems.FireArrows }
+        if lance || ammo != HellfeatherItems.None { trail = ShowEffect(world, HellfeatherArrows.Trail(ammo, lance), at, dir * -1.0) }
+        int volume = wand ? WandModel(world, bone) | ArrowModel(world, ammo)
+        pose : QuaxelTransform.Make(at, vec3(0.06, 0.06, 0.06))
+        pose.FacingX = dir.X
+        pose.FacingZ = dir.Z
+        int node = world.CreateNode()
+        world.AttachTransform(node, pose)
+        world.SetCatchesEffects(node, false)
+        if volume >= 0 { world.AttachVoxels(node, volume) }
+        return node
+    }
+}

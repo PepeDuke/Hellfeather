@@ -30,6 +30,8 @@ EnemyController
     float Cooldown
     int Health
     int MaxHealth
+    // Home remains the authored respawn point. A streamed survivor rests at Place.
+    bool Suspended
     vec3 Home
     float RespawnTimer
     bool Respawns
@@ -524,6 +526,7 @@ HellfeatherSim
             float angle = random.Range(0.0, 6.2831853)
             float distance = limit * Math.Sqrt(random.Unit())
             vec3 spot = Terrain.WorldPoint(site.X + Math.Cos(angle) * distance, site.Z + Math.Sin(angle) * distance)
+            if !ClearOfStairs(spot.X, spot.Z, 8.0) { continue }
             bool clear = true
             for i : firstHere; i < Spawner.Encounters.Len; i++ {
                 if Math.Hypot(Spawner.Encounters[i].Center.X - spot.X, Spawner.Encounters[i].Center.Z - spot.Z) < Spawner.Table.Rules.GroupSpacing { clear = false }
@@ -557,64 +560,94 @@ HellfeatherSim
         }
     }
 
-    // Wakes the groups near the player and puts distant ones back to sleep.
-    // Returns false on a failed world call.
+    // First contact wakes the whole pack. After pursuit its members can be
+    // several chunks apart. A returning player finds each survivor where it
+    // stopped, even if its old group centre is no longer resident.
     bool UpdateSpawns(QuaxelWorld& world, vec3 player)
     {
         if !EnemiesRunHere() { return true }
-        for i : 0; i < Spawner.Encounters.Len; i++ {
-            float distance = Math.Hypot(Spawner.Encounters[i].Center.X - player.X, Spawner.Encounters[i].Center.Z - player.Z)
-            if !Spawner.Encounters[i].Awake {
-                if distance <= Spawner.Table.Rules.WakeRadius && GroundReady(i) {
-                    if !WakeEncounter(world, i) { return false }
-                    Spawner.Encounters[i].Awake = true
-                }
-            } else if distance > Spawner.Table.Rules.SleepRadius && AllBeyond(world, i, player) {
-                SleepEncounter(world, i)
+        for e : 0; e < Spawner.Encounters.Len; e++ {
+            int first = Spawner.Encounters[e].First
+            int last = first + Spawner.Encounters[e].Count
+            vec3 center = Spawner.Encounters[e].Center
+            bool near = Math.Hypot(center.X - player.X, center.Z - player.Z) <= Spawner.Table.Rules.WakeRadius
+            if !Spawner.Encounters[e].Awake && near && GroundReady(e) {
+                if !WakeEncounter(world, e) { return false }
+                Spawner.Encounters[e].Awake = true
             }
+            bool any = false
+            for i : first; i < last; i++ {
+                if !Enemies[i].Awake && !Enemies[i].Suspended { continue }
+                vec3 at = Enemies[i].Place.Position
+                float distance = Math.Hypot(at.X - player.X, at.Z - player.Z)
+                if Enemies[i].Awake && distance > Spawner.Table.Rules.SleepRadius {
+                    DropEnemyNodes(world, i)
+                    RestEnemy(i)
+                }
+                if Enemies[i].Suspended && distance <= Spawner.Table.Rules.WakeRadius && EnemyGroundReady(i) {
+                    if !ResumeEnemy(world, i) { return false }
+                }
+                if Enemies[i].Awake { any = true }
+            }
+            Spawner.Encounters[e].Awake = any || (near && Spawner.Encounters[e].Awake)
         }
         return true
     }
 
-    // True when every column the group might stand on has been generated.
+    -bool EnemyGroundReady(int i)
+    {
+        bool held = Enemies[i].Suspended
+        float reach = Enemies[i].Radius + (held ? 0.0 | (float)HellfeatherEnemySpawner.SearchRings * HellfeatherEnemySpawner.SearchStep)
+        vec3 at = held ? Enemies[i].Place.Position | Enemies[i].Home
+        for dx : 0...1 | dz : 0...1 {
+            int column = Terrain.ColumnAt(at.X + (dx == 0 ? -reach | reach))
+            int row = Terrain.ColumnAt(at.Z + (dz == 0 ? -reach | reach))
+            if Terrain.ColumnKind(column, row) == QuaxelTerrainKind.Unloaded { return false }
+        }
+        return true
+    }
+
     -bool GroundReady(int encounter)
     {
         int first = Spawner.Encounters[encounter].First
         for i : first; i < first + Spawner.Encounters[encounter].Count; i++ {
-            float reach = Enemies[i].Radius + (float)HellfeatherEnemySpawner.SearchRings * HellfeatherEnemySpawner.SearchStep
-            float x = Enemies[i].Home.X
-            float z = Enemies[i].Home.Z
-            if Terrain.ColumnKind(Terrain.ColumnAt(x - reach), Terrain.ColumnAt(z - reach)) == QuaxelTerrainKind.Unloaded { return false }
-            if Terrain.ColumnKind(Terrain.ColumnAt(x + reach), Terrain.ColumnAt(z - reach)) == QuaxelTerrainKind.Unloaded { return false }
-            if Terrain.ColumnKind(Terrain.ColumnAt(x - reach), Terrain.ColumnAt(z + reach)) == QuaxelTerrainKind.Unloaded { return false }
-            if Terrain.ColumnKind(Terrain.ColumnAt(x + reach), Terrain.ColumnAt(z + reach)) == QuaxelTerrainKind.Unloaded { return false }
+            if Enemies[i].Awake || Enemies[i].Suspended || Enemies[i].Health <= 0 { continue }
+            if !EnemyGroundReady(i) { return false }
         }
         return true
     }
 
-    -bool AllBeyond(QuaxelWorld& world, int encounter, vec3 player)
+    -bool ResumeEnemy(QuaxelWorld& world, int i)
     {
-        int first = Spawner.Encounters[encounter].First
-        for i : first; i < first + Spawner.Encounters[encounter].Count; i++ {
-            if !Enemies[i].Awake { continue }
-            vec3 position = Enemies[i].Place.Position
-            if Math.Hypot(position.X - player.X, position.Z - player.Z) <= Spawner.Table.Rules.SleepRadius { return false }
-        }
+        vec3 facing = Enemies[i].Facing
+        QuaxelAnimator pose = Enemies[i].Pose
+        if !ShowEnemy(world, i, true) { return false }
+        FaceEnemy(world, i, facing)
+        KeepEnemyPose(world, i, pose)
+        Enemies[i].Suspended = false
         return true
+    }
+
+    -bool ClearOfStairs(float x, float z, float clearance)
+    {
+        if Terrain.Realm != HellfeatherRealm.Undercroft && Terrain.Realm != HellfeatherRealm.UndercroftDeep { return true }
+        vec3 up = HellfeatherRealm.Landing(Terrain.Realm) + vec3(0.0, 0.0, -2.0)
+        if Math.Hypot(x - up.X, z - up.Z) < clearance { return false }
+        return Terrain.Realm != HellfeatherRealm.Undercroft || Math.Hypot(x - StairsDown.X, z - StairsDown.Z) >= clearance
     }
 
     // Moves a spot to the nearest open ground, working outward in rings. A rolled
     // spot can land on a rock, a building or the river. False if nothing is open.
     -bool FindOpenSpot(float& x, float& z, float radius)
     {
-        if !Terrain.CircleBlocked(x, z, radius) { return true }
+        if ClearOfStairs(x, z, radius + 6.0) && !Terrain.CircleBlocked(x, z, radius) { return true }
         for ring : 1; ring <= HellfeatherEnemySpawner.SearchRings; ring++ {
             float distance = (float)ring * HellfeatherEnemySpawner.SearchStep
             for step : 0; step < 12; step++ {
                 float angle = (float)step * 0.5235988
                 float tryX = x + Math.Cos(angle) * distance
                 float tryZ = z + Math.Sin(angle) * distance
-                if !Terrain.CircleBlocked(tryX, tryZ, radius) {
+                if ClearOfStairs(tryX, tryZ, radius + 6.0) && !Terrain.CircleBlocked(tryX, tryZ, radius) {
                     x = tryX
                     z = tryZ
                     return true
@@ -628,7 +661,7 @@ HellfeatherSim
     {
         int first = Spawner.Encounters[encounter].First
         for i : first; i < first + Spawner.Encounters[encounter].Count; i++ {
-            if Enemies[i].Health <= 0 { continue }
+            if Enemies[i].Awake || Enemies[i].Suspended || Enemies[i].Health <= 0 { continue }
             float x = Enemies[i].Home.X
             float z = Enemies[i].Home.Z
             float radius = Enemies[i].Radius
@@ -678,10 +711,6 @@ HellfeatherSim
         return true
     }
 
-    // The terrain let go of the ground under an awake enemy and its node with
-    // it. The enemy rests as SleepEncounter leaves it, and its encounter
-    // sleeps once none of it is awake, to wake again when she comes near.
-    // False if no enemy had that node.
     // Wakes enemy i as WakeEncounter does, with no nodes: its clock and
     // facing as a drawn one's, and the terrain holding it by key.
     -WakeEnemyUnseen(QuaxelWorld& world, int i, bool grounded)
@@ -707,7 +736,10 @@ HellfeatherSim
     // lets go of its key. The caller puts it to rest.
     -DropEnemyNodes(QuaxelWorld& world, int i)
     {
-        if Enemies[i].Node != 0 { world.DestroyNode(Enemies[i].Node) }
+        if Enemies[i].Node != 0 {
+            if Enemies[i].Grounded { Terrain.Disown(world, Enemies[i].Node) }
+            world.DestroyNode(Enemies[i].Node)
+        }
         else if Enemies[i].Grounded { Terrain.Release(Enemies[i].Key) }
     }
 
@@ -750,37 +782,14 @@ HellfeatherSim
         return false
     }
 
-    // An enemy with no node any more: survivors healed, back at their spots
-    // on the next visit.
+    // Only the render/key lease expires. Keep health, attack clock, facing,
+    // pose, transform and loot history until the world itself is discarded.
     -RestEnemy(int i)
     {
         Enemies[i].Node = 0
         Enemies[i].VisualNode = 0
         Enemies[i].Awake = false
         Enemies[i].Grounded = false
-        if Enemies[i].Health > 0 || Enemies[i].Respawns { Enemies[i].Health = Enemies[i].MaxHealth }
-        Enemies[i].Cooldown = 0.0
-        Enemies[i].RespawnTimer = 0.0
-        if Enemies[i].Move == HellfeatherMove.Brood {
-            NextPhase(i, 0)
-            Enemies[i].Strikes = 0
-            Enemies[i].Moulted = false
-            Enemies[i].Stagger = 0.0
-        }
-        Enemies[i].PeckLanded = false
-    }
-
-    // Removes the nodes. Survivors are healed and back at their spots on the next
-    // visit. The encounter is asleep after, so it wakes again when she comes near;
-    // one left marked awake with no nodes would never show again.
-    -SleepEncounter(QuaxelWorld& world, int encounter)
-    {
-        Spawner.Encounters[encounter].Awake = false
-        int first = Spawner.Encounters[encounter].First
-        for i : first; i < first + Spawner.Encounters[encounter].Count; i++ {
-            if !Enemies[i].Awake { continue }
-            DropEnemyNodes(world, i)
-            RestEnemy(i)
-        }
+        Enemies[i].Suspended = Enemies[i].Health > 0 || Enemies[i].Respawns
     }
 }

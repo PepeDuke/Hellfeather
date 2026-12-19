@@ -115,7 +115,12 @@ HellfeatherCommandBuilder
         cmd.Buttons = buttons
 
         uint16 newPresses = (uint16)(buttons & (uint16)(~PreviousButtons))
-        if newPresses != (uint16)0 {
+        // The selector for a multiplexed ability is a value, not separate
+        // rising edges. A switch may clear bits without setting any new ones.
+        uint16 selectors = (uint16)((int)QuaxelCommandButtons.Ability4 | (int)QuaxelCommandButtons.Primary)
+        uint16 commandBits = (uint16)(selectors | (uint16)(15 << 3))
+        bool changed = (buttons & commandBits) != (uint16)0 && (buttons & commandBits) != (PreviousButtons & commandBits) && ((buttons | PreviousButtons) & selectors) != (uint16)0
+        if changed || newPresses != (uint16)0 {
             ActionSeq++
         }
         PreviousButtons = buttons
@@ -125,6 +130,27 @@ HellfeatherCommandBuilder
     }
 }
 #{
+    // Only the remote rig uses the family in the primary cue. Damage and
+    // ammo always come from the server's own copy of the equipped weapon.
+    uint16 ArmedButtons(HellfeatherAction action, HellfeatherItems weapon)
+    {
+        if action != HellfeatherAction.Attack { return ButtonsForAction(action) }
+        basic : HellfeatherBasic.Of(weapon)
+        return (uint16)((int)QuaxelCommandButtons.Primary | (basic.Value << 3))
+    }
+
+    HellfeatherItems CueWeapon(QuaxelPlayerCommand cue)
+    {
+        int basic = ((int)cue.Buttons >> 3) & 7
+        if basic == HellfeatherBasic.Slash.Value { return HellfeatherItems.ShortSword }
+        if basic == HellfeatherBasic.Crush.Value { return HellfeatherItems.FlangedMace }
+        if basic == HellfeatherBasic.Jab.Value { return HellfeatherItems.None }
+        if basic == HellfeatherBasic.Shoot.Value { return HellfeatherItems.HuntingBow }
+        if basic == HellfeatherBasic.Ember.Value { return HellfeatherItems.EmberWand }
+        if basic == HellfeatherBasic.Shard.Value { return HellfeatherItems.BoneWand }
+        return HellfeatherItems.HandAxe
+    }
+
     uint16 ButtonsForAction(HellfeatherAction action)
     {
         // Potions already go as reliable UseAction messages. Sending Ability4
@@ -136,8 +162,37 @@ HellfeatherCommandBuilder
         if action == HellfeatherAction.Thrust { return (uint16)QuaxelCommandButtons.Ability1 }
         if action == HellfeatherAction.WarCry { return (uint16)QuaxelCommandButtons.Ability2 }
         if action == HellfeatherAction.ShieldWall { return (uint16)QuaxelCommandButtons.Ability3 }
-        if action != HellfeatherAction.None { return (uint16)QuaxelCommandButtons.Ability4 }
+        // Commands carry 16 bits but the snapshot animation cue has only
+        // eight. When Ability4 is set, bits 3..6 hold a selector rather than
+        // individual buttons. A bare Ability4 still means Fireball.
+        if action == HellfeatherAction.Fireball { return (uint16)QuaxelCommandButtons.Ability4 }
+        if action >= HellfeatherAction.SummonSkeleton && action <= HellfeatherAction.Volley {
+            int selector = 1 + action.Value - HellfeatherAction.SummonSkeleton.Value
+            return (uint16)((int)QuaxelCommandButtons.Ability4 | (selector << 3))
+        }
         return (uint16)0
+    }
+
+    HellfeatherAction ExtendedAction(QuaxelPlayerCommand cmd)
+    {
+        if !cmd.HasButton(QuaxelCommandButtons.Ability4) { return HellfeatherAction.None }
+        int selector = ((int)cmd.Buttons >> 3) & 15
+        if selector == 0 { return HellfeatherAction.Fireball }
+        int value = HellfeatherAction.SummonSkeleton.Value + selector - 1
+        if value > HellfeatherAction.Volley.Value { return HellfeatherAction.None }
+        return (HellfeatherAction)value
+    }
+
+    // Only spells targeting a spot need a cursor distance as well as a yaw.
+    float AimMeters(HellfeatherAction action, HellfeatherIntent intent)
+    {
+        if action == HellfeatherAction.Fireball { return 12.0 }
+        if action == HellfeatherAction.SummonSkeleton {
+            return intent.HasCursorGround ? intent.CursorGround.Length() | 0.0
+        }
+        if action != HellfeatherAction.CrowStrike && action != HellfeatherAction.Volley { return 0.0 }
+        if intent.HasCursorGround { return Math.Max(0.06, intent.CursorGround.Length()) }
+        return action == HellfeatherAction.CrowStrike ? 2.5 | HellfeatherRunes.VolleyReach
     }
 
     vec3 AimDirectionFromYaw(uint16 encodedYaw)
@@ -161,7 +216,8 @@ HellfeatherSim
         PlacePlayer(world, transform)
 
         Controllers[controllerIdx].Speed = res.Next.MaxSpeed
-        Controllers[controllerIdx].Anim.Velocity = res.Next.Velocity
+        Controllers[controllerIdx].Anim.TakeMotion(res.Next)
+        Controllers[controllerIdx].Anim.NoteTravel(res.Next.Position - res.BeforePosition, res.RejectedTravel, deltaSeconds)
         if res.PivotStarted {
             Controllers[controllerIdx].Anim.TurnClip = "turn_180"
             Controllers[controllerIdx].Anim.TurnCooldown = 0.35
@@ -178,7 +234,7 @@ HellfeatherSim
                 if !Enemies[i].Awake || Enemies[i].Health <= 0 || ThrustAlreadyHit(i) { continue }
                 if GroundDistance(res.Next.Position, Enemies[i].Place.Position) <= Enemies[i].Radius + 1.15 {
                     ThrustHit += i
-                    DamageEnemyDirect(world, i, res.Next.Position, ThrustLineDamage, stats.FireDamage, stats.ColdDamage, stats.LightningDamage, false)
+                    RuneHit(world, HellfeatherAction.Thrust, i, res.Next.Position, ThrustLineDamage, stats.FireDamage, stats.ColdDamage, stats.LightningDamage, false)
                 }
             }
             EndRolls()
@@ -217,8 +273,8 @@ HellfeatherSim
         state.ThrustSpeed = HellfeatherRunes.ThrustSpeed
         state.PlayerRadius = PlayerRadius()
         state.Held = PlayerHeld() || InCloseUp()
-        state.PivotBraking = Controllers[controllerIdx].Anim.TurnClip == "turn_180"
-        state.TurnCooldown = Controllers[controllerIdx].Anim.TurnCooldown
+        state.PivotBraking = Controllers[controllerIdx].Anim.PivotBraking
+        state.TurnCooldown = Controllers[controllerIdx].Anim.PivotCooldown
         if state.ThrustSeconds > 0.0 { state.Mode = HellfeatherMoveMode.Thrust }
         else if state.DashSeconds > 0.0 { state.Mode = HellfeatherMoveMode.Dash }
         else { state.Mode = HellfeatherMoveMode.Normal }

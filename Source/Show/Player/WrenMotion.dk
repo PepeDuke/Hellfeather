@@ -1,0 +1,213 @@
+// The cloth is already animated with the hips. Add a small inertial response
+// to the actual motion of the body, even when braking or turning in place.
+HellfeatherWrenInertia
+{
+    QuaxelPoseSpring LeftHem
+    QuaxelPoseSpring RightHem
+    QuaxelPoseSpring Roll
+    QuaxelPoseSpring HemRoll
+    QuaxelPoseSpring Strap
+    QuaxelPoseSpring Wrap
+    vec3 LastVelocity
+    vec3 LastFacing
+    vec3 LastHips
+    float LastHeight
+    float Vertical
+    bool Started
+
+    Step(QuaxelWorld& world, int upper, int left, int right, int quiver, int wrap, vec3 velocity, vec3 facing, vec3 hips, float dt)
+    {
+        mat4 socket = mat4.Identity()
+        if !world.GetSocketMatrix(upper, "wrap", socket) { return }
+        float height = socket[3].Y
+        if !Started {
+            LastHeight = height
+            LastVelocity = velocity
+            LastFacing = facing
+            LastHips = hips
+            Started = true
+        }
+        float yaw = Math.Clamp(QuaxelAngle.SignedAngleXZ(LastFacing, facing) / dt, -8.0, 8.0)
+        vec3 acceleration = (velocity - LastVelocity) / dt
+        float start = Math.Clamp(acceleration.Dot(facing), -30.0, 30.0)
+        float side = Math.Clamp(acceleration.Dot(QuaxelAngle.LeftOfXZ(facing)), -30.0, 30.0)
+        float hipTurn = Math.Clamp(QuaxelAngle.SignedAngleXZ(LastHips, hips) / dt, -8.0, 8.0)
+        vec3 across = QuaxelAngle.LeftOfXZ(hips)
+        float hipStart = Math.Clamp(acceleration.Dot(hips), -30.0, 30.0)
+        float hipSide = Math.Clamp(acceleration.Dot(across), -30.0, 30.0)
+        // The socket follows both the authored torso and the terrain. Filter
+        // stepped frames before adding their momentum to the springs.
+        float vertical = QuaxelAngle.Damp(Vertical, Math.Clamp((height - LastHeight) / dt, -3.0, 3.0), 19.0, dt)
+        float impulse = Math.Clamp(vertical - Vertical, -0.8, 0.8)
+        Wrap.Velocity -= impulse * 8.0
+        Strap.Velocity -= impulse * 1.7
+        LeftHem.Velocity += impulse * 1.4
+        RightHem.Velocity += impulse * 1.25
+        Vertical = vertical
+        LastHeight = height
+        LastVelocity = velocity
+        LastFacing = facing
+        LastHips = hips
+
+        // The tails hang from the belt. A retreat pushes them forward
+        // slightly and a side step sweeps them away from the lead foot.
+        // The quiver and wrap follow the shoulders independently.
+        float trail = Math.Clamp(velocity.Dot(hips), -2.0, 6.0) * 0.028 + hipStart * 0.004
+        float drift = Math.Clamp(velocity.Dot(across), -4.0, 4.0)
+        float hem = HemRoll.Step(-drift * 0.016 - hipSide * 0.003 - hipTurn * 0.012, 16.0, 0.67, 0.165, dt)
+        float l = LeftHem.Step(trail + hipTurn * 0.012, 15.0, 0.53, 0.28, dt)
+        float r = RightHem.Step(trail - hipTurn * 0.012, 16.5, 0.55, 0.28, dt)
+        if left > 0 { world.SetSocketRotation(left, quat.FromEuler(l, 0.0, hem)) }
+        if right > 0 { world.SetSocketRotation(right, quat.FromEuler(r, 0.0, hem)) }
+        float sway = Roll.Step(-side * 0.003 - yaw * 0.012, 16.0, 0.67, 0.165, dt)
+        float lag = Strap.Step(start * 0.003, 21.0, 0.62, 0.12, dt)
+        if quiver > 0 { world.SetSocketRotation(quiver, quat.FromEuler(lag, -sway * 0.45, sway * 0.7)) }
+
+        // Soft tissue under the fitted linen moves as a supported unit.
+        // Displacement is in voxels. Rigid armour never takes this offset.
+        float shift = Wrap.Step(-start * 0.003, 27.0, 0.55, 0.46, dt)
+        if wrap > 0 {
+            world.SetSocketOffset(wrap, vec3(sway * 0.7, shift, -shift * 0.18), quat.FromEuler(-shift * 0.028, 0.0, 0.0))
+        }
+    }
+}
+
+HellfeatherWardrobe
+{
+    HellfeatherHandContact LeftContact
+    HellfeatherHandContact RightContact
+    HellfeatherFootPlant LeftPlant
+    HellfeatherFootPlant RightPlant
+    -HellfeatherArmStride LeftSwing
+    -HellfeatherArmStride RightSwing
+    HellfeatherWrenInertia Inertia
+    -vec3 LastPlace
+
+    -ClearLeg(QuaxelWorld& world, HellfeatherWrenSide links, int boot)
+    {
+        HellfeatherLinkPose.Clear(world, links.Thigh)
+        HellfeatherLinkPose.Clear(world, links.Shin)
+        HellfeatherLinkPose.Clear(world, links.Foot)
+        HellfeatherLinkPose.Clear(world, boot)
+        HellfeatherLinkPose.Clear(world, links.Tail)
+    }
+
+    ClearArmStride(QuaxelWorld& world)
+    {
+        LeftSwing.Clear(world, LeftLinks, GloveLNode, HellfeatherItems.IsQuiver(OffHand) ? 0 | OffHandNode)
+        RightSwing.Clear(world, RightLinks, GloveRNode, MainHandNode)
+    }
+
+    -ClearMotion(QuaxelWorld& world)
+    {
+        LeftContact.Release(world, LeftLinks, GloveLNode)
+        RightContact.Release(world, RightLinks, GloveRNode)
+        ClearArmStride(world)
+        ClearLeg(world, LeftLinks, BootLNode)
+        ClearLeg(world, RightLinks, BootRNode)
+        if HellfeatherItems.IsQuiver(OffHand) { HellfeatherLinkPose.Clear(world, OffHandNode) }
+        HellfeatherLinkPose.Clear(world, WrapNode)
+        LeftPlant = HellfeatherFootPlant()
+        RightPlant = HellfeatherFootPlant()
+        Inertia = HellfeatherWrenInertia()
+    }
+
+    Pose(QuaxelWorld& world, QuaxelContactScan& scan, int lower, vec3 feet, vec3 velocity, vec3 facing, bool standing, bool busy, float dt)
+    {
+        if !Dressed || !MakesNodes || lower == 0 || !world.Exists(UpperNode) || !world.Exists(lower) || dt <= 0.0 { return }
+        if Inertia.Started && (!standing || (feet - LastPlace).Length() > 0.95) { ClearMotion(world) }
+        if !standing { return }
+        LastPlace = feet
+        int quiver = HellfeatherItems.IsQuiver(OffHand) ? OffHandNode | 0
+        vec3 hips = Math.Normalize(vec3(world.ModelMatrix(lower) * vec4(0.0, 0.0, 1.0, 0.0)))
+        Inertia.Step(world, UpperNode, LeftLinks.Tail, RightLinks.Tail, quiver, WrapNode, velocity, facing, hips, dt)
+        LeftPlant.Plant(world, scan, lower, LeftLinks, BootLNode, true, feet.Y, dt, velocity)
+        RightPlant.Plant(world, scan, lower, RightLinks, BootRNode, false, feet.Y, dt, velocity)
+        // A shield occupies the left hand. A quiver leaves it free.
+        bool freeLeft = !busy && (OffHandNode == 0 || quiver > 0)
+        bool freeRight = !busy && MainHandNode == 0
+        bool nearby = scan.Obstacles
+        if freeLeft { LeftContact.Reach(world, scan, UpperNode, LeftLinks, GloveLNode, true, facing, nearby, dt) }
+        else { LeftContact.Release(world, LeftLinks, GloveLNode) }
+        if freeRight { RightContact.Reach(world, scan, UpperNode, RightLinks, GloveRNode, false, facing, nearby, dt) }
+        else { RightContact.Release(world, RightLinks, GloveRNode) }
+        QuaxelAnimator torso = world.GetAnimator(UpperNode)
+        LeftSwing.Step(world, torso, LeftLinks, GloveLNode, quiver > 0 ? 0 | OffHandNode, true, busy, LeftContact.Weight)
+        RightSwing.Step(world, torso, RightLinks, GloveRNode, MainHandNode, false, busy, RightContact.Weight)
+    }
+}
+T{
+    WrenContactPlantsFeetBracesAndReleasesWithoutMovingHerWeapon()
+    {
+        QuaxelWorld world()
+        HellfeatherWardrobe gear
+        int lower = world.CreateNode()
+        float unit = HellfeatherWarrior.VoxelSize
+        float y = (float)HellfeatherWarrior.LowerHeight * 0.5 * unit
+        world.AttachTransform(lower, QuaxelTransform.Make(vec3(0.0, y, 0.0), vec3(unit, unit, unit)))
+        QuaxelAnimator legs
+        QuaxelAnimator torso
+        bool lowerOn = false
+        bool upperOn = false
+        T.IsTrue(gear.Dress(world, lower, legs, torso, lowerOn, upperOn, HellfeatherItems.LeatherArmor, HellfeatherItems.HandAxe, HellfeatherItems.HideQuiver, HellfeatherItems.None))
+        T.IsTrue(gear.DressHandsAndFeet(world, lower, HellfeatherItems.Gloves, HellfeatherItems.Boots))
+        world.UpdateSockets()
+        // A two-level floor, with a wall half a metre in front of her.
+        QuaxelContactScan scan
+        scan.X = -9
+        scan.Z = -9
+        scan.Obstacles = true
+        for x : 0...18 | z : 0...18 {
+            scan.Walkable[x][z] = z < 13
+            scan.Height[x][z] = z >= 13 ? 2.0 | (x >= 9 ? 0.125 | -0.07)
+        }
+        vec3 zero = vec3(0.0, 0.0, 0.0)
+        vec3 front = vec3(0.0, 0.0, 1.0)
+        float dt = 1.0 / 60.0
+        vec3 weaponBefore = world.WorldPosition(gear.MainHandNode)
+        for tick : 0...29 { gear.Pose(world, scan, lower, zero, zero, front, true, false, dt) }
+        T.IsTrue(gear.LeftContact.Weight > 0.99)
+        T.AreEqual(gear.RightContact.Weight, 0.0)
+        T.IsTrue((world.WorldPosition(gear.MainHandNode) - weaponBefore).Length() < 0.0001)
+        mat4 boot = mat4.Identity()
+        mat4 palm = mat4.Identity()
+        T.IsTrue(world.GetSocketMatrix(gear.BootLNode, "grip", boot))
+        T.IsTrue(Math.Abs(boot[3].Y - 0.125) < 0.02)
+        T.IsTrue(world.GetSocketMatrix(gear.BootRNode, "grip", boot))
+        T.IsTrue(Math.Abs(boot[3].Y + 0.07) < 0.02)
+        T.IsTrue(world.GetSocketMatrix(gear.GloveLNode, "grip", palm))
+        T.IsTrue(palm[3].Z > 0.37 && palm[3].Z < 0.5)
+        gear.Pose(world, scan, lower, zero, front * 4.0, front, true, true, dt)
+        T.AreEqual(gear.LeftContact.Weight, 0.0)
+        T.IsTrue(gear.Inertia.LeftHem.Value > 0.0)
+        T.IsTrue(gear.Inertia.Strap.Value > 0.0)
+        T.IsTrue(gear.Dress(world, lower, legs, torso, lowerOn, upperOn, HellfeatherItems.None, HellfeatherItems.None, HellfeatherItems.None, HellfeatherItems.None))
+        T.IsTrue(gear.WrapNode > 0 && gear.LeftLinks.Tail == 0 && gear.RightLinks.Tail == 0)
+        gear.Pose(world, scan, lower, zero, zero, front, true, false, dt)
+        T.IsTrue(gear.RightContact.Weight > 0.0)
+        T.IsTrue(Math.Abs(gear.Inertia.Wrap.Value) > 0.0)
+        gear.Pose(world, scan, lower, zero, zero, front, false, false, dt)
+        T.IsFalse(gear.Inertia.Started)
+        T.AreEqual(gear.LeftContact.Weight, 0.0)
+        T.AreEqual(gear.RightContact.Weight, 0.0)
+    }
+}
+
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    // After gameplay chooses this tick's clips and equipment, before the
+    // world's final socket update. Never feed these offsets back to the sim.
+    -StepWrenPose(QuaxelWorld& world, float dt)
+    {
+        if Cutscene.Playing { Wardrobe.ClearArmStride(world) }
+        if Building || !PlayerPlaced || Controllers.Len == 0 || PlayerNode == 0 || WorldPaused() { return }
+        int lower = Controllers[0].VisualNode
+        vec3 feet = world.WorldPosition(PlayerNode) - vec3(0.0, PlayerRadius(), 0.0)
+        vec3 facing = Controllers[0].Anim.UpperWorldFacing()
+        bool standing = PlayerHealth > 0 && !Controllers[0].Anim.FullBodyPlaying && !Cutscene.Playing
+        QuaxelContactScan scan
+        bool free = Inventory.Items.Equipped[HellfeatherSlot.MainHand] == HellfeatherItems.None || Inventory.Items.Equipped[HellfeatherSlot.OffHand] == HellfeatherItems.None || HellfeatherItems.IsQuiver(Inventory.Items.Equipped[HellfeatherSlot.OffHand])
+        if standing { Terrain.GatherContacts(world, feet, free && !Controllers[0].Anim.ActionPlaying, scan) }
+        Wardrobe.Pose(world, scan, lower, feet, Controllers[0].Anim.StrideVelocity(), facing, standing, Controllers[0].Anim.ActionPlaying, dt)
+    }
+}

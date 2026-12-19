@@ -6,7 +6,7 @@ HellfeatherInventoryArt
     // The inventory uses the top rows, the action bar the next, then the shop
     // panel, the character panel, the passive tree, the rune board and the quest
     // log, then the personal chest at the bottom.
-    #int AtlasHeight = 2048
+    #int AtlasHeight = 2388
     #int PanelWidth = 176
     #int PanelHeight = 256
     #int Cell = 16
@@ -29,6 +29,19 @@ HellfeatherInventoryArt
     // Item pictures carry only their colors. The UI shader draws this one-pixel
     // border around them, in the clear margin each picture keeps.
     #uint IconOutline = 0xFF15110E
+
+    int PanelLeft(int width, int scale, bool right)
+    {
+        int margin = HellfeatherInventoryScreen.Margin
+        return right ? Math.Max(0, width / scale - PanelWidth - margin) | margin
+    }
+
+    int PanelTop(int height, int scale) { return Math.Max(0, (height / scale - PanelHeight) / 2) }
+
+    bool InsidePanel(int x, int y)
+    {
+        return x >= 0 && y >= 0 && x < PanelWidth && y < PanelHeight
+    }
 
     int IconX(int item) { return 190 + ((item - 1) % 9) * 34 }
 
@@ -254,6 +267,10 @@ HellfeatherInventoryArt
         }
         RunePicture(ui, item, x, y, false)
         RunePicture(ui, item, HellfeatherRuneArt.LitIconX(item), HellfeatherRuneArt.LitIconY(item), true)
+        if HellfeatherRunes.SkillOf(item) != HellfeatherAction.None {
+            HellfeatherRuneArt.PaintGrades(ui, item, x, y, false)
+            HellfeatherRuneArt.PaintGrades(ui, item, HellfeatherRuneArt.LitIconX(item), HellfeatherRuneArt.LitIconY(item), true)
+        }
     }
 
     // Unlit, the glyph keeps GlyphPercent of its color, the rest going to stone
@@ -424,6 +441,7 @@ HellfeatherInventoryScreen
     -int Revealing = -1
     -float RevealSeconds
     -long RevealBagSize
+    bool PointerBlocked
     -bool MouseWasDown
     -int Scale = 1
     -int PanelX
@@ -537,12 +555,16 @@ HellfeatherInventoryScreen
         return Items.Held != HellfeatherItems.None || OverPanel(mouseX, mouseY)
     }
 
+    PlacePanel(int width, int height, int scale)
+    {
+        Scale = scale
+        PanelX = HellfeatherInventoryArt.PanelLeft(width, Scale, true)
+        PanelY = HellfeatherInventoryArt.PanelTop(height, Scale)
+    }
+
     bool OverPanel(int mouseX, int mouseY)
     {
-        if !Open { return false }
-        int x = mouseX / Scale
-        int y = mouseY / Scale
-        return x >= PanelX && y >= PanelY && x < PanelX + HellfeatherInventoryArt.PanelWidth && y < PanelY + HellfeatherInventoryArt.PanelHeight
+        return Open && HellfeatherInventoryArt.InsidePanel(mouseX / Scale - PanelX, mouseY / Scale - PanelY)
     }
 
     // Runs once per frame. Takes this frame's mouse and draws over whatever the
@@ -559,14 +581,12 @@ HellfeatherInventoryScreen
             IdentifyHeld = 0.0
             return
         }
-        Scale = ui.ScaleFor(width, height)
-        PanelX = Math.Max(0, width / Scale - HellfeatherInventoryArt.PanelWidth - Margin)
-        PanelY = Math.Max(0, (height / Scale - HellfeatherInventoryArt.PanelHeight) / 2)
+        PlacePanel(width, height, ui.ScaleFor(width, height))
         int gridMouseX = mouseX / Scale
         int gridMouseY = mouseY / Scale
-        int pointerX = gridMouseX - PanelX
+        int pointerX = PointerBlocked ? -1 | gridMouseX - PanelX
         int pointerY = gridMouseY - PanelY
-        if pressed {
+        if pressed && !PointerBlocked {
             Revealing = -1
             Click(pointerX, pointerY)
         }
@@ -697,7 +717,7 @@ HellfeatherInventoryScreen
             HellfeatherItemKind kind = HellfeatherItems.Get(Items.Held)
             int heldX = mouseX - kind.Width * HellfeatherInventoryArt.Cell / 2
             int heldY = mouseY - kind.Height * HellfeatherInventoryArt.Cell / 2
-            Icon(ui, Items.Held, heldX, heldY)
+            HellfeatherRuneArt.Icon(ui, Items.Held, Items.HeldMods.Rune, heldX, heldY, false)
             if HellfeatherItems.StackMost(Items.Held) > 1 { StackCount(ui, Items.HeldMods.Amount(), heldX, heldY) }
         }
     }
@@ -796,7 +816,7 @@ HellfeatherInventoryScreen
             bool hovered = Items.Held == HellfeatherItems.None && InGrid(pointerX, pointerY) && Items.EntryAt((pointerX - gridX) / cell, (pointerY - gridY) / cell) == i
             // A soft tint marks which cells an item fills.
             Highlight(ui, x + 1, y + 1, kind.Width * cell - 1, kind.Height * cell - 1, hovered ? 0x40FFFFFF | HellfeatherItemMods.CellTint(item, Items.Bag[i].Mods.Rarity))
-            Icon(ui, item, OnGridX(x), OnGridY(y))
+            HellfeatherRuneArt.Icon(ui, item, Items.Bag[i].Mods.Rune, OnGridX(x), OnGridY(y), false)
             if HellfeatherItems.StackMost(item) > 1 { StackCount(ui, Items.Bag[i].Mods.Amount(), OnGridX(x), OnGridY(y)) }
             uint rarityColor = HellfeatherItemMods.ColorOf(Items.Bag[i].Mods.Rarity)
             // An unidentified find carries a question mark, and fills with light while identified.
@@ -824,34 +844,20 @@ HellfeatherInventoryScreen
     -DrawTooltip(QuaxelUi& ui, int mouseX, int mouseY, int pointerX, int pointerY)
     {
         if Items.Held != HellfeatherItems.None { return }
+        HellfeatherTooltip tip
         int quiverPocket = QuiverPocketAt(pointerX, pointerY)
-        if quiverPocket >= 0 {
-            arrow : Items.QuiverArrow(quiverPocket)
-            HellfeatherItemKind held = HellfeatherItems.Get(arrow)
-            string top = arrow == HellfeatherItems.None ? "Empty pocket" | held.Name
-            string bottom = arrow == HellfeatherItems.None ? "Drop arrows here" | QuaxelUi.FormatInt(Items.QuiverCount(quiverPocket)) + " left, " + held.Detail()
-            int across = (int)Math.Max(Length(top), Length(bottom)) * 6 + 12
-            int tx = Math.Max(2, mouseX - across - 6)
-            int ty = Math.Max(2, mouseY - 29)
-            ui.OverlayRect(tx - 1, ty - 1, across + 2, 28, 0xFF625749)
-            ui.OverlayRect(tx, ty, across, 26, 0xF0120F0D)
-            ui.OverlayText(tx + 6, ty + 4, top, 0xFFEDE6D8)
-            ui.OverlayText(tx + 6, ty + 15, bottom, 0xFF8C8880)
-            return
-        }
         int pocket = PocketAt(pointerX, pointerY)
-        if pocket >= 0 {
-            potion : Items.BeltPotion(pocket)
-            HellfeatherItemKind inside = HellfeatherItems.Get(potion)
-            string first = potion == HellfeatherItems.None ? "Empty pocket" | inside.Name
-            string second = potion == HellfeatherItems.None ? "Drop a potion here" | "In your belt"
-            int wide = (int)Math.Max(Length(first), Length(second)) * 6 + 12
-            int px = Math.Max(2, mouseX - wide - 6)
-            int py = Math.Max(2, mouseY - 29)
-            ui.OverlayRect(px - 1, py - 1, wide + 2, 28, 0xFF625749)
-            ui.OverlayRect(px, py, wide, 26, 0xF0120F0D)
-            ui.OverlayText(px + 6, py + 4, first, 0xFFEDE6D8)
-            ui.OverlayText(px + 6, py + 15, second, 0xFF8C8880)
+        if quiverPocket >= 0 || pocket >= 0 {
+            inside : quiverPocket >= 0 ? Items.QuiverArrow(quiverPocket) | Items.BeltPotion(pocket)
+            if inside == HellfeatherItems.None {
+                tip.Line("Empty pocket", 0xFFEDE6D8)
+                tip.Line(quiverPocket >= 0 ? "Drop arrows here" | "Drop a potion here", 0xFFA39886)
+            } else {
+                HellfeatherItemMods contents
+                if quiverPocket >= 0 { contents.Stack = Items.QuiverCount(quiverPocket) }
+                tip.Item(inside, contents)
+            }
+            tip.Draw(ui, mouseX, mouseY)
             return
         }
         item : HellfeatherItems.None
@@ -871,82 +877,24 @@ HellfeatherInventoryScreen
             }
         }
         if item == HellfeatherItems.None { return }
-        HellfeatherItemKind kind = HellfeatherItems.Get(item)
-        string detail = kind.Detail()
-        // A stack says how full it is, out of how many a cell holds.
-        int most = HellfeatherItems.StackMost(item)
-        if most > 1 {
-            kind.Name = QuaxelUi.FormatInt(mods.Amount()) + " " + kind.Name + (mods.Amount() == 1 ? "" | "s")
-            detail = "Stack " + QuaxelUi.FormatInt(mods.Amount()) + " of " + QuaxelUi.FormatInt(most) + ". " + detail
-        }
-        // A belt says how many pockets it opens and what it carries.
-        int pockets = HellfeatherItems.BeltPockets(item)
-        if pockets > 0 {
-            detail = detail + ", " + QuaxelUi.FormatInt(pockets) + " pockets"
-            if mods.PotionCount() > 0 { detail = detail + " (" + QuaxelUi.FormatInt(mods.PotionCount()) + " full)" }
-        }
-        // The name in its rarity's color, the base stat, then one line per mod.
-        // An unidentified find hides its mods behind a hint and the identify bar;
-        // one just identified shows them one after another.
-        bool hidden = mods.Unidentified
-        float age = RevealAge(target)
-        string hint = "Hold right click to identify"
-        int modLines = hidden ? 2 | mods.Count
-        int barHeight = hidden ? 6 | 0
-        int characters = (int)Math.Max(Length(kind.Name), Length(detail))
-        for i : 0; i < mods.Count; i++ { characters = Math.Max(characters, (int)Length(mods.Line(i))) }
-        if hidden { characters = Math.Max(characters, (int)Length(hint)) }
-        string price = Trading ? "Sells for " + QuaxelUi.FormatInt(HellfeatherShop.SellValue(item, mods)) + " gold" | ""
-        if Trading && !HellfeatherShop.Buys(item) && !(BuysFeathers && item == HellfeatherItems.BlackFeather) { price = "Merchants don't buy these" }
-        if Trading && HellfeatherItems.IsQuest(item) { price = "Not for sale" }
-        // A quest item or a valuable says so under its name.
-        bool quest = HellfeatherItems.IsQuest(item)
-        bool valuable = HellfeatherItems.IsValuable(item)
-        int below = quest || valuable ? 11 | 0
-        characters = Math.Max(characters, (int)Length(price))
-        int boxWidth = characters * 6 + 12
-        int boxHeight = 26 + below + modLines * 11 + barHeight + (Trading ? 13 | 0)
-        // Toward the middle of the window, away from the edge the panel sits on.
-        int x = Math.Max(2, mouseX - boxWidth - 6)
-        int y = Math.Max(2, mouseY - boxHeight - 3)
-        uint rarityColor = HellfeatherItemMods.ColorOf(mods.Rarity)
-        // A halo in the rarity's color: rising while identifying, bright at the
-        // reveal and fading as the last mod settles.
-        float halo = 0.0
-        if hidden { halo = IdentifyShare(target) * 0.6 }
-        else if age >= 0.0 { halo = HellfeatherInventoryScreen.RevealFade(age) }
-        if halo > 0.0 {
-            for ring : 1; ring <= 4; ring++ { ui.OverlayRect(x - 1 - ring, y - 1 - ring, boxWidth + 2 + ring * 2, boxHeight + 2 + ring * 2, HellfeatherInventoryScreen.Glow(rarityColor, halo * (0.5 - (float)ring * 0.1))) }
-        }
-        ui.OverlayRect(x - 1, y - 1, boxWidth + 2, boxHeight + 2, halo > 0.0 ? rarityColor | 0xFF625749)
-        ui.OverlayRect(x, y, boxWidth, boxHeight, 0xF0120F0D)
-        ui.OverlayText(x + 6, y + 4, kind.Name, HellfeatherItemMods.NameColor(item, mods.Rarity))
-        if quest { ui.OverlayText(x + 6, y + 15, "Quest item", HellfeatherItemMods.QuestColor) }
-        if valuable { ui.OverlayText(x + 6, y + 15, "Valuable", HellfeatherItemMods.ValuableColor) }
-        ui.OverlayText(x + 6, y + 15 + below, detail, 0xFFC8CCD4)
-        int modsY = y + 26 + below
-        if hidden {
-            ui.OverlayText(x + 6, modsY, "Unidentified", rarityColor)
-            ui.OverlayText(x + 6, modsY + 11, hint, 0xFF8C8880)
-            int barWidth = boxWidth - 12
-            ui.OverlayRect(x + 6, modsY + 22, barWidth, 4, 0xFF2A241E)
-            int filled = (int)((float)barWidth * IdentifyShare(target))
-            if filled > 0 { ui.OverlayRect(x + 6, modsY + 22, filled, 4, rarityColor) }
-        }
-        else {
-            for i : 0; i < mods.Count; i++ {
-                // During a reveal each mod arrives in turn with a flash behind it.
-                float since = age >= 0.0 ? age - (float)i * HellfeatherInventoryScreen.RevealStep | 1.0
-                if since < 0.0 { continue }
-                if since < 0.5 { ui.OverlayRect(x + 3, modsY + i * 11 - 1, boxWidth - 6, 10, HellfeatherInventoryScreen.Glow(rarityColor, (0.5 - since) * 0.9)) }
-                ui.OverlayText(x + 6, modsY + i * 11, mods.Line(i), since < 0.2 ? 0xFFFFF6DC | 0xFF8FB4FF)
-            }
+        tip.Item(item, mods)
+        if mods.Unidentified {
+            tip.Line("Hold right click to identify", 0xFFA39886)
+            tip.Progress = IdentifyShare(target)
+            tip.Halo = tip.Progress * 0.6
+            tip.Bar = tip.Count
+            tip.Line(" ", tip.Accent)
+        } else {
+            tip.Reveal = RevealAge(target)
+            if tip.Reveal >= 0.0 { tip.Halo = HellfeatherInventoryScreen.RevealFade(tip.Reveal) }
         }
         if Trading {
-            int priceY = modsY + modLines * 11 + barHeight
-            ui.OverlayRect(x + 4, priceY, boxWidth - 8, 1, 0xFF3A3128)
-            ui.OverlayText(x + 6, priceY + 3, price, 0xFFDCAE3E)
+            string price = "Sells for " + QuaxelUi.FormatInt(HellfeatherShop.SellValue(item, mods)) + " gold"
+            if !HellfeatherShop.Buys(item) && !(BuysFeathers && item == HellfeatherItems.BlackFeather) { price = "Merchants don't buy these" }
+            if HellfeatherItems.IsQuest(item) { price = "Not for sale" }
+            tip.Line(price, 0xFFDCAE3E)
         }
+        tip.Draw(ui, mouseX, mouseY)
     }
 }
 @{

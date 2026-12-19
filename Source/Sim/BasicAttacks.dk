@@ -1,0 +1,181 @@
+// The action bar saves Attack once. The equipped weapon decides its attack
+// at use time, so moving a weapon never changes a slot or the command ID.
+HellfeatherBasic : int
+#@{
+    Chop, Slash, Crush, Jab, Shoot, Ember, Shard
+}
+
+HellfeatherBasic
+#{
+    HellfeatherBasic Of(HellfeatherItems weapon)
+    {
+        if HellfeatherItems.IsFireWand(weapon) { return HellfeatherBasic.Ember }
+        if HellfeatherItems.IsBoneWand(weapon) { return HellfeatherBasic.Shard }
+        category : HellfeatherItems.CategoryOf(weapon)
+        if category == HellfeatherWeaponCategory.Axe { return HellfeatherBasic.Chop }
+        if category == HellfeatherWeaponCategory.Sword { return HellfeatherBasic.Slash }
+        if category == HellfeatherWeaponCategory.Blunt { return HellfeatherBasic.Crush }
+        if category == HellfeatherWeaponCategory.Bow { return HellfeatherBasic.Shoot }
+        return HellfeatherBasic.Jab
+    }
+
+    float Arc(HellfeatherWeaponCategory category)
+    {
+        if category == HellfeatherWeaponCategory.Blunt { return 0.75 }
+        if category == HellfeatherWeaponCategory.Sword { return 0.56 }
+        if category == HellfeatherWeaponCategory.None { return 0.82 }
+        return HellfeatherCombat.AttackArcCosine
+    }
+
+    HellfeatherActionKind Describe(HellfeatherBasic attack)
+    {
+        HellfeatherActionKind kind
+        if attack == HellfeatherBasic.Chop {
+            kind.Name = "Chop"
+            kind.Detail = "Hack through a broad arc"
+        } else if attack == HellfeatherBasic.Slash {
+            kind.Name = "Slash"
+            kind.Detail = "Long reaching sword cut"
+        } else if attack == HellfeatherBasic.Crush {
+            kind.Name = "Crush"
+            kind.Detail = "Stagger foes with an overhead blow"
+        } else if attack == HellfeatherBasic.Jab {
+            kind.Name = "Jab"
+            kind.Detail = "Strike at close range"
+        } else if attack == HellfeatherBasic.Shoot {
+            kind.Name = "Loose Arrow"
+            kind.Detail = "Use quiver ammo or a plain arrow"
+        } else if attack == HellfeatherBasic.Ember {
+            kind.Name = "Ember Dart"
+            kind.Detail = "Cast a small bolt of fire"
+        } else {
+            kind.Name = "Bone Shard"
+            kind.Detail = "Hurl an icy splinter of bone"
+        }
+        kind.Detail = kind.Detail + "   0 mana"
+        return kind
+    }
+}
+
+HellfeatherSim
+{
+    -int EmberVolume = -1
+    -int ShardVolume = -1
+
+    bool RangedWindup(string clip) { return clip == "shoot" || clip == "wand" }
+
+    float BasicReach()
+    {
+        category : WeaponCategory()
+        if category == HellfeatherWeaponCategory.Wand { return 12.0 }
+        if category == HellfeatherWeaponCategory.Bow { return HellfeatherRunes.ArrowSpeed * HellfeatherRunes.ArrowLife }
+        if category == HellfeatherWeaponCategory.Sword { return 1.95 }
+        if category == HellfeatherWeaponCategory.None { return 1.2 }
+        return AxeReach()
+    }
+
+    -ShowWeaponStroke(QuaxelWorld& world, vec3 origin, HellfeatherWeaponCategory category)
+    {
+        vec3 aim = PlayerAimFacing(world)
+        if category == HellfeatherWeaponCategory.Blunt {
+            vec3 at = origin + aim * 1.12
+            at.Y = Terrain.GroundY(at.X, at.Z) + 0.05
+            dust : QuaxelEffectStyle.Dust()
+            dust.Burst = 16
+            ShowEffect(world, dust, at, vec3(0.0, 1.0, 0.0))
+        } else if category == HellfeatherWeaponCategory.Sword {
+            slash : HellfeatherSkillEffects.CleaveStreak()
+            slash.ColorMiddle = 0xb3d9fa
+            slash.ColorEnd = 0x416380
+            slash.Streak = 2.4
+            vec3 along = vec3(aim.Z, -0.15, -aim.X)
+            ShowEffect(world, slash, origin + aim * 1.25 - along * 0.46 + vec3(0.0, 0.35, 0.0), along)
+        }
+    }
+
+    -int WandModel(QuaxelWorld& world, bool bone)
+    {
+        if bone && ShardVolume >= 0 { return ShardVolume }
+        if !bone && EmberVolume >= 0 { return EmberVolume }
+        int volume = world.CreateVolume(3, 3, 5)
+        if volume < 0 { return -1 }
+        for z : 0; z < 5; z++ {
+            world.SetVoxel(volume, 1, 1, z, HellfeatherArt.Rgb(bone ? 0xe7fff7 | 0xfff3b2))
+            if (bone && z == 1) || (!bone && z >= 2 && z <= 3) {
+                for edge : 0; edge <= 2; edge += 2 {
+                    world.SetVoxel(volume, edge, 1, z, HellfeatherArt.Rgb(bone ? 0x8cf5f2 | 0xff7c18))
+                    world.SetVoxel(volume, 1, edge, z, HellfeatherArt.Rgb(bone ? 0x67bded | 0xf04716))
+                }
+            }
+        }
+        if bone { ShardVolume = volume }
+        else { EmberVolume = volume }
+        return volume
+    }
+
+    -ShootWand(QuaxelWorld& world)
+    {
+        vec3 dir = ResolvePlayerAim(world, vec3(0.0, 0.0, 0.0), true, BasicReach())
+        CastAimDirection = dir
+        for controller : Controllers {
+            controller.Anim.RefreshAim(world, controller.VisualNode, controller.UpperVisualNode, dir)
+        }
+        HellfeatherPlayerShot shot
+        shot.Wand = Inventory.Items.Equipped[HellfeatherSlot.MainHand]
+        bool bone = HellfeatherItems.IsBoneWand(shot.Wand)
+        shot.WandAction = RollActive ? RollAction | (uint32)0
+        stats : Stats()
+        range : stats.Damage()
+        if WarCrySeconds > 0.0 { range = range.Times(200) }
+        shot.Damage = Math.Max(1, range.Roll(NextHitRoll()))
+        // The weapon roll becomes elemental. School bonuses are rune-only.
+        shot.WandFire = stats.FireDamage + (bone ? 0 | shot.Damage)
+        shot.WandCold = stats.ColdDamage + (bone ? shot.Damage | 0)
+        shot.WandLightning = stats.LightningDamage
+        shot.WandBreak = stats.BreakPower()
+        shot.Position = FireballHandPosition(world, dir)
+        float speed = bone ? 19.0 | 16.0
+        shot.Velocity = dir * speed
+        shot.Life = BasicReach() / speed
+        shot.Radius = 0.24
+        pose : QuaxelTransform.Make(shot.Position, vec3(0.065, 0.065, 0.065))
+        pose.FacingX = dir.X
+        pose.FacingZ = dir.Z
+        shot.Body = Bodies.Make("wand", pose)
+        if MakesNodes() {
+            shot.Node = world.CreateNode()
+            world.AttachTransform(shot.Node, pose)
+            Bodies.Show(world, shot.Body, shot.Node, 0, -1)
+            world.SetCatchesEffects(shot.Node, false)
+            int volume = WandModel(world, bone)
+            if volume >= 0 { world.AttachVoxels(shot.Node, volume) }
+        }
+        trail : HellfeatherArrows.Trail(bone ? HellfeatherItems.FrostArrows | HellfeatherItems.FireArrows, false)
+        trail.SpawnRadius = 0.067
+        trail.SizeStart = 1.9
+        if bone { trail.ColorStart = 0xd8fff5 }
+        shot.TrailEffect = ShowEffect(world, trail, shot.Position, dir * -1.0)
+        ShowSound(world, bone ? HellfeatherSound.BoneWand | HellfeatherSound.FireWand)
+        PlayerShots += shot
+    }
+
+    -WandImpact(QuaxelWorld& world, HellfeatherPlayerShot shot, int enemy, vec3 previous)
+    {
+        bool bone = HellfeatherItems.IsBoneWand(shot.Wand)
+        if enemy >= 0 {
+            if shot.WandAction != (uint32)0 { BeginRolls(shot.WandAction) }
+            DamageEnemyDirect(world, enemy, shot.Position, 0, shot.WandFire, shot.WandCold, shot.WandLightning, false)
+            EndRolls()
+        }
+        ShowSound(world, bone ? HellfeatherSound.BoneWandHit | HellfeatherSound.FireWandHit)
+        burst : HellfeatherSkillArt.ThrustImpact()
+        burst.Burst = 27
+        burst.SpeedMax = 4.0
+        burst.SpeedMin = 1.25
+        burst.ColorStart = bone ? 0xd8fff5 | 0xffefb8
+        burst.ColorMiddle = bone ? 0x6abfee | 0xff6821
+        burst.ColorEnd = bone ? 0x2d687e | 0x7d1a06
+        ShowEffect(world, burst, shot.Position, vec3(0.0, 1.0, 0.0))
+        ApplyWorldBreak(world, HellfeatherBreakTable.MakeArrowHit(previous, shot.Position, Math.Normalize(shot.Velocity), shot.WandBreak, false, false))
+    }
+}

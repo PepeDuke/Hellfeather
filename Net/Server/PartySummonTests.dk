@@ -1,0 +1,173 @@
+HellfeatherCoopRuns
+#{
+}
+T{
+    PartyCrowCostIsPaidByTheCasterOnlyOncePerCommand()
+    {
+        QuaxelWorld world()
+        QuaxelModelLibrary* library()
+        world.Library = library
+        HellfeatherSim shared()
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(world))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(world, shared)
+        QuaxelLedgerService ledger
+        QuaxelNetServer server
+        QuaxelPacketOutbox outbox
+        HellfeatherCoopRuns runs
+        uint32 [] clients = {(uint32)1, (uint32)2}
+        uint64 [] heroes = {(uint64)301, (uint64)302}
+        uint32 [] netIds = {(uint32)78011, (uint32)78022}
+        string [] names = {"Hunter", "Keeper"}
+        HellfeatherSim keeper()
+        keeper.GameNetRole = QuaxelNetRole.Server
+        keeper.Inventory.Stock()
+        keeper.Actions.Stock()
+        keeper.Runes.Stock()
+        keeper.Runes.Board.Sockets.Clear()
+        T.IsTrue(keeper.Runes.Board.Expand(3, 4, 1))
+        T.IsTrue(keeper.Runes.Board.Expand(3, 5, 1))
+        T.AreEqual(keeper.Runes.Board.Place(HellfeatherItems.RuneSummonCrows, 3, 4), HellfeatherItems.None)
+        T.AreEqual(keeper.Runes.Board.Place(HellfeatherItems.RuneCrowsFeed, 4, 4), HellfeatherItems.None)
+        keeper.SyncRuneSkills()
+        T.AreEqual(keeper.Inventory.Items.AddStack(HellfeatherItems.BlackFeather, 5), 0)
+        uint8 [] record
+        uint64 version = (uint64)0
+        T.IsTrue(keeper.WriteRecord(record))
+        T.IsTrue(ledger.WriteRecord(heroes[1], (uint64)0, record, version))
+        int slot = HellfeatherCoopRuns.Open(runs, world, tpl, (uint64)304, (uint32)3, (uint32)1, clients, heroes, netIds, names, ledger, 1.0)
+        T.AreEqual(slot, 0)
+        vec3 pos = HellfeatherCoopRuns.MemberLandingPosition(runs, slot, clients[1])
+        int feathers = runs.Runs[slot].Members[1].Items.AmountOf(HellfeatherItems.BlackFeather)
+        int mana = runs.Runs[slot].Members[1].Mana
+        int teammateMana = runs.Runs[slot].Members[0].Mana
+        int teammateFeathers = runs.Runs[slot].Members[0].Items.AmountOf(HellfeatherItems.BlackFeather)
+        HellfeatherAction [] actions = {HellfeatherAction.SummonCrows, HellfeatherAction.CrowsFeed}
+        for i : 0; i < actions.Len; i++ {
+            QuaxelPlayerCommand cmd
+            cmd.ActionSeq = (uint32)(i + 1)
+            cmd.Buttons = HellfeatherCommandBuilder.ButtonsForAction(actions[i])
+            feathers -= i == 0 ? 1 | 2
+            mana -= i == 0 ? 12 | 16
+            // A repeated command and the separate reliable item message must
+            // leave both the mana and feather cost at exactly one cast.
+            for attempt : 0; attempt < 2; attempt++ {
+                HellfeatherCoopRuns.FeedMemberState(runs, slot, clients[1], pos, vec3(0.0, 0.0, 0.0), (uint16)0, cmd, 2, 0)
+                server.BeginTick()
+                HellfeatherCoopRuns.StepTick(runs, slot, world, (float)Quaxel.FixedDeltaSeconds(), false, server, ledger, 1.1, outbox)
+                T.AreEqual(runs.Runs[slot].Game.Crows.Len, (long)1)
+                T.AreEqual(runs.Runs[slot].Game.Crows[0].OwnerNetId, netIds[1])
+                T.AreEqual(runs.Runs[slot].Members[1].Mana, mana)
+                T.AreEqual(runs.Runs[slot].Members[1].Items.AmountOf(HellfeatherItems.BlackFeather), feathers)
+            }
+            HellfeatherItemAction ack
+            ack.Seq = (uint16)(i + 1)
+            ack.Kind = HellfeatherItemActionKind.UseAction
+            ack.A = actions[i].Value
+            T.IsTrue(HellfeatherCoopRuns.DoItem(runs, world, slot, clients[1], pos, ack))
+            T.AreEqual(runs.Runs[slot].Members[1].Mana, mana)
+            T.AreEqual(runs.Runs[slot].Members[1].Items.AmountOf(HellfeatherItems.BlackFeather), feathers)
+            T.IsTrue(runs.Runs[slot].Members[1].Slots.Cooldowns[actions[i]] > 0.0)
+        }
+        T.AreEqual(runs.Runs[slot].Members[0].Mana, teammateMana)
+        T.AreEqual(runs.Runs[slot].Members[0].Items.AmountOf(HellfeatherItems.BlackFeather), teammateFeathers)
+        for client : clients { HellfeatherCoopRuns.RemoveMemberWithServer(runs, world, client, ledger, server) }
+    }
+
+    PartySkeletonAimChoosesThePointedCorpseWithinReach()
+    {
+        QuaxelWorld world()
+        HellfeatherSim game()
+        game.GameNetRole = QuaxelNetRole.Server
+        float [] distances = {1.0, 6.0, 8.0}
+        for z : distances {
+            EnemyController corpse
+            corpse.Awake = true
+            corpse.Health = 0
+            corpse.Place.Position = vec3(0.0, 0.0, z)
+            game.Enemies += ::corpse
+        }
+        HellfeatherCommandBuilder builder
+        HellfeatherIntent intent
+        intent.HasCursorGround = true
+        intent.CursorGround = vec3(0.0, 0.0, 8.0)
+        HellfeatherAction raise = HellfeatherAction.SummonSkeleton
+        float meters = HellfeatherCommandBuilder.AimMeters(raise, intent)
+        QuaxelPlayerCommand cmd = builder.Build((uint32)1, vec3(0.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), meters, HellfeatherCommandBuilder.ButtonsForAction(raise))
+        game.SteerByCommand(world, cmd, true)
+        T.AreEqual(game.FindRaiseableCorpse(world, game.PlayerPlace.Position), 1)
+        intent.HasCursorGround = false
+        cmd.AimDistance = (uint16)(HellfeatherCommandBuilder.AimMeters(raise, intent) * 100.0)
+        game.SteerByCommand(world, cmd, true)
+        T.AreEqual(game.FindRaiseableCorpse(world, game.PlayerPlace.Position), 0)
+    }
+
+    // A skeleton can block a strike aimed at someone other than its caster.
+    PartySkeletonShieldsAnotherHeroAndLeavesWithItsCaster()
+    {
+        QuaxelWorld world()
+        QuaxelModelLibrary* library()
+        world.Library = library
+        HellfeatherSim shared()
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(world))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(world, shared)
+        QuaxelLedgerService ledger
+        QuaxelNetServer server
+        QuaxelPacketOutbox outbox
+        HellfeatherCoopRuns runs
+        uint32 [] clients = {(uint32)1, (uint32)2}
+        uint64 [] heroes = {(uint64)801, (uint64)802}
+        uint32 [] netIds = {(uint32)75011, (uint32)75022}
+        string [] names = {"Keeper", "Hunter"}
+        int slot = HellfeatherCoopRuns.Open(runs, world, tpl, (uint64)804, (uint32)3, (uint32)1, clients, heroes, netIds, names, ledger, 1.0)
+        T.AreEqual(slot, 0)
+        vec3 landing = HellfeatherCoopRuns.MemberLandingPosition(runs, slot, clients[1])
+        uint32 corpse = HellfeatherCoopRuns.SpawnTestEnemy(runs, slot, world, landing + vec3(0.0, 0.0, 0.5))
+        uint32 enemy = HellfeatherCoopRuns.SpawnTestEnemy(runs, slot, world, landing + vec3(0.0, 0.0, 0.8))
+        T.IsTrue(corpse > (uint32)0 && enemy > (uint32)0)
+        run :: runs.Runs[slot]
+        int dead = run.Game.FindEnemy(corpse)
+        int attacker = run.Game.FindEnemy(enemy)
+        T.IsTrue(dead >= 0 && attacker >= 0)
+        run.Members[0].Position = landing + vec3(4.0, 0.0, 0.0)
+        run.Game.Enemies[dead].Health = 0
+        run.Game.Enemies[attacker].Damage = 3
+        run.Game.Enemies[attacker].Reach = 1.6
+        run.Game.Enemies[attacker].Cooldown = 0.0
+        run.Game.CasterNetId = netIds[0]
+        run.Game.RaiseForTest(world, dead)
+        run.Game.SummonCrowForTest(world)
+        run.Game.CasterNetId = netIds[1]
+        run.Game.SummonCrowForTest(world)
+        run.Game.CasterNetId = (uint32)0
+        int hp = run.Members[1].Health
+        int bones = run.Game.Skeletons[0].Health
+        int body = run.Game.Skeletons[0].Body
+        runs.Runs[slot] :: run
+
+        server.BeginTick()
+        HellfeatherCoopRuns.StepTick(runs, slot, world, (float)Quaxel.FixedDeltaSeconds(), false, server, ledger, 1.1, outbox)
+        T.AreEqual(runs.Runs[slot].Game.Enemies[attacker].TargetMember, 1)
+        T.AreEqual(runs.Runs[slot].Game.Skeletons[0].Health, bones - 3)
+        T.AreEqual(runs.Runs[slot].Members[1].Health, hp)
+        T.AreEqual(runs.ScheduledEffectsSent, 0)
+        HellfeatherCoopRuns.RemoveMemberWithServer(runs, world, clients[0], ledger, server)
+        T.AreEqual(runs.Runs[slot].Game.Skeletons.Len, (long)0)
+        T.IsFalse(runs.Runs[slot].Game.Bodies.Has(body))
+        T.AreEqual(runs.Runs[slot].Game.Crows.Len, (long)1)
+        T.AreEqual(runs.Runs[slot].Game.Crows[0].OwnerNetId, netIds[1])
+
+        // With the skeleton gone the next strike reaches the hero instead.
+        runs.Runs[slot].Game.Enemies[attacker].Cooldown = 0.0
+        server.BeginTick()
+        HellfeatherCoopRuns.StepTick(runs, slot, world, (float)Quaxel.FixedDeltaSeconds(), false, server, ledger, 1.2, outbox)
+        T.IsTrue(runs.Runs[slot].Members[1].Health < hp)
+        T.AreEqual(runs.ScheduledEffectsSent, 1)
+        HellfeatherCoopRuns.RemoveMemberWithServer(runs, world, clients[1], ledger, server)
+    }
+}

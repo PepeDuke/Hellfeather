@@ -1,0 +1,234 @@
+HellfeatherCoopRuns
+#{
+    // Match the party to the requesting peer before reading any terrain.
+    bool ExportChunkDeltaAt(HellfeatherCoopRuns& runs, QuaxelWorld& world, int slot, uint32 client, int cx, int cz, uint8 []& data)
+    {
+        if !IsActive(runs, slot) { return false }
+        run :: runs.Runs[slot]
+        bool ok = FindMemberIndex(run, client) >= 0 && run.Game.Terrain.ExportChunkDelta(world, cx, cz, data)
+        runs.Runs[slot] :: run
+        return ok
+    }
+
+    -bool MintGroundDrop(HellfeatherCoopRun& run, HellfeatherCoopDrop& drop, uint64 actor, uint64 request, QuaxelLedgerService& ledger, double nowSec)
+    {
+        if drop.Item == HellfeatherItems.Gold || run.InstanceId == (uint64)0 { return true }
+        uint64 tx = (uint64)0
+        QuaxelItemId id
+        if !ledger.Ledger.MintItem(actor, request, nowSec, QuaxelTxKind.LootDrop, QuaxelItemOwnerKind.Ground, run.InstanceId, (int)drop.DropId, (uint32)(int)drop.Item, (uint64)drop.ModSeed, run.AreaId, run.InstanceId, tx, id) { return false }
+        drop.LedgerItemId = id
+        return true
+    }
+
+    -PublishGroundDrop(HellfeatherCoopRuns& runs, HellfeatherCoopRun& run, HellfeatherCoopDrop& drop, QuaxelNetServer& server)
+    {
+        run.Drops += drop
+        if drop.IsPublic { runs.PublicDropsSpawned++ }
+        else { runs.PersonalDropsSpawned++ }
+        for member : run.Members {
+            if member.Active && (drop.IsPublic || member.CharacterId == drop.OwnerCharacterId) {
+                SendGroundLootToClient(server, member.ClientId, QuaxelGroundLootOp.Spawn, drop)
+            }
+        }
+    }
+
+    -SendPartyBreaks(HellfeatherCoopRuns& runs, HellfeatherCoopRun& run, QuaxelWorld& world, QuaxelNetServer& server, QuaxelLedgerService& ledger, double nowSec)
+    {
+        if run.Game.PartyBreaks.Len == 0 { return }
+        for ev : run.Game.PartyBreaks {
+            ev.Tick = run.ServerTick
+            uint8 [256] buf
+            int len = 0
+            if QuaxelBreakEventCodec.Encode(ev, buf, len) {
+                BroadcastReliableToParty(run, server, QuaxelPacketKind.BreakEvent, buf, len)
+            }
+        }
+        run.Game.PartyBreaks.Clear()
+        // The ordinary supply roll happened once at impact. Promote just
+        // those finds to public party loot with a single claimable ID.
+        for i : (int)run.Game.Ground.Entries.Len - 1; i >= 0; i-- {
+            HellfeatherGroundItem found = run.Game.Ground.Entries[i]
+            if !found.IsPublicDrop { continue }
+            HellfeatherCoopDrop drop
+            drop.Active = true
+            drop.DropId = run.NextDropId
+            run.NextDropId++
+            drop.IsPublic = true
+            drop.Item = found.Item
+            drop.Mods = found.Mods
+            drop.Amount = Math.Max(found.Amount, found.Mods.Amount())
+            if found.Item == HellfeatherItems.BlackFeather { drop.Mods.Stack = drop.Amount }
+            drop.Plain = true
+            drop.Position = found.Position
+            drop.SpawnSeconds = nowSec
+            // The grant belongs to the instance until a member claims it.
+            // No member gets a second roll, even when two attacks overlap.
+            uint64 request = ((uint64)1 << (uint64)63) | (run.InstanceId << (uint64)24) | (uint64)drop.DropId
+            if MintGroundDrop(run, drop, (uint64)0, request, ledger, nowSec) {
+                PublishGroundDrop(runs, run, drop, server)
+            }
+            run.Game.Ground.Remove(world, i)
+        }
+    }
+}
+T{
+    PartySupplyBreakReachesOnlyMembersAndCanBeClaimedOnce()
+    {
+        QuaxelWorld world()
+        HellfeatherSim proto()
+        proto.GameNetRole = QuaxelNetRole.Server
+        proto.PinWorldSeed = true
+        T.IsTrue(proto.PrepareSim(world))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(world, proto)
+        QuaxelNetServer server
+        QuaxelLedgerService ledger
+        QuaxelPacketOutbox outbox
+        for i : 0...2 {
+            QuaxelPacketWriter request
+            QuaxelPacketHeader header
+            header.Protocol = QuaxelNetConstants.ProtocolVersion
+            header.Kind = QuaxelPacketKind.ConnectRequest
+            header.Channel = QuaxelNetChannel.ReliableOrdered
+            header.Sequence = (uint32)1
+            request.WriteHeader(header)
+            request.WriteU32((uint32)(10 + i))
+            T.IsTrue(server.OnDatagram(QuaxelNetEndpoint.LoopbackV4((uint16)(21500 + i)), request.Data, request.Length, 1.0, outbox))
+        }
+        HellfeatherCoopRuns runs
+        uint32 [] clients = {(uint32)10, (uint32)11}
+        uint64 [] chars = {(uint64)101, (uint64)102}
+        uint32 [] nets = {(uint32)21, (uint32)22}
+        string [] names = {"Ash", "Elm"}
+        int slot = HellfeatherCoopRuns.Open(runs, world, tpl, (uint64)9005, (uint32)1, (uint32)1, clients, chars, nets, names, ledger, 1.0)
+        T.IsTrue(slot >= 0)
+        run :: runs.Runs[slot]
+        int supply = -1
+        for p : 0; p < run.Game.Terrain.Placements.Len && supply < 0; p++ {
+            for i : 0; i < run.Game.Terrain.Valley.Props.Supplies.Len; i++ {
+                if run.Game.Terrain.Placements[p].Volume == run.Game.Terrain.Valley.Props.Supplies[i] { supply = p }
+            }
+        }
+        T.IsTrue(supply >= 0)
+        vec3 at = run.Game.Terrain.PlacementPosition(supply)
+        for k : 0; k < 500 && !run.Game.Terrain.IsReadyWithin(at, 1); k++ { T.IsTrue(run.Game.Terrain.Stream(world, at, 100000)) }
+        T.IsTrue(run.Game.Terrain.IsReadyWithin(at, 1))
+        // A second member is still at the landing. Switching the stream
+        // budget to her must not hide this first member's collision.
+        vec3 home = run.Members[0].Position
+        run.Members[1].Position = at
+        HellfeatherCoopRuns.StreamPartyGround(run, world)
+        T.IsTrue(run.Game.Terrain.Stream(world, home, 100000))
+        T.IsTrue(run.Game.Terrain.IsReadyWithin(at, 1))
+        int cx = run.Game.Terrain.ChunkCoordOf(at.X)
+        int cz = run.Game.Terrain.ChunkCoordOf(at.Z)
+        uint8 [] whole
+        T.IsTrue(run.Game.Terrain.ExportChunkDelta(world, cx, cz, whole))
+        // Choose a stream known to yield an item at any tier.
+        for seed : 1; seed < 1000; seed++ {
+            run.Game.Authority.SeedRolls((uint)seed)
+            roll : run.Game.Authority.LendRolls()
+            if roll.Below(100) < 18 && roll.Below(100) >= 45 { break }
+        }
+        run.Game.CasterNetId = nets[0]
+        QuaxelBreakRequest req
+        req.Shape = QuaxelBreakShape.Sphere
+        req.Origin = at + vec3(0.0, 0.65, 0.0)
+        req.Radius = 1.4
+        req.BreakPower = 99
+        req.TargetFlags = QuaxelVoxelMaterial.Wood
+        run.Game.ApplyWorldBreak(world, req)
+        run.Game.ApplyWorldBreak(world, req)
+        T.IsTrue(run.Game.Terrain.Placements[supply].Destroyed)
+        T.AreEqual(run.Game.PartyBreaks.Len, (long)1)
+        uint64 after = run.Game.Terrain.HashChunk(world, cx, cz)
+        HellfeatherCoopRuns.SendPartyBreaks(runs, run, world, server, ledger, 1.1)
+        T.AreEqual(run.Drops.Len, (long)1)
+        T.IsTrue(run.Drops[0].IsPublic)
+        T.IsTrue(run.Drops[0].LedgerItemId.Hi != (uint64)0 || run.Drops[0].LedgerItemId.Lo != (uint64)0)
+        T.AreEqual(run.Game.Ground.Entries.Len, (long)0)
+        run.Members[0].Position = run.Drops[0].Position
+        run.Members[1].Position = run.Drops[0].Position
+        uint32 id = run.Drops[0].DropId
+        runs.Runs[slot] :: run
+        uint8 [] delta
+        T.IsFalse(HellfeatherCoopRuns.ExportChunkDeltaAt(runs, world, slot, (uint32)12, cx, cz, delta))
+        T.IsTrue(HellfeatherCoopRuns.ExportChunkDeltaAt(runs, world, slot, clients[0], cx, cz, delta))
+        server.FlushReliableUdp(1.2, outbox)
+        QuaxelNetEndpoint to
+        uint8 [1200] data
+        int len = 0
+        int events = 0
+        int drops = 0
+        while outbox.Pop(to, data, len) {
+            QuaxelPacketReader reader
+            reader.Begin(len)
+            QuaxelPacketHeader h = reader.ReadHeader(data)
+            if h.Kind != QuaxelPacketKind.ReliableFrame { continue }
+            uint32 ackId = (uint32)0
+            uint32 ackBits = (uint32)0
+            uint32 through = (uint32)0
+            QuaxelReliableMessage msg = reader.ReadReliableFrame(data, ackId, ackBits, through)
+            if msg.Kind == QuaxelPacketKind.BreakEvent {
+                QuaxelBreakEvent ev
+                T.IsTrue(QuaxelBreakEventCodec.Decode(msg.Data, msg.Length, ev))
+                T.AreEqual(ev.InstanceId, (uint64)9005)
+                T.AreEqual(ev.SourceNetId, nets[0])
+                T.AreEqual(ev.ChunkHashAfter, after)
+                events++
+            } else if msg.Kind == QuaxelPacketKind.GroundLoot {
+                drops++
+            } else { continue }
+            T.IsTrue((int)to.Port == 21500 || (int)to.Port == 21501)
+        }
+        T.AreEqual(events, 2)
+        T.AreEqual(drops, 2)
+        T.IsTrue(HellfeatherCoopRuns.HandlePickup(runs, slot, clients[1], id, server, ledger, 1.4))
+        T.IsFalse(HellfeatherCoopRuns.HandlePickup(runs, slot, clients[0], id, server, ledger, 1.5))
+        // Restore the test fixture, then take the real melee and arrow paths.
+        replay :: runs.Runs[slot]
+        T.IsTrue(replay.Game.Terrain.ImportChunkDelta(world, cx, cz, whole))
+        QuaxelPlayerCommand cmd
+        HellfeatherPartyStrike hit
+        hit.Action = HellfeatherAction.Attack
+        hit.Origin = at - vec3(0.0, 0.0, 1.3)
+        hit.Aim = vec3(0.0, 0.0, 1.0)
+        hit.Reach = 2.4
+        replay.Members[0].Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.HandAxe
+        HellfeatherCoopRuns.StrikePartyProps(replay, world, 0, cmd, hit)
+        T.IsTrue(replay.Game.PartyBreaks.Len > 0)
+        T.IsTrue(replay.Game.Terrain.ImportChunkDelta(world, cx, cz, whole))
+        HellfeatherCoopShot arrow
+        arrow.Variant = HellfeatherMissile.Arrow
+        arrow.BreakPower = 40
+        arrow.State.OwnerNetId = nets[1]
+        arrow.State.Direction = hit.Aim
+        arrow.State.Position = at + vec3(0.0, 0.45, 0.8)
+        T.IsTrue(HellfeatherCoopRuns.ShotHitsPartyProps(replay, world, arrow, arrow.State.Position - hit.Aim * 1.6, false))
+        T.AreEqual(replay.Game.PartyBreaks[replay.Game.PartyBreaks.Len - 1].SourceNetId, nets[1])
+        // The same fireball detonates on a solid prop and on an enemy
+        // standing beside one. Its cast-time afterburn enlarges the cut.
+        HellfeatherCoopShot fireball
+        fireball.Variant = HellfeatherMissile.Fireball
+        fireball.State.OwnerNetId = nets[0]
+        fireball.State.Position = req.Origin
+        fireball.State.Radius = 0.35
+        fireball.Impact.Power = 100
+        fireball.Impact.ForceBurn = true
+        fireball.Impact.Supports.Snap = true
+        fireball.Impact.Cold = 8
+        for pass : 0...1 {
+            T.IsTrue(replay.Game.Terrain.ImportChunkDelta(world, cx, cz, whole))
+            long before = replay.Game.PartyBreaks.Len
+            T.IsTrue(HellfeatherCoopRuns.ShotHitsPartyProps(replay, world, fireball, req.Origin - hit.Aim * 1.6, pass == 1))
+            T.AreEqual(replay.Game.PartyBreaks.Len, before + 1)
+            T.AreEqual(replay.Game.PartyBreaks[before].SourceNetId, nets[0])
+            T.IsTrue(replay.Game.PartyBreaks[before].Request.Radius > 1.6)
+            T.AreEqual(replay.Game.Snow.Len, (long)1)
+            T.IsTrue(replay.Game.Terrain.Placements[supply].Destroyed)
+        }
+        runs.Runs[slot] :: replay
+        for client : clients { HellfeatherCoopRuns.RemoveMemberWithServer(runs, world, client, ledger, server) }
+        T.IsFalse(HellfeatherCoopRuns.IsActive(runs, slot))
+    }
+}

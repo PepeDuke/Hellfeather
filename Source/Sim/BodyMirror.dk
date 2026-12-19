@@ -16,6 +16,7 @@ HellfeatherShot
 HellfeatherSkeleton
 {
     uint32 NetId
+    uint32 OwnerNetId
     // Its model (HellfeatherSkeletonLooks).
     int Look
     uint32 MirrorSeenTick
@@ -27,6 +28,7 @@ HellfeatherSkeleton
 HellfeatherCrow
 {
     uint32 NetId
+    uint32 OwnerNetId
     uint32 MirrorSeenTick
     vec3 MirrorFrom
     vec3 MirrorTo
@@ -35,6 +37,9 @@ HellfeatherCrow
 
 HellfeatherSim
 {
+    // Zero for a lone hero. During a shared run this is the party member
+    // whose commands, rune board and minions are being stepped.
+    uint32 CasterNetId
     // The next id for a body the rules make (a shot, a summon).
     uint32 NextBodyNetId = 1
     // Her client: bodies the server's frames brought and took away.
@@ -79,6 +84,7 @@ HellfeatherSim
     {
         HellfeatherBodyView v = PosedBody(Skeletons[s].Body)
         v.NetId = Skeletons[s].NetId
+        v.OwnerNetId = Skeletons[s].OwnerNetId
         v.Look = HellfeatherBodyLook.Skeleton
         v.LookArg = Skeletons[s].Look
         v.Health = Skeletons[s].Health
@@ -90,6 +96,7 @@ HellfeatherSim
     {
         HellfeatherBodyView v = PosedBody(Crows[c].Body)
         v.NetId = Crows[c].NetId
+        v.OwnerNetId = Crows[c].OwnerNetId
         v.Look = HellfeatherBodyLook.Crow
         v.Position = Crows[c].Position
         v.Health = Crows[c].Health
@@ -170,6 +177,7 @@ HellfeatherSim
             MirrorBodiesAdded++
         }
         Skeletons[s].MirrorSeenTick = tick
+        Skeletons[s].OwnerNetId = v.OwnerNetId
         Skeletons[s].Health = v.Health
         Skeletons[s].MaxHealth = v.MaxHealth
         int body = Skeletons[s].Body
@@ -205,6 +213,8 @@ HellfeatherSim
             MirrorBodiesAdded++
         }
         Crows[c].MirrorSeenTick = tick
+        Crows[c].OwnerNetId = v.OwnerNetId
+        Crows[c].Retreating = v.Health <= 0
         Crows[c].Health = v.Health
         Crows[c].MaxHealth = v.MaxHealth
         vec3 shown = Crows[c].Position
@@ -314,7 +324,7 @@ HellfeatherSim
         if kind == 0 {
             LaunchFireball(world, way, 1, false)
             PlayerShots[0].Position = from
-        } else if kind == 1 { SpawnArrow(world, from, way * HellfeatherRunes.ArrowSpeed, 1, 0, 0, false, false, false) }
+        } else if kind == 1 { SpawnArrow(world, from, way * HellfeatherRunes.ArrowSpeed, 1, 0, 0, false, false, false, HellfeatherAction.None, HellfeatherItems.None) }
         else { FireForTest(world, from, way, true, 0) }
         for step : 0; step < 240; step++ {
             vec3 at = from
@@ -416,6 +426,86 @@ T{
         T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 1)
         T.AreEqual(client.Skeletons.Len, (long)0)
         T.AreEqual(client.Crows.Len, (long)0)
+    }
+
+    PartySummonsFollowOnlyTheirCasterAndShareEnemyAggro()
+    {
+        QuaxelWorld world()
+        HellfeatherSim server()
+        server.GameNetRole = QuaxelNetRole.Server
+        server.InCoopInstance = true
+        server.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(server.Spawner.Load(world))
+        HellfeatherSim client()
+        client.GameNetRole = QuaxelNetRole.Client
+        client.InCoopInstance = true
+        client.Terrain.RequestedScope = (uint64)9
+        uint32 stream = HellfeatherActorView.PartyStream(client.Terrain.RequestedScope)
+        client.Spawner.Data = HellfeatherEnemyData.Build()
+        T.IsTrue(client.Spawner.Load(world))
+        uint32 first = (uint32)90124
+        uint32 second = (uint32)78531
+        client.CasterNetId = first
+        int enemy = server.SpawnTestEnemy(world, vec3(1.0, 0.0, 0.0))
+        int a = server.SpawnTestEnemy(world, vec3(1.0, 0.0, 1.0))
+        int b = server.SpawnTestEnemy(world, vec3(-3.0, 0.0, 0.0))
+        int c = server.SpawnTestEnemy(world, vec3(-2.0, 0.0, 0.0))
+        for e : 0; e < server.Spawner.Encounters.Len; e++ { T.IsTrue(server.ShowEnemyForTest(world, e)) }
+        server.Enemies[a].Health = 0
+        server.Enemies[b].Health = 0
+        server.Enemies[c].Health = 0
+        server.CasterNetId = first
+        server.RaiseForTest(world, a)
+        server.SummonCrowForTest(world)
+        uint32 firstCrow = server.Crows[0].NetId
+        uint32 firstSkeleton = server.Skeletons[0].NetId
+        server.CasterNetId = second
+        server.RaiseForTest(world, b)
+        server.SummonCrowForTest(world)
+        server.RaiseForTest(world, c)
+        server.SummonCrowForTest(world)
+        T.AreEqual(server.Skeletons.Len, (long)2)
+        T.AreEqual(server.Crows.Len, (long)2)
+        T.AreEqual(server.Skeletons[0].NetId, firstSkeleton)
+        T.AreEqual(server.Crows[0].NetId, firstCrow)
+        T.AreEqual(server.ActiveCrowCount(), 1)
+
+        // The second caster's step and healing leave the first caster alone.
+        for n : 0; n < 2; n++ {
+            server.Crows[n].Health = 1
+            server.Skeletons[n].Health = 1
+            server.Skeletons[n].Cooldown = 1.0
+        }
+        server.HealNecroSummons(world, 50)
+        server.StepSkeletons(world, 0.05)
+        server.StepCrows(world, 0.05)
+        T.AreEqual(server.Crows[0].Health, 1)
+        T.AreEqual(server.Skeletons[0].Health, 1)
+        T.IsTrue(server.Crows[1].Health > 1 && server.Skeletons[1].Health > 1)
+        T.IsTrue(server.Crows[0].AttackCooldown > server.Crows[1].AttackCooldown)
+        T.IsTrue(server.Skeletons[0].Cooldown > server.Skeletons[1].Cooldown)
+        T.AreEqual(server.EnemySkeletonTarget(world, enemy, vec3(8.0, 0.0, 0.0)), 0)
+        server.DamageCrow(world, 1, 999)
+        T.AreEqual(server.ActiveCrowCount(), 0)
+
+        // Both models travel to both clients. Only one's own flock can dive.
+        QuaxelGameDatagram [] frame
+        T.AreEqual(server.WriteActorFrame(stream, (uint32)3, vec3(0.0, 0.0, 0.0), 50.0, (uint16)0, frame), 1)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 1)
+        T.AreEqual(client.Crows.Len, (long)2)
+        T.AreEqual(client.Skeletons.Len, (long)2)
+        T.AreEqual(client.ActiveCrowCount(), 1)
+        client.CasterNetId = second
+        T.AreEqual(client.ActiveCrowCount(), 0)
+        client.SummonCrowForTest(world)
+        T.AreEqual(client.Crows.Len, (long)2)
+        server.DropSummons(world, second)
+        T.AreEqual(server.WriteActorFrame(stream, (uint32)6, vec3(0.0, 0.0, 0.0), 50.0, (uint16)0, frame), 1)
+        T.AreEqual(client.ApplyFrameForTest(world, frame, 99), 1)
+        T.AreEqual(client.Crows.Len, (long)1)
+        T.AreEqual(client.Skeletons.Len, (long)1)
+        T.AreEqual(client.Crows[0].OwnerNetId, first)
+        T.AreEqual(client.Skeletons[0].OwnerNetId, first)
     }
 
     // A frame of many enemies and bodies splits into parts by bytes, and her

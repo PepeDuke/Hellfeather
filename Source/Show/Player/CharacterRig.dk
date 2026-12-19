@@ -4,6 +4,133 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 {
 }
 T{
+    WrenGaitPlantedFootHoldsThroughMidstanceAndReleasesOnPivot()
+    {
+        HellfeatherFootPlant leg
+        vec3 start = vec3(0.0, 0.0, 0.0)
+        vec3 fwd = vec3(0.0, 0.0, 1.0)
+        vec3 side = vec3(1.0, 0.0, 0.0)
+        T.AreEqual(leg.StanceOffset(start, fwd, start, 0.0).Length(), 0.0)
+        vec3 move = fwd * 0.06
+        T.IsTrue((move + leg.StanceOffset(move, fwd, move, 0.5)).Length() < 0.0001)
+        vec3 hold = leg.StanceOffset(move * 2.0, fwd, move * 2.0, 2.0)
+        T.IsTrue(hold.Z < -0.119)
+        T.AreEqual(leg.StanceOffset(move * 2.0, side, move, 2.5).Length(), 0.0)
+        T.AreEqual(leg.StanceOffset(start, fwd, start, 0.0).Length(), 0.0)
+        T.AreEqual(leg.StanceOffset(fwd * 5.0, fwd, fwd * 5.0, 0.5).Length(), 0.0)
+        T.AreEqual(leg.StanceOffset(start, fwd, start, 0.0).Length(), 0.0)
+        T.AreEqual(leg.StanceOffset(move, fwd, move, 4.0).Length(), 0.0)
+    }
+
+    WrenGaitFootfallsUseBothPlantedSolesWhenATickCrossesTwoCalls()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        game.Presentation.RecordEvents = true
+        int lower = game.Controllers[0].VisualNode
+        T.IsTrue(game.Controllers[0].Anim.PartRestart(world, lower, false, "walk"))
+        // Advance beyond both heel strikes, then dispatch the queued calls.
+        // Sampling the current volume would give the wrong stride positions.
+        world.AdvanceAnimations(0.65)
+        game.AnimationsAdvanced(world, 0.65)
+        for i : 0; i < world.AnimationCallCount(); i++ {
+            QuaxelAnimationCall call = world.AnimationCallAt(i)
+            if call.Node == lower { game.AnimationCall(world, call) }
+        }
+        T.AreEqual((int)game.Presentation.Recorded.Len, 2)
+        mat4 local = world.ModelMatrix(lower).Inverse()
+        for i : 0...1 {
+            HellfeatherSimEvent event = game.Presentation.Recorded[i]
+            T.AreEqual(event.Kind, HellfeatherSimEventKind.Footstep)
+            vec3 sole = vec3(local * vec4(event.Position, 1.0))
+            T.IsTrue(i == 0 ? sole.X < -2.0 | sole.X > 2.0)
+            T.IsTrue(sole.Z > 9.0)
+            int surface = game.Terrain.SurfaceAt(event.Position.X, event.Position.Z)
+            T.AreEqual(event.Value, HellfeatherSounds.Footing(surface, HellfeatherRealm.IsBelow(game.Terrain.Realm)).Value)
+        }
+    }
+
+    WrenGaitCompassKeepsPhaseAndAimAcrossAllEightDirections()
+    {
+        QuaxelWorld world()
+        HellfeatherCharacterAnim rig
+        vec3 aim = vec3(0.0, 0.0, 1.0)
+        rig.Initialize(aim)
+        rig.LowerPose.Animation = QuaxelAssets.LoadVoxelAnimation(world, "Assets/WarriorLower.qvox")
+        rig.UpperPose.Animation = QuaxelAssets.LoadVoxelAnimation(world, "Assets/WarriorUpper.qvox")
+        rig.LowerDressed = rig.LowerPose.Animation >= 0
+        rig.UpperDressed = rig.UpperPose.Animation >= 0
+        T.IsTrue(rig.LowerDressed && rig.UpperDressed)
+        string [8] clips = {"run", "walk_fl", "strafe_l", "walk_bl", "walk_back", "walk_br", "strafe_r", "walk_fr"}
+        float dt = 1.0 / 60.0
+        for i : 0; i < 8; i++ {
+            vec3 velocity = QuaxelAngle.TurnLeftXZ(aim, (float)i * QuaxelAngle.Pi / 4.0) * 4.0
+            for frame : 0; frame < 18; frame++ {
+                rig.AdvanceParts(world, 0, 0, "test", dt)
+                float phase = rig.PartPhase(world, false)
+                rig.StepRemoteAnimation(world, 0, 0, velocity, aim, 4.0, dt)
+                T.IsTrue(Math.Abs(rig.PartPhase(world, false) - phase) < 0.0001)
+                T.IsTrue(Math.Abs(rig.PartPhase(world, true) - phase) < 0.0001)
+            }
+            T.AreEqual(rig.PartClipName(world, false), clips[i])
+            T.AreEqual(rig.PartClipName(world, true), clips[i])
+            T.IsTrue(rig.UpperWorldFacing().Dot(aim) > 0.99)
+        }
+    }
+
+    WrenGaitBraceHoldsThenSlidesWithoutRestartingOrStealingASwing()
+    {
+        QuaxelWorld world()
+        HellfeatherCharacterAnim rig
+        vec3 aim = vec3(0.0, 0.0, 1.0)
+        vec3 still = vec3(0.0, 0.0, 0.0)
+        rig.Initialize(aim)
+        rig.LowerPose.Animation = QuaxelAssets.LoadVoxelAnimation(world, "Assets/WarriorLower.qvox")
+        rig.UpperPose.Animation = QuaxelAssets.LoadVoxelAnimation(world, "Assets/WarriorUpper.qvox")
+        rig.LowerDressed = rig.LowerPose.Animation >= 0
+        rig.UpperDressed = rig.UpperPose.Animation >= 0
+        T.IsTrue(rig.LowerDressed && rig.UpperDressed)
+        float dt = 1.0 / 60.0
+        HellfeatherMovePlan plan
+        plan.Displacement = aim * (4.0 * dt)
+        plan.PlannedSpeed = 4.0
+        plan.StepDuration = dt
+        HellfeatherMoveStepResult stop = HellfeatherMoveStep.Finish(plan, still, 0.0, dt)
+        for frame : 0; frame < 40; frame++ {
+            rig.NoteTravel(stop.Next.Position - stop.BeforePosition, stop.RejectedTravel, dt)
+            rig.StepAnimation(world, 0, 0, aim, 4.0, false, still, dt)
+            rig.AdvanceParts(world, 0, 0, "test", dt)
+        }
+        T.IsTrue(rig.Blocked > 0.99 && rig.BlockedDir.Dot(aim) > 0.99)
+        T.AreEqual(rig.PartClipName(world, false), "brace")
+        T.AreEqual(rig.PartClipName(world, true), "brace")
+        T.IsFalse(rig.LowerPose.Playing || rig.UpperPose.Playing)
+        for step : 0...19 {
+            rig.StepAnimation(world, 0, 0, aim, 4.0, true, aim * -1.0, dt)
+            rig.AdvanceParts(world, 0, 0, "test", dt)
+        }
+        T.AreEqual(rig.PartClipName(world, false), "brace")
+        T.AreEqual(rig.PartClipName(world, true), "idle")
+        T.IsTrue(rig.UpperWorldFacing().Dot(aim) < -0.99)
+        for step : 0...19 {
+            rig.StepAnimation(world, 0, 0, aim, 4.0, true, aim, dt)
+            rig.AdvanceParts(world, 0, 0, "test", dt)
+        }
+        T.AreEqual(rig.PartClipName(world, true), "brace")
+        T.IsTrue(rig.TriggerAction(world, 0, 0, HellfeatherAction.Attack, aim))
+        rig.StepAnimation(world, 0, 0, aim, 4.0, false, still, dt)
+        T.IsTrue(rig.IsSwingActive())
+        T.AreEqual(rig.PartClipName(world, true), rig.ActiveActionClip)
+        rig.NoteTravel(vec3(dt, 0.0, 0.0), stop.RejectedTravel, dt)
+        rig.StepAnimation(world, 0, 0, aim, 4.0, true, aim, dt)
+        T.AreEqual(rig.PartClipName(world, false), "strafe_l")
+        T.AreEqual(rig.PartClipName(world, true), rig.ActiveActionClip)
+        rig.NoteTravel(still, still, dt)
+        rig.StepAnimation(world, 0, 0, still, 4.0, false, still, dt)
+        T.AreEqual(rig.PartClipName(world, false), "idle")
+    }
+
     VelocityAcceleratesDeceleratesAndTriggersTurn180OnReversal()
     {
         HellfeatherGame game()
@@ -94,12 +221,11 @@ T{
         T.AreEqual(game.Enemies[behindIdx].Health, behindHp)
 
         // Dash aims toward mouse even when WASD is held in another direction.
-        game.Actions.Slots.Known[HellfeatherAction.Dash] = true
-        game.Actions.Slots.Assign(HellfeatherActionSlot.F, HellfeatherAction.Dash)
+        game.Quests.TitheMark = true
         game.MouseAimOverride = vec3(0.0, 0.0, 1.0)
         vec3 dashStart = game.PlayerPlace.Position
         input.SetDown(QuaxelKey.A, true)
-        game.RequestSlot(HellfeatherActionSlot.F)
+        input.SetDown(QuaxelKey.Shift, true)
         vec3 dashEnd = game.Simulate(world, input, 12)
         T.IsTrue(dashEnd.Z > dashStart.Z + 1.5)
     }
@@ -236,7 +362,7 @@ T{
         game.MouseAimOverride = sideAim * 4.5
         game.RequestSlot(HellfeatherActionSlot.Q)
         game.Simulate(world, input, 1)
-        T.AreEqual(world.CurrentClipName(upper), "cast")
+        T.AreEqual(world.CurrentClipName(upper), "crow_strike")
         T.AreEqual(game.Enemies[behindEnemy].Health, 500)
         T.IsTrue(game.Controllers[0].Anim.AimDir.Dot(sideAim) > 0.99)
 
@@ -248,7 +374,7 @@ T{
         game.Actions.Slots.Assign(HellfeatherActionSlot.Q, HellfeatherAction.PiercingShot)
         game.RequestSlot(HellfeatherActionSlot.Q)
         game.Simulate(world, input, 1)
-        T.AreEqual(world.CurrentClipName(upper), "cast")
+        T.AreEqual(world.CurrentClipName(upper), "pierce")
         T.IsTrue(game.ArrowShots.Len >= 1)
         vec3 arrowDir = Math.Normalize(vec3(game.ArrowShots[0].Velocity.X, 0.0, game.ArrowShots[0].Velocity.Z))
         T.IsTrue(arrowDir.Dot(sideAim) > 0.99)
@@ -259,6 +385,7 @@ T{
         game.Actions.Slots.Assign(HellfeatherActionSlot.Q, HellfeatherAction.Multishot)
         game.RequestSlot(HellfeatherActionSlot.Q)
         game.Simulate(world, input, 1)
+        T.AreEqual(world.CurrentClipName(upper), "multishot")
         T.AreEqual(game.ArrowShots.Len, 5)
         vec3 centerArrow = Math.Normalize(vec3(game.ArrowShots[2].Velocity.X, 0.0, game.ArrowShots[2].Velocity.Z))
         T.IsTrue(centerArrow.Dot(sideAim) > 0.99)
@@ -268,6 +395,7 @@ T{
         game.Actions.Slots.Assign(HellfeatherActionSlot.Q, HellfeatherAction.Volley)
         game.RequestSlot(HellfeatherActionSlot.Q)
         game.Simulate(world, input, 1)
+        T.AreEqual(world.CurrentClipName(upper), "volley")
         T.IsTrue(game.ArrowShots.Len >= 5)
         T.IsTrue(game.Controllers[0].Anim.AimDir.Dot(sideAim) > 0.99)
 
@@ -275,7 +403,7 @@ T{
         game.ClearArrowShots(world)
         game.Simulate(world, input, 25)
         HellfeatherAction [4] selfSkills = {HellfeatherAction.WarCry, HellfeatherAction.FlameWave, HellfeatherAction.Afterburn, HellfeatherAction.SummonCrows}
-        string [4] selfClips = {"shout", "wave", "summon", "summon"}
+        string [4] selfClips = {"shout", "wave", "afterburn", "call_crows"}
         for s : 0; s < 4; s++ {
             game.PlayerMana = game.PlayerMaxMana()
             game.Actions.Slots.Cooldowns[selfSkills[s]] = 0.0

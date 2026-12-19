@@ -1,0 +1,64 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    -AskChunkDelta(int cx, int cz)
+    {
+        uint8 [256] buf
+        for b : 0; b < 4; b++ {
+            buf[b] = (uint8)(((uint32)cx >> (uint32)(8 * b)) & (uint32)255)
+            buf[4 + b] = (uint8)(((uint32)cz >> (uint32)(8 * b)) & (uint32)255)
+        }
+        OnlineNet.Client.SendReliable(QuaxelPacketKind.ChunkSync, buf, 8)
+    }
+
+    -HearWorldBreak(QuaxelWorld& world, QuaxelBreakEvent ev)
+    {
+        if InCoopInstance {
+            if ev.InstanceId == (uint64)0 || ev.InstanceId != OnlineNet.CoopInstanceId || ev.BreakId <= NextPartyBreak { return }
+            NextPartyBreak = ev.BreakId
+            // A party member can be on the other side of the map, or the
+            // handoff can still be building our first chunk. Keep these
+            // ordered requests until the destination ground is present.
+            PartyBreaks += ev
+        } else if ev.InstanceId == (uint64)0 && !OnlineWorldless() && OnBreakGround() {
+            ReplayWorldBreak(world, ev)
+        }
+    }
+
+    -ReplayWaitingBreaks(QuaxelWorld& world)
+    {
+        if PartyBreaks.Len == 0 || !InCoopInstance || OnlineWorldless() || !OnBreakGround() { return }
+        int i = 0
+        while i < PartyBreaks.Len {
+            QuaxelBreakEvent ev = PartyBreaks[i]
+            // The placement anchor can sit across a seam from its hit.
+            if !Terrain.IsReadyWithin(ev.Request.Origin, Math.Min(1, Terrain.ShowRadius)) {
+                i++
+                continue
+            }
+            PartyBreaks -= [i]
+            ReplayWorldBreak(world, ev)
+        }
+    }
+
+    -ReplayWorldBreak(QuaxelWorld& world, QuaxelBreakEvent ev)
+    {
+        bool echo = !InCoopInstance && ev.SourceNetId == OnlineNet.Client.LocalNetId && OnlineNet.PredictedBreaks.Consume(ev.Tick, ev.ActionSeq)
+        if echo {
+            OnlineNet.PredictedBreakEchoesDeduped++
+        } else {
+            ApplyingReplicatedBreak = true
+            ApplyWorldBreak(world, ev.Request)
+            ApplyingReplicatedBreak = false
+            OnlineNet.ReplicatedBreaksApplied++
+        }
+        if ev.ChunkHashAfter == (uint64)0 { return }
+        int cx = Terrain.ChunkCoordOf(ev.Request.Origin.X)
+        int cz = Terrain.ChunkCoordOf(ev.Request.Origin.Z)
+        if Terrain.HashChunk(world, cx, cz) == ev.ChunkHashAfter {
+            OnlineNet.BreakHashMatches++
+        } else {
+            OnlineNet.Client.Stats.TerrainReplayCorrections++
+            AskChunkDelta(cx, cz)
+        }
+    }
+}

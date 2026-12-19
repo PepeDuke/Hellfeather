@@ -166,7 +166,7 @@ HellfeatherDialogue
             NumberWasDown = numberDown
             return
         }
-        if Typing() { Shown += deltaSeconds * CharactersPerSecond }
+        if Typing() { RevealText(Beats[Beat].Text, deltaSeconds) }
         if advanceDown && !AdvanceWasDown { AdvancePressed = true }
         if leaveDown && !LeaveWasDown { LeavePressed = true }
         if numberDown > 0 && numberDown != NumberWasDown { NumberPressed = numberDown }
@@ -176,6 +176,28 @@ HellfeatherDialogue
     }
 
     // Finishes the beat being typed, or moves to the next.
+    // Keep fractional progress through the pause after each punctuation
+    // mark. A long frame can reveal several letters without skipping a pause.
+    -RevealText(string text, float seconds)
+    {
+        while seconds > 0.0 && Shown < (float)Length(text) {
+            int index = (int)Shown
+            float interval = 1.0 / CharactersPerSecond
+            if index > 0 {
+                uint previous = CodeUnitAt(text, (long)(index - 1))
+                if previous == (uint)44 { interval += 0.085 }
+                if previous == (uint)46 || previous == (uint)33 || previous == (uint)63 { interval += 0.175 }
+            }
+            float remaining = ((float)(index + 1) - Shown) * interval
+            if seconds < remaining {
+                Shown += seconds / interval
+                return
+            }
+            Shown = (float)(index + 1)
+            seconds -= remaining
+        }
+    }
+
     Advance()
     {
         if Beat >= Beats.Len { return }
@@ -217,7 +239,7 @@ HellfeatherDialogue
             return
         }
         Scale = ui.ScaleFor(width, height)
-        bool pressed = mouseDown && !MouseWasDown
+        bool pressed = mouseDown && !MouseWasDown && (CloseUp || mouseX >= 0)
         MouseWasDown = mouseDown
         if CloseUp { DrawCloseUp(ui, width, height, mouseX, mouseY) }
         else { DrawPanel(ui, width, height, mouseX, mouseY) }
@@ -243,11 +265,11 @@ HellfeatherDialogue
         int gridWidth = width / Scale
         int gridHeight = height / Scale
         int boxTop = gridHeight - BoxHeight
-        ui.OverlayRect(0, 0, gridWidth, BarHeight, 0xF0000000)
-        ui.OverlayRect(0, BarHeight, gridWidth, 1, 0xFF3A2C1E)
-        ui.OverlayRect(0, boxTop, gridWidth, BoxHeight, 0xF00C0907)
-        ui.OverlayRect(0, boxTop, gridWidth, 1, 0xFF6A5236)
-        ui.OverlayRect(0, boxTop + 2, gridWidth, 1, 0xFF2A2018)
+        ui.OverlayRect(0, 0, gridWidth + 1, BarHeight, 0xF0000000)
+        ui.OverlayRect(0, BarHeight, gridWidth + 1, 1, 0xFF3A2C1E)
+        ui.OverlayRect(0, boxTop, gridWidth + 1, BoxHeight + 1, 0xF00C0907)
+        ui.OverlayRect(0, boxTop, gridWidth + 1, 1, 0xFF6A5236)
+        ui.OverlayRect(0, boxTop + 2, gridWidth + 1, 1, 0xFF2A2018)
         int textLeft = Math.Max(8, gridWidth / 6)
         int textWidth = gridWidth - textLeft * 2
         int columns = Math.Max(10, (textWidth + 1) / 6)
@@ -275,9 +297,8 @@ HellfeatherDialogue
             long at = 0
             int y = boxTop + 12
             for line : lines {
-                if reveal <= 0 { break }
+                if at >= (long)reveal { break }
                 HellfeatherKeyWords.DrawLine(ui, textLeft, y, line, reveal, beat.Text, marks, at, color)
-                reveal -= (int)Length(line)
                 y += 11
             }
             // A blinking mark when there is more to read.
@@ -300,8 +321,9 @@ HellfeatherDialogue
     }
 
     // The plain panel at the top: the name, every beat, and the replies.
-    -DrawPanel(QuaxelUi& ui, int width, int height, int mouseX, int mouseY)
+    PlacePanel(int width, int scale)
     {
+        Scale = scale
         int gridWidth = width / Scale
         PanelWidth = Math.Min(gridWidth - 8, 292)
         int columns = (PanelWidth - 12 + 1) / 6
@@ -313,12 +335,18 @@ HellfeatherDialogue
         PanelHeight = 16 + lineCount * 9 + 4 + (int)Options.Len * RowHeight + 4
         PanelX = (gridWidth - PanelWidth) / 2
         PanelY = 22
+    }
+
+    -DrawPanel(QuaxelUi& ui, int width, int height, int mouseX, int mouseY)
+    {
+        PlacePanel(width, Scale)
         ui.OverlayRect(PanelX, PanelY, PanelWidth, PanelHeight, 0xE8100C0A)
         ui.OverlayRect(PanelX, PanelY, PanelWidth, 1, 0xFF6A5236)
         ui.OverlayRect(PanelX, PanelY + PanelHeight - 1, PanelWidth, 1, 0xFF6A5236)
         ui.OverlayRect(PanelX, PanelY, 1, PanelHeight, 0xFF6A5236)
         ui.OverlayRect(PanelX + PanelWidth - 1, PanelY, 1, PanelHeight, 0xFF6A5236)
         ui.OverlayText(PanelX + 6, PanelY + 5, Speaker, 0xFFE0B860)
+        int columns = (PanelWidth - 12 + 1) / 6
         int y = PanelY + 16
         for beat : Beats {
             uint color = beat.Voice == HellfeatherVoice.Narration ? 0xFFB8AC98 | 0xFFE6DED0
@@ -327,7 +355,7 @@ HellfeatherDialogue
             marks : HellfeatherKeyWords.Mark(text)
             long at = 0
             for line : lines {
-                HellfeatherKeyWords.DrawLine(ui, PanelX + 6, y, line, (int)Length(line), text, marks, at, color)
+                HellfeatherKeyWords.DrawLine(ui, PanelX + 6, y, line, (int)Length(text), text, marks, at, color)
                 y += 9
             }
         }
@@ -431,6 +459,24 @@ T{
         T.AreEqual(lines[0], "abcd")
         T.AreEqual(lines[1], "efgh")
         T.AreEqual(lines[2], "ij")
+    }
+
+    CommasBreatheAndPeriodsPauseLonger()
+    {
+        HellfeatherDialogue a
+        HellfeatherDialogue b
+        a.Begin("Edda", 1, true)
+        b.Begin("Edda", 1, true)
+        a.Say("I, you.")
+        b.Say("I. You.")
+        a.Step(0.15, false, false, 0)
+        b.Step(0.15, false, false, 0)
+        T.IsTrue(a.Shown >= 3.0 && b.Shown < 3.0)
+        b.Advance()
+        T.IsFalse(b.Typing())
+        T.AreEqual(b.Beat, 0)
+        a.Step(0.8, false, false, 0)
+        T.IsFalse(a.Typing())
     }
 
     ACloseUpShowsOneBeatAtATimeThenTheReplies()

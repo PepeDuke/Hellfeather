@@ -1,3 +1,8 @@
+HellfeatherWindow : int
+#@{
+    None, Talk, QuayBoard, Reward, Shop, Stash, Stats, Passives, Quests, Runes, Inventory, Waypoint, Console
+}
+
 HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 {
     int CameraNode
@@ -161,7 +166,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     -bool SpawnGlobes(QuaxelWorld& world)
     {
         if !Globes.Spawn(world, CameraNode) || !HudVoxels.Spawn(world, CameraNode) { return false }
-        Globes.Anchor(world, WindowWidth(), WindowHeight(), WindowWidth())
+        Globes.Anchor(world, WindowWidth(), WindowHeight())
         return true
     }
 
@@ -172,6 +177,9 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         NotePlayerStepStart()
         SpokeThisStep = false
         StepFront(world, input, deltaSeconds)
+        // Consume presses during menus, loading, cutscenes and text entry.
+        if !UseNetworkedStep { DashKeyHeld = input.IsDown(QuaxelKey.Shift) }
+        StepWrenPose(world, deltaSeconds)
         StepSeeThrough(world, deltaSeconds)
         if GameNetRole == QuaxelNetRole.Client && !SpokeThisStep { HoldOnline(world, deltaSeconds) }
     }
@@ -199,6 +207,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if StepScreens(world, input, deltaSeconds) { return }
         // A cutscene holds the game still and has every key to itself.
         if Cutscene.Playing {
+            if GameNetRole == QuaxelNetRole.Client { OnlineClientPump(world) }
             StepCutscene(world, input, deltaSeconds)
             ViewTerrainFromCamera(world)
             return
@@ -283,22 +292,43 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if !Terrain.ViewFrom(world, view.Forward(), focus) { Print("Terrain view failed") }
     }
 
+    // Sample the frame that emitted the call. A long step may have crossed
+    // both contacts before the displayed animator reached its current frame.
+    -vec3 FootstepPosition(QuaxelWorld& world, QuaxelAnimationCall call, QuaxelAnimator pose)
+    {
+        if call.Node == 0 || world.ClipNameOf(pose) != call.Clip { return PlayerPlace.Position }
+        bool left = call.Frame == 6 || call.Clip == "turn_l" || (call.Clip == "turn_180" && call.Frame == 1)
+        pose.Frame = call.Frame
+        QuaxelTransform sole
+        if !world.SocketLocal(world.PoseVolume(pose), left ? "boot_l" | "boot_r", sole) { return PlayerPlace.Position }
+        if call.Frame == 2 || call.Frame == 6 {
+            sole.Position = left ? Wardrobe.LeftPlant.Landing(true, sole.Position) | Wardrobe.RightPlant.Landing(false, sole.Position)
+        }
+        vec3 at = vec3(world.ModelMatrix(call.Node) * vec4(sole.Position, 1.0))
+        int col = Terrain.ColumnAt(at.X)
+        int row = Terrain.ColumnAt(at.Z)
+        if Terrain.IsBlockedColumn(col, row) { return PlayerPlace.Position }
+        int height = Terrain.DrawnColumnHeight(col, row)
+        if height >= 0 { at.Y = Terrain.SurfaceY(height) }
+        return at
+    }
+
     // Her models' `call` lines: footstep from lower body, and swing_start /
-    // swing_whoosh from upper body through her attack and cleave.
+    // swing_whoosh from upper body through her weapon actions.
     AnimationCall(QuaxelWorld& world, QuaxelAnimationCall call)
     {
         for controller : Controllers {
             if controller.VisualNode != call.Node && controller.UpperVisualNode != call.Node { continue }
             Sfx.SetSpace(world, HellfeatherSounds.SpaceOf(Terrain.Realm))
             if call.Name == "footstep" {
-                vec3 feet = PlayerPlace.Position
-                ShowFootstep(world, HellfeatherSounds.Footing(Terrain.SurfaceAt(feet.X, feet.Z), HellfeatherRealm.IsBelow(Terrain.Realm)))
+                vec3 feet = FootstepPosition(world, call, controller.Anim.LowerPose)
+                ShowFootstep(world, feet, HellfeatherSounds.Footing(Terrain.SurfaceAt(feet.X, feet.Z), HellfeatherRealm.IsBelow(Terrain.Realm)))
             }
             else if call.Name == "swing_start" {
-                ShowSwing(world, HellfeatherSwing.Start, WeaponCategory())
+                if !RangedWindup(controller.Anim.ActiveActionClip) { ShowSwing(world, HellfeatherSwing.Start, WeaponCategory()) }
             }
             else if call.Name == "swing_whoosh" {
-                ShowSwing(world, HellfeatherSwing.Whoosh, WeaponCategory())
+                if !RangedWindup(controller.Anim.ActiveActionClip) { ShowSwing(world, HellfeatherSwing.Whoosh, WeaponCategory()) }
             }
             return
         }
@@ -332,13 +362,30 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 
     // Items on the ground do not count: only a left click picks one up, and
     // ClickWorld decides whether it does.
-    -bool ClickTaken(int mouseX, int mouseY)
+    // Match the overlay submission order, front to back. Carrying an item
+    // captures the world but still lets the player target the other window.
+    -HellfeatherWindow WindowAt(int x, int y)
     {
-        return Inventory.Captures(mouseX, mouseY) || StatsScreen.Captures(mouseX, mouseY) || Passives.Captures(mouseX, mouseY) || Runes.Captures(mouseX, mouseY) || QuestLog.Captures(mouseX, mouseY) || Shop.Captures(mouseX, mouseY) || Stash.Captures(mouseX, mouseY) || Actions.Captures(mouseX, mouseY) || People.Hovered >= 0 || Talk.Captures(mouseX, mouseY) || WaypointWindow.Captures(mouseX, mouseY)
+        if Console.Open { return HellfeatherWindow.Console }
+        if WaypointWindow.Captures(x, y) { return HellfeatherWindow.Waypoint }
+        if Inventory.OverPanel(x, y) { return HellfeatherWindow.Inventory }
+        if Runes.Captures(x, y) { return HellfeatherWindow.Runes }
+        if QuestLog.Captures(x, y) { return HellfeatherWindow.Quests }
+        if Passives.Captures(x, y) { return HellfeatherWindow.Passives }
+        if StatsScreen.Captures(x, y) { return HellfeatherWindow.Stats }
+        if Stash.Captures(x, y) { return HellfeatherWindow.Stash }
+        if Shop.Captures(x, y) { return HellfeatherWindow.Shop }
+        if RewardWindow.Captures(x, y) { return HellfeatherWindow.Reward }
+        if QuayBoard.Captures(x, y) { return HellfeatherWindow.QuayBoard }
+        if Talk.Captures(x, y) { return HellfeatherWindow.Talk }
+        return HellfeatherWindow.None
     }
 
-    // Decides what a click on the world means. Holding an item drops it, and a
-    // click on an item takes it, so neither of them also swings the axe.
+    -bool ClickTaken(int mouseX, int mouseY)
+    {
+        return WindowAt(mouseX, mouseY) != HellfeatherWindow.None || Inventory.Captures(mouseX, mouseY) || Actions.Captures(mouseX, mouseY) || People.Hovered >= 0
+    }
+
     ClickWorld(QuaxelWorld& world, int mouseX, int mouseY, bool held)
     {
         bool pressed = held && !MouseHeld
@@ -349,11 +396,11 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if taking { MouseHeld = held }
         else { SampleAttack(mouseX, mouseY, held) }
         if !pressed || PlayerHealth <= 0 { return }
+        if WindowAt(mouseX, mouseY) != HellfeatherWindow.None || Actions.Captures(mouseX, mouseY) { return }
         if Inventory.Items.Held != HellfeatherItems.None {
-            if !Inventory.OverPanel(mouseX, mouseY) && !StatsScreen.OverPanel(mouseX, mouseY) && !Passives.OverPanel(mouseX, mouseY) && !Runes.OverPanel(mouseX, mouseY) && !QuestLog.OverPanel(mouseX, mouseY) && !Shop.OverPanel(mouseX, mouseY) && !Stash.OverPanel(mouseX, mouseY) && !RewardWindow.OverPanel(mouseX, mouseY) && !Actions.OverBar(mouseX, mouseY) { DropHeld(world) }
+            DropHeld(world)
             return
         }
-        if Talk.Captures(mouseX, mouseY) { return }
         if Ground.Hovered >= 0 { TakeFromGround(world, Ground.Hovered) }
         else if People.Hovered >= 0 && People.InReach(People.Hovered, PlayerPlace.Position) { UseOrTrade(world, People.Hovered) }
     }
@@ -438,6 +485,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             mask.Add(Actions.BarLeft, Actions.BarTop, HellfeatherActionArt.BarWidth, HellfeatherActionArt.BarHeight + 8)
             mask.Add(Actions.BarLeft - 4, Actions.BarTop - 24, HellfeatherActionArt.BodyLeft + 8, 24)
             mask.Add(Actions.BarLeft + HellfeatherActionArt.BodyRight - 4, Actions.BarTop - 24, HellfeatherActionArt.BarWidth - HellfeatherActionArt.BodyRight + 8, 24)
+            Actions.AddDashMask(mask)
         }
         if Globes.FrameTop > 0 && HudVoxels.Volume >= 0 {
             int top = Globes.FrameTop / scale
@@ -445,6 +493,27 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             mask.Add(Globes.ManaLeft / scale, top, (Globes.ManaRight - Globes.ManaLeft) / scale + 1, height / scale - top)
         }
         return mask
+    }
+
+    -PlaceWindows(int width, int height, int scale)
+    {
+        if Inventory.Open { Inventory.PlacePanel(width, height, scale) }
+        if Runes.Open { Runes.PlacePanel(width, height, scale) }
+        if QuestLog.Open { QuestLog.PlacePanel(width, height, scale) }
+        if Passives.Open { Passives.PlacePanel(width, height, scale) }
+        if StatsScreen.Open { StatsScreen.PlacePanel(width, height, scale) }
+        if Stash.Open { Stash.PlacePanel(width, height, scale) }
+        if Shop.Open { Shop.PlacePanel(width, height, scale) }
+        if RewardWindow.Open { RewardWindow.PlacePanel(width, height, scale) }
+        if Talk.Open && !Talk.CloseUp { Talk.PlacePanel(width, scale) }
+        if QuayBoard.Open {
+            QuayBoard.BottomLimit = Actions.BarTop
+            QuayBoard.PlacePanel(width, height, scale)
+        }
+        if WaypointWindow.Open {
+            WaypointWindow.BottomLimit = Actions.BarTop
+            WaypointWindow.PlacePanel(width, height, scale)
+        }
     }
 
     UpdateUi(QuaxelUi& ui, QuaxelWorld& world)
@@ -495,14 +564,23 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         }
         // Whether the conversation has this click, taken before it handles the
         // click: a reply that ends it would otherwise leave the click to swing.
-        bool talkHasClick = Talk.Captures(mouseX, mouseY) || WaypointWindow.Captures(mouseX, mouseY) || RewardWindow.Captures(mouseX, mouseY) || QuayBoard.Captures(mouseX, mouseY)
-        // Drawn first, so that the inventory panel covers the titles.
+        HellfeatherWindow owner = HellfeatherWindow.None
+        int scale = 1
         if hasWindow {
-            bool panelsFree = !Inventory.Captures(mouseX, mouseY) && !StatsScreen.Captures(mouseX, mouseY) && !Passives.Captures(mouseX, mouseY) && !Runes.Captures(mouseX, mouseY) && !QuestLog.Captures(mouseX, mouseY) && !Shop.Captures(mouseX, mouseY) && !Stash.Captures(mouseX, mouseY) && !Actions.Captures(mouseX, mouseY) && !RewardWindow.Captures(mouseX, mouseY) && !QuayBoard.Captures(mouseX, mouseY)
+            scale = ui.ScaleFor(windowWidth, windowHeight)
+            Globes.Anchor(world, windowWidth, windowHeight)
+            Actions.RunesLocked = !RunesUnlocked()
+            Actions.HealthRight = Globes.HealthRight
+            Actions.CoveredLeft = StatsScreen.Open || Passives.Open || Runes.Open || QuestLog.Open || Shop.Open || Stash.Open ? (HellfeatherInventoryScreen.Margin + HellfeatherInventoryArt.PanelWidth) * scale | 0
+            int clearWidth = Inventory.Open ? HellfeatherInventoryArt.PanelLeft(windowWidth, scale, true) * scale | windowWidth
+            Actions.Place(ui, windowWidth, windowHeight, clearWidth)
+            PlaceWindows(windowWidth, windowHeight, scale)
+            owner = WindowAt(mouseX, mouseY)
+            bool panelsFree = owner == HellfeatherWindow.None && !Inventory.Captures(mouseX, mouseY) && !Actions.Captures(mouseX, mouseY)
             HellfeatherHudMask mask = HudMask(ui, windowWidth, windowHeight)
             People.Mask = mask
             Ground.Mask = mask
-            DrawPeople(ui, world, windowWidth, windowHeight, mouseX, mouseY, panelsFree && !Talk.Captures(mouseX, mouseY) && !WaypointWindow.Captures(mouseX, mouseY))
+            DrawPeople(ui, world, windowWidth, windowHeight, mouseX, mouseY, panelsFree)
             DrawChalkYardUi(ui, world, windowWidth, windowHeight)
             Ground.DrawLabels(ui, world, CameraNode, PlayerPlace.Position, windowWidth, windowHeight, mouseX, mouseY, panelsFree)
             // Other players' names above the world labels, under every panel.
@@ -512,11 +590,40 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             DrawAimLines(ui, world, windowWidth, windowHeight)
             DrawAutoMap(ui, world, windowWidth, windowHeight)
             DrawEnemyPlate(ui, world, windowWidth, windowHeight, mouseX, mouseY, panelsFree && Ground.Hovered < 0 && People.Hovered < 0)
-            Talk.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown)
+        }
+        if owner == HellfeatherWindow.Talk || owner == HellfeatherWindow.Waypoint || owner == HellfeatherWindow.Reward || owner == HellfeatherWindow.QuayBoard || owner == HellfeatherWindow.Console {
+            MouseHeld = mouseDown
+            RightMouseHeld = rightDown
+        } else {
+            ClickWorld(world, mouseX, mouseY, mouseDown)
+            SampleRightClick(mouseX, mouseY, rightDown)
+        }
+        if hasWindow {
+            // Only the front window sees the pointer. All windows still see
+            // button releases so a held press can't start again underneath.
+            int [13] pointerX
+            for layer : HellfeatherWindow { pointerX[layer] = owner == layer ? mouseX | -windowWidth }
+            Globes.DrawValues(ui, windowWidth, windowHeight, PlayerHealth, PlayerMana)
+            int hudMouseX = Actions.Captures(mouseX, mouseY) ? -windowWidth | pointerX[HellfeatherWindow.None]
+            DrawStatusColumn(ui, world, windowWidth, windowHeight, hudMouseX, mouseY)
+            DrawSummonColumn(ui, windowWidth, windowHeight, hudMouseX, mouseY)
+            Actions.ExperienceShare = Passives.Level.Share()
+            Actions.UnspentPoints = Passives.Open ? 0 | Passives.Points()
+            Actions.Clock = (float)((double)StepsSimulated * Quaxel.FixedDeltaSeconds())
+            Actions.ComboState = Combo
+            Actions.Basic = HellfeatherBasic.Of(Inventory.Items.Equipped[HellfeatherSlot.MainHand])
+            Actions.Trading = Shop.Open
+            Actions.PanelOpen[HellfeatherHudPanel.Inventory] = Inventory.Open
+            Actions.PanelOpen[HellfeatherHudPanel.Runes] = Runes.Open
+            Actions.PanelOpen[HellfeatherHudPanel.Quests] = QuestLog.Open
+            Actions.PanelOpen[HellfeatherHudPanel.Stats] = StatsScreen.Open
+            Actions.PanelOpen[HellfeatherHudPanel.Passives] = Passives.Open
+            Actions.Portals = Inventory.Items.Portals
+            Actions.UpdatePlaced(ui, mouseX, mouseY, mouseDown, owner != HellfeatherWindow.None, Means())
+            Talk.Update(ui, windowWidth, windowHeight, pointerX[HellfeatherWindow.Talk], mouseY, mouseDown)
             if Talk.Chosen != HellfeatherReply.None { Answer(world, Talk.Chosen) }
             if QuayBoard.Open {
-                QuayBoard.BottomLimit = Actions.BarTop
-                QuayBoard.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown)
+                QuayBoard.Update(ui, windowWidth, windowHeight, pointerX[HellfeatherWindow.QuayBoard], mouseY, mouseDown)
                 if QuayBoard.ChosenAct >= 0 { JoinActCircleFromBoard(world, QuayBoard.ChosenAct) }
             }
             DrawTutorial(ui, world, windowWidth, windowHeight)
@@ -527,68 +634,41 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             QuestLog.Notice(quests)
             // Where she is, in the corner the open panels on the left would cover.
             if !StatsScreen.Open && !Passives.Open && !Runes.Open && !QuestLog.Open && !Shop.Open && !Stash.Open { HellfeatherZoneNames.Draw(ui, ZoneName()) }
-        }
-        // A click the conversation took never reaches the world.
-        if talkHasClick {
-            MouseHeld = mouseDown
-            RightMouseHeld = rightDown
-        }
-        if Console.Open {
-            MouseHeld = mouseDown
-            RightMouseHeld = rightDown
-        } else {
-            // Before the panels handle this click, so closing one cannot also swing the axe.
-            ClickWorld(world, mouseX, mouseY, mouseDown)
-            SampleRightClick(mouseX, mouseY, rightDown)
-        }
-        if hasWindow {
-            // Under the inventory, which covers it when the window is too narrow for both.
-            int clearWidth = Inventory.Open ? Inventory.PanelLeft * Inventory.PanelScale | windowWidth
-            // Worked out here, since the stats panel places itself after the bar.
-            int coveredLeft = StatsScreen.Open || Passives.Open || Runes.Open || QuestLog.Open || Shop.Open || Stash.Open ? (HellfeatherStatsScreen.Margin + HellfeatherInventoryArt.PanelWidth) * ui.ScaleFor(windowWidth, windowHeight) | 0
-            Actions.CoveredLeft = coveredLeft
-            Actions.ExperienceShare = Passives.Level.Share()
-            Actions.UnspentPoints = Passives.Open ? 0 | Passives.Points()
-            Actions.Clock = (float)((double)StepsSimulated * Quaxel.FixedDeltaSeconds())
-            Actions.ComboSkill = Combo.LastSkill
-            Actions.ComboRhythm = Combo.Rhythm
-            Actions.ComboStacks = Combo.Stacks
-            Actions.Trading = Shop.Open
-            Actions.RunesLocked = !RunesUnlocked()
-            Actions.PanelOpen[HellfeatherHudPanel.Inventory] = Inventory.Open
-            Actions.PanelOpen[HellfeatherHudPanel.Runes] = Runes.Open
-            Actions.PanelOpen[HellfeatherHudPanel.Quests] = QuestLog.Open
-            Actions.PanelOpen[HellfeatherHudPanel.Stats] = StatsScreen.Open
-            Actions.PanelOpen[HellfeatherHudPanel.Passives] = Passives.Open
-            Actions.Portals = Inventory.Items.Portals
-            Globes.CoveredLeft = coveredLeft
-            Actions.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown, clearWidth, Inventory.OverPanel(mouseX, mouseY) || StatsScreen.OverPanel(mouseX, mouseY) || Passives.OverPanel(mouseX, mouseY) || Runes.OverPanel(mouseX, mouseY) || QuestLog.OverPanel(mouseX, mouseY) || Shop.OverPanel(mouseX, mouseY) || Stash.OverPanel(mouseX, mouseY), Means())
             if Actions.PortalRequest {
                 Actions.PortalRequest = false
                 OpenPortal(world)
             }
             // Before the inventory, which draws the item on the cursor over every panel.
-            UpdateRewardWindow(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown)
+            HellfeatherTooltip.Begin(windowWidth / scale, windowHeight / scale)
+            UpdateRewardWindow(ui, windowWidth, windowHeight, pointerX[HellfeatherWindow.Reward], mouseY, mouseDown)
             Shop.HeldMods = Inventory.Items.HeldMods
-            Shop.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown, Purse(), Inventory.Items.Held)
+            Shop.Update(ui, windowWidth, windowHeight, pointerX[HellfeatherWindow.Shop], mouseY, mouseDown, Purse(), Inventory.Items.Held)
             ApplyShopRequests()
             Stash.ShiftHeld = ShiftHeld
-            Stash.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown, Inventory.Items.Held)
+            Stash.Update(ui, windowWidth, windowHeight, pointerX[HellfeatherWindow.Stash], mouseY, mouseDown, Inventory.Items.Held)
             ApplyChestRequest()
             stats : Stats()
             StatsScreen.Level = Passives.Level.Level
             StatsScreen.Experience = Passives.Level.Experience
             StatsScreen.ToNext = Passives.Level.ToNext()
-            StatsScreen.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown, stats, PlayerHealth, PlayerMana)
-            Passives.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown, rightDown)
+            StatsScreen.Update(ui, windowWidth, windowHeight, pointerX[HellfeatherWindow.Stats], mouseY, mouseDown, stats, PlayerHealth, PlayerMana)
+            Passives.Update(ui, windowWidth, windowHeight, pointerX[HellfeatherWindow.Passives], mouseY, mouseDown, rightDown)
             Quests.FeathersHeld = Inventory.Items.FeatherCount()
             HellfeatherQuests progress = Quests
-            QuestLog.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown, progress)
+            QuestLog.Update(ui, windowWidth, windowHeight, pointerX[HellfeatherWindow.Quests], mouseY, mouseDown, progress)
             // The board and the bag share the cursor's item.
             Runes.Level = Passives.Level.Level
             Runes.Held = Inventory.Items.Held
-            Runes.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown)
+            Runes.HeldStone = Inventory.Items.HeldMods.Rune
+            Runes.RightDown = rightDown
+            if Runes.Open && Runes.Tab > 0 {
+                if AtLoom() { PrepareWorkshop(true, Actions.Clock) }
+                else { Runes.Close() }
+            }
+            Runes.Update(ui, windowWidth, windowHeight, pointerX[HellfeatherWindow.Runes], mouseY, mouseDown)
             Inventory.Items.ReplaceHeld(Runes.Held)
+            Inventory.Items.HeldMods.Rune = Runes.HeldStone
+            SettleWorkshop()
             Inventory.Trading = Shop.Open
             Inventory.CanSell = Shop.Open
             Inventory.BuysFeathers = BuysFeathers()
@@ -596,7 +676,10 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             Inventory.ShiftHeld = ShiftHeld
             Inventory.CanStore = Stash.Open
             Inventory.RightDown = rightDown
+            // The held item follows the physical cursor across windows.
+            Inventory.PointerBlocked = owner != HellfeatherWindow.Inventory
             Inventory.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown)
+            HellfeatherTooltip.Finish(ui)
             TakePanelItemLogs()
             if Inventory.IdentifiedRequest {
                 Inventory.IdentifiedRequest = false
@@ -615,15 +698,10 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             // An item the bag had no room for when the panel closed goes on the ground.
             if !Inventory.Open { DropHeld(world) }
             // Last of the windows, so the action bar and the panels never draw over it.
-            WaypointWindow.BottomLimit = Actions.BarTop
-            WaypointWindow.Update(ui, windowWidth, windowHeight, mouseX, mouseY, mouseDown)
+            WaypointWindow.Update(ui, windowWidth, windowHeight, pointerX[HellfeatherWindow.Waypoint], mouseY, mouseDown)
             ApplyWaypointChoice(world)
             CursorSound()
-            Globes.Anchor(world, windowWidth, windowHeight, clearWidth)
-            DrawStatusColumn(ui, world, windowWidth, windowHeight, mouseX, mouseY)
-            DrawSummonColumn(ui, windowWidth, windowHeight, mouseX, mouseY)
             HudVoxels.Anchor(world, windowWidth, windowHeight, Actions.BarLeft, Actions.BarTop, Actions.BarScale)
-            // Over the HUD and every panel.
             if PlayerHealth <= 0 { HellfeatherDeathScreen.Draw(ui, windowWidth, windowHeight, FallenSeconds, RevivesInTown() ? ReviveTownName() | "") }
             Console.Draw(ui, windowWidth, windowHeight)
             // The chat and party roster are gameplay HUD. F10 only toggles diagnostics.
@@ -841,32 +919,24 @@ T{
         T.AreEqual(sword.Max, 15 + HellfeatherStats.BaseStrength)
     }
 
-    TheStatsPanelPushesTheBarAndHealthGlobeRight()
+    TheStatsPanelMovesTheBarWithinTheFixedGlobes()
     {
         HellfeatherGame game()
         QuaxelWorld world()
         T.IsTrue(game.Prepare(world))
-        mat4 matrix = game.ScreenMatrix(world)
-        game.Globes.Anchor(world, 960, 540, 960)
-        vec4 before = matrix * vec4(world.WorldPosition(game.Globes.Health.Root), 1.0)
-        int covered = (HellfeatherStatsScreen.Margin + HellfeatherInventoryArt.PanelWidth) * 2
-        game.Globes.CoveredLeft = covered
-        game.Globes.Anchor(world, 960, 540, 960)
-        vec4 placed = matrix * vec4(world.WorldPosition(game.Globes.Health.Root), 1.0)
-        float after = placed.X
-        T.IsTrue(after > before.X)
-        T.IsTrue((after + 1.0) * 480.0 > (float)covered)
         QuaxelUi ui()
         game.ConfigureUi(ui)
-        game.Actions.CoveredLeft = covered
+        game.Globes.Anchor(world, 960, 540)
+        game.Actions.HealthRight = game.Globes.HealthRight
+        game.Actions.CoveredLeft = (HellfeatherStatsScreen.Margin + HellfeatherInventoryArt.PanelWidth) * 2
         game.Actions.Update(ui, 960, 540, 0, 0, false, 960, false, game.Means())
-        ui.Layout(960, 540, 0, 0, false)
-        QuaxelUiCommand bar = ui.GetCommand(0)
-        T.IsTrue(bar.X >= covered)
+        int left = game.Actions.BarLeft
+        T.IsTrue(left > (480 - HellfeatherActionArt.BarWidth) / 2)
+        T.IsTrue((left + HellfeatherActionArt.BarWidth) * 2 <= game.Globes.ManaLeft)
+        game.Actions.Update(ui, 960, 540, 0, 0, false, 600, false, game.Means())
+        T.AreEqual(game.Actions.BarLeft, (480 - HellfeatherActionArt.BarWidth) / 2)
     }
 
-    // The default world lays out every story zone, and so does whatever seed
-    // a run picks, while different runs get different layouts.
     EachRunPicksAWorldWithEveryStoryZone()
     {
         HellfeatherGame fixed()
@@ -1261,13 +1331,14 @@ T{
         HellfeatherGame game()
         QuaxelWorld world()
         T.IsTrue(game.Prepare(world))
-        int mask = QuaxelComponents.Transform | QuaxelComponents.Voxels
         int visual = game.Controllers[0].VisualNode
         int upper = game.Controllers[0].UpperVisualNode
         T.IsTrue(upper != 0 && world.Has(upper, QuaxelComponents.SocketFollower))
         T.AreEqual(world.ParentOf(upper), visual)
-        int axe = world.NextWith(upper, mask)
+        // The leg links can be allocated between the torso and the weapon.
+        int axe = game.Wardrobe.MainHandNodeId()
         T.IsTrue(axe != 0 && world.Has(axe, QuaxelComponents.SocketFollower))
+        T.IsTrue(world.Has(axe, QuaxelComponents.Voxels) && world.Has(axe, QuaxelComponents.Transform))
         T.AreEqual(world.ParentOf(axe), upper)
         T.IsFalse(world.IsHidden(axe))
         T.AreEqual(world.ParentOf(visual), game.PlayerNode)
@@ -1503,8 +1574,9 @@ T{
         int visual = game.Controllers[0].VisualNode
         mat4 flat = world.ModelMatrix(visual)
         T.IsTrue(Math.Abs(flat[1][1]) < 0.0001)
-        // Her back is at depth 21 of the 60 lower cells, and the unit cube is centered.
-        vec4 back = world.VolumeModel(visual) * vec4(0.0, 0.0, 21.0 / 60.0 - 0.5, 1.0)
+        // The armored coat reaches nine voxels behind the pelvis. Use
+        // model coordinates so changing the cropped box cannot shift her.
+        vec4 back = flat * vec4(0.0, 0.0, -9.0, 1.0)
         T.IsTrue(Math.Abs(back.Y - game.Terrain.GroundY(0.0, 0.0)) < 0.001)
         input.Clear()
         game.Simulate(world, input, 170)
@@ -1519,15 +1591,13 @@ T{
         HellfeatherGame game()
         QuaxelWorld world()
         T.IsTrue(game.Prepare(world))
-        // Her hand axe is her first socket follower on UpperVisualNode. Its volume is 8 x 25 x 4
-        // cells (Tools/Models/gear.py): the grip at (4.5, 4.9, 1.5), the head on
-        // the haft around (4.5, 19.5, 1.5) and the blade's edge at (0.5, 16.5, 1.5).
-        int upper = game.Controllers[0].UpperVisualNode
-        int axe = world.NextWith(upper, QuaxelComponents.SocketFollower)
+        // Coordinates in the fitted 11 x 25 x 4 hand axe. The haft
+        // passes through x = 8, the bearded blade extends toward -X.
+        int axe = game.Wardrobe.MainHandNodeId()
         mat4 model = world.VolumeModel(axe)
-        vec4 grip = model * vec4(4.5 / 8.0 - 0.5, 4.9 / 25.0 - 0.5, 1.5 / 4.0 - 0.5, 1.0)
-        vec4 head = model * vec4(4.5 / 8.0 - 0.5, 19.5 / 25.0 - 0.5, 1.5 / 4.0 - 0.5, 1.0)
-        vec4 blade = model * vec4(0.5 / 8.0 - 0.5, 16.5 / 25.0 - 0.5, 1.5 / 4.0 - 0.5, 1.0)
+        vec4 grip = model * vec4(8.0 / 11.0 - 0.5, 5.0 / 25.0 - 0.5, 0.0, 1.0)
+        vec4 head = model * vec4(8.0 / 11.0 - 0.5, 19.5 / 25.0 - 0.5, 0.0, 1.0)
+        vec4 blade = model * vec4(0.5 / 11.0 - 0.5, 16.5 / 25.0 - 0.5, 0.0, 1.0)
         T.IsTrue(head.Y < grip.Y - 0.2)
         // She spawns facing (0.7071, 0.7071); the blade points away from that.
         float back = (blade.X - head.X) * 0.70710678 + (blade.Z - head.Z) * 0.70710678
@@ -1550,8 +1620,9 @@ T{
             }
             return count
         }
-        // The axe and the Miner's Helmet ride her upper sockets, the armor is her lower + upper bodies.
-        T.AreEqual(followers(), 2)
+        // Three links per arm plus her axe and helmet. The linen wrap
+        // appears only when the armor comes off.
+        T.AreEqual(followers(), 6 + 2)
         QuaxelAnimator dressed = world.GetAnimator(visual)
         int armored = dressed.Animation
         QuaxelInputState input
@@ -1563,10 +1634,10 @@ T{
         T.IsTrue(bare.Animation != armored)
         T.IsTrue(world.CurrentClipName(visual) == "idle")
         T.IsTrue(world.CurrentClipName(upper) == "idle")
-        T.AreEqual(followers(), 2)
+        T.AreEqual(followers(), 6 + 1 + 2)
         game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.None
         game.Simulate(world, input, 1)
-        T.AreEqual(followers(), 1)
+        T.AreEqual(followers(), 6 + 1 + 1)
         // Putting the armor back on finds the model already read.
         game.Inventory.Items.Equipped[HellfeatherSlot.Body] = HellfeatherItems.LeatherArmor
         game.Simulate(world, input, 1)
@@ -1581,7 +1652,7 @@ T{
         T.IsTrue(game.Prepare(world))
         int lower = game.Controllers[0].VisualNode
         int upper = game.Controllers[0].UpperVisualNode
-        int axe = world.NextWith(upper, QuaxelComponents.SocketFollower)
+        int axe = game.Wardrobe.MainHandNodeId()
         QuaxelInputState input
         input.SetDown(QuaxelKey.W, true)
         game.Simulate(world, input, 20)
@@ -1877,11 +1948,11 @@ T{
         HellfeatherGame game()
         QuaxelWorld world()
         T.IsTrue(game.Prepare(world))
-        game.Actions.Slots.Known[HellfeatherAction.Dash] = true
-        T.IsTrue(game.Actions.Slots.Assign(HellfeatherActionSlot.F, HellfeatherAction.Dash))
+        game.Quests.TitheMark = true
+        game.PlayerMana = 0
         vec3 start = game.PlayerPlace.Position
         QuaxelInputState input
-        input.SetDown(QuaxelKey.F, true)
+        input.SetDown(QuaxelKey.Shift, true)
         vec3 after = game.Simulate(world, input, 15)
         float travelled = vec3(after.X - start.X, 0.0, after.Z - start.Z).Length()
         T.IsTrue(Math.Abs(travelled - game.DashSpeed() * game.DashSecondsTotal()) < 0.05)

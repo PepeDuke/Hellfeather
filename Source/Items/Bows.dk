@@ -65,16 +65,17 @@ HellfeatherItems
     {
         if arrow == HellfeatherItems.FireArrows { return 0xF07818 }
         if arrow == HellfeatherItems.FrostArrows { return 0x6CC8F8 }
-        if arrow == HellfeatherItems.BarbedArrows { return 0xC0C8CC }
-        if arrow == HellfeatherItems.BoneArrows { return 0xE8DEC4 }
+        if arrow == HellfeatherItems.BarbedArrows { return 0xC44553 }
+        if arrow == HellfeatherItems.BoneArrows { return 0xAAE2A3 }
         return 0x98A2A8
     }
 
     // A quiver's kind, worn in the off hand: it adds its damage to every arrow.
     -HellfeatherItemKind MakeQuiver(string title, int price, HellfeatherItems item)
     {
-        kind : Make(title, QuaxelUi.FormatInt(QuiverPockets(item)) + " pockets", 1, 3, HellfeatherGear.Shield, price)
-        kind.Bonus.BowDamage = QuiverDamage(item)
+        kind : Make(title, "", 1, 3, HellfeatherGear.Shield, price)
+        kind.Base = {Key: HellfeatherItemStat.BowDamage, Amount: QuiverDamage(item)}
+        kind.Implicit = {Key: HellfeatherItemStat.Pockets, Amount: QuiverPockets(item)}
         return kind
     }
 }
@@ -276,6 +277,10 @@ HellfeatherInventory
 // enemy in its way, each once.
 HellfeatherArrowShot
 {
+    HellfeatherSupports Supports
+    HellfeatherItems Ammo
+    int Trail
+    bool Lance
     // Its place (see Sim/Bodies.dk); Node only shows it.
     int Body
     int Node
@@ -325,7 +330,7 @@ HellfeatherSim
 {
     // A shot's damage: the bow's roll at Percent of the weapon, the quiver's
     // bonus, her elements, and what the arrow taken adds. Takes the arrow.
-    -int ArrowDamage(int percent, int combo, int& fire, int& cold, bool& burn)
+    -int ArrowDamage(int percent, int combo, int& fire, int& cold, bool& burn, HellfeatherItems& ammo)
     {
         stats : Stats()
         HellfeatherDamageRange range = stats.Damage().Times(percent).Times(combo)
@@ -335,31 +340,35 @@ HellfeatherSim
         cold = stats.ColdDamage
         burn = false
         // The arrow is the authority's to take, from the quiver.
-        HellfeatherItems.ArrowBonus(SettleArrow(), physical, fire, cold, burn)
+        ammo = SettleArrow()
+        HellfeatherItems.ArrowBonus(ammo, physical, fire, cold, burn)
         return physical
     }
 
     // A thin arrow: a wooden shaft along +Z, a steel head and pale fletching.
-    -int ArrowModel(QuaxelWorld& world)
+    -int ArrowModel(QuaxelWorld& world, HellfeatherItems ammo)
     {
-        if ArrowVolume >= 0 { return ArrowVolume }
+        int key = HellfeatherArrows.ModelKey(ammo)
+        if ArrowVolumes[key] >= 0 { return ArrowVolumes[key] }
+        int tint = HellfeatherItems.ArrowTint(ammo)
         int volume = world.CreateVolume(3, 3, 12)
         if volume < 0 { return -1 }
         for z : 1; z < 10; z++ { world.SetVoxel(volume, 1, 1, z, HellfeatherArt.Rgb(z % 3 == 0 ? 0x6b4326 | 0x96683a)) }
-        world.SetVoxel(volume, 1, 1, 10, HellfeatherArt.Rgb(0xd9e1e4))
-        world.SetVoxel(volume, 1, 1, 11, HellfeatherArt.Rgb(0xd9e1e4))
-        world.SetVoxel(volume, 0, 1, 10, HellfeatherArt.Rgb(0x98a2a8))
-        world.SetVoxel(volume, 2, 1, 10, HellfeatherArt.Rgb(0x98a2a8))
-        for z : 0; z < 3; z++ {
-            world.SetVoxel(volume, 0, 1, z, HellfeatherArt.Rgb(0xd8cfb8))
-            world.SetVoxel(volume, 2, 1, z, HellfeatherArt.Rgb(0xd8cfb8))
-            world.SetVoxel(volume, 1, 2, z, HellfeatherArt.Rgb(0xa8946c))
+        for z : 9; z <= 11; z++ { world.SetVoxel(volume, 1, 1, z, HellfeatherArt.Rgb(tint)) }
+        for x : 0; x <= 2; x += 2 {
+            world.SetVoxel(volume, x, 1, 10, HellfeatherArt.Rgb(tint))
+            if ammo == HellfeatherItems.BarbedArrows { world.SetVoxel(volume, x, 1, 9, HellfeatherArt.Rgb(tint)) }
+            if ammo == HellfeatherItems.FrostArrows { world.SetVoxel(volume, 1, x, 10, HellfeatherArt.Rgb(0xe8feff)) }
+            for z : 0; z < 3; z++ {
+                world.SetVoxel(volume, x, 1, z, HellfeatherArt.Rgb(key == 0 ? 0xd8cfb8 | tint))
+                world.SetVoxel(volume, 1, 2, z, HellfeatherArt.Rgb(0xa8946c))
+            }
         }
-        ArrowVolume = volume
+        ArrowVolumes[key] = volume
         return volume
     }
 
-    -SpawnArrow(QuaxelWorld& world, vec3 start, vec3 velocity, int physical, int fire, int cold, bool burn, bool pierce, bool falling)
+    -SpawnArrow(QuaxelWorld& world, vec3 start, vec3 velocity, int physical, int fire, int cold, bool burn, bool pierce, bool falling, HellfeatherAction skill, HellfeatherItems ammo)
     {
         QuaxelTransform pose = QuaxelTransform.Make(start, vec3(0.06, 0.06, 0.06))
         vec3 flat = vec3(velocity.X, 0.0, velocity.Z)
@@ -381,18 +390,25 @@ HellfeatherSim
             world.AttachTransform(node, pose)
             Bodies.Show(world, body, node, 0, -1)
             world.SetCatchesEffects(node, false)
-            int volume = ArrowModel(world)
+            int volume = ArrowModel(world, ammo)
             if volume >= 0 { world.AttachVoxels(node, volume) }
         }
         HellfeatherArrowShot shot
+        shot.Ammo = ammo
+        shot.Lance = pierce && Combo.LastEmpowered
+        if ammo != HellfeatherItems.None || shot.Lance {
+            shot.Trail = ShowEffect(world, HellfeatherArrows.Trail(ammo, shot.Lance), start, Math.Normalize(velocity) * -1.0)
+        }
+        runes : Runes.Board.Skill(skill)
+        shot.Supports = runes.Supports
         shot.Body = body
         shot.Node = node
         shot.Position = start
         shot.Velocity = velocity
         shot.Life = falling ? 2.0 | HellfeatherRunes.ArrowLife
         shot.Physical = physical
-        shot.Fire = fire
-        shot.Cold = cold
+        shot.Fire = fire + runes.Supports.Fire
+        shot.Cold = cold + runes.Supports.Cold
         shot.Burn = burn
         shot.Pierce = pierce
         shot.Falling = falling
@@ -409,7 +425,11 @@ HellfeatherSim
 
     ClearArrowShots(QuaxelWorld& world)
     {
-        for shot : ArrowShots { Bodies.Free(world, shot.Body) }
+        for shot : ArrowShots {
+            if shot.Trail > 0 { world.StopEffect(shot.Trail) }
+            Bodies.Free(world, shot.Body)
+        }
+        ArrowImpactCooldown = 0.0
         ArrowShots.Clear()
     }
 }
@@ -434,9 +454,10 @@ HellfeatherSim
         int fire = 0
         int cold = 0
         bool burn = false
-        int physical = ArrowDamage(100, 100, fire, cold, burn)
-        SpawnArrow(world, BowHand(world, dir), dir * HellfeatherRunes.ArrowSpeed, physical, fire, cold, burn, false, false)
-        ShowSound(world, HellfeatherSound.BowShot)
+        HellfeatherItems ammo = HellfeatherItems.None
+        int physical = ArrowDamage(100, 100, fire, cold, burn, ammo)
+        SpawnArrow(world, BowHand(world, dir), dir * HellfeatherRunes.ArrowSpeed, physical, fire, cold, burn, false, false, HellfeatherAction.None, ammo)
+        ShowSound(world, HellfeatherArrows.Sound(ammo, false))
     }
 
     // The point on her ground plane under the mouse, as Fireball's aim finds
@@ -463,10 +484,12 @@ HellfeatherSim
         int fire = 0
         int cold = 0
         bool burn = false
-        int physical = ArrowDamage(HellfeatherRunes.PiercingPercent(power), combo, fire, cold, burn)
-        SpawnArrow(world, BowHand(world, dir), dir * HellfeatherRunes.ArrowSpeed * 1.25, physical, fire, cold, burn, true, false)
+        HellfeatherItems ammo = HellfeatherItems.None
+        int physical = ArrowDamage(HellfeatherRunes.PiercingPercent(power), combo, fire, cold, burn, ammo)
+        SpawnArrow(world, BowHand(world, dir), dir * HellfeatherRunes.ArrowSpeed * 1.25, physical, fire, cold, burn, true, false, HellfeatherAction.PiercingShot, ammo)
         PlayCast(world, HellfeatherAction.PiercingShot, direction, dir)
-        ShowSound(world, HellfeatherSound.BowShot)
+        ShowSound(world, HellfeatherArrows.Sound(ammo, false))
+        if Combo.LastEmpowered { ShowSound(world, HellfeatherSound.FinishPierce) }
     }
 
     // Multishot: five arrows in a fan. They share the one arrow taken.
@@ -478,13 +501,17 @@ HellfeatherSim
         int fire = 0
         int cold = 0
         bool burn = false
-        int physical = ArrowDamage(HellfeatherRunes.MultishotPercent(power), combo, fire, cold, burn)
-        for n : -2; n <= 2; n++ {
-            vec3 spread = TurnLeftXZ(dir, (float)n * HellfeatherRunes.MultishotSpread)
-            SpawnArrow(world, BowHand(world, spread), spread * HellfeatherRunes.ArrowSpeed, physical, fire, cold, burn, false, false)
+        HellfeatherItems ammo = HellfeatherItems.None
+        int physical = ArrowDamage(HellfeatherRunes.MultishotPercent(power), combo, fire, cold, burn, ammo)
+        int half = Combo.LastEmpowered ? 4 | 2
+        float step = Combo.LastEmpowered ? 0.19 | HellfeatherRunes.MultishotSpread
+        for n : -half; n <= half; n++ {
+            vec3 spread = TurnLeftXZ(dir, (float)n * step)
+            SpawnArrow(world, BowHand(world, spread), spread * HellfeatherRunes.ArrowSpeed, physical, fire, cold, burn, false, false, HellfeatherAction.Multishot, ammo)
         }
         PlayCast(world, HellfeatherAction.Multishot, direction, dir)
-        ShowSound(world, HellfeatherSound.BowShot)
+        ShowSound(world, HellfeatherArrows.Sound(ammo, false))
+        if Combo.LastEmpowered { ShowSound(world, HellfeatherSound.FinishFan) }
     }
 
     // Volley: arrows rain down around a spot ahead of her, one after another.
@@ -513,7 +540,8 @@ HellfeatherSim
         int fire = 0
         int cold = 0
         bool burn = false
-        int physical = ArrowDamage(HellfeatherRunes.VolleyPercent(power), 100, fire, cold, burn)
+        HellfeatherItems ammo = HellfeatherItems.None
+        int physical = ArrowDamage(HellfeatherRunes.VolleyPercent(power), 100, fire, cold, burn, ammo)
         int count = HellfeatherRunes.VolleyArrows(power)
         VolleyRandom.Begin((uint)(StepsSimulated * 7919 + 13))
         for n : 0; n < count; n++ {
@@ -524,10 +552,10 @@ HellfeatherSim
             // Higher ones land later, so the rain falls over half a second.
             float height = 6.0 + (float)n * 0.9
             vec3 start = vec3(x, Terrain.GroundY(x, z) + height, z)
-            SpawnArrow(world, start, vec3(0.0, -18.0, 0.0), physical, fire, cold, burn, false, true)
+            SpawnArrow(world, start, vec3(0.0, -18.0, 0.0), physical, fire, cold, burn, false, true, HellfeatherAction.Volley, ammo)
         }
         PlayCast(world, HellfeatherAction.Volley, direction, dir)
-        ShowSound(world, HellfeatherSound.BowShot)
+        ShowSound(world, HellfeatherArrows.Sound(ammo, false))
     }
 
     // The three Hunt skills, or false for anything else.
@@ -561,9 +589,11 @@ HellfeatherSim
 {
     StepArrowShots(QuaxelWorld& world, float deltaSeconds)
     {
+        ArrowImpactCooldown = Math.Max(0.0, ArrowImpactCooldown - deltaSeconds)
         int s = 0
         while s < ArrowShots.Len {
             ArrowShots[s].Life -= deltaSeconds
+            if ArrowShots[s].Supports.Pull { DrawToShot(world, ArrowShots[s].Position, deltaSeconds) }
             vec3 prevPos = ArrowShots[s].Position
             ArrowShots[s].Position = ArrowShots[s].Position + ArrowShots[s].Velocity * deltaSeconds
             vec3 at = ArrowShots[s].Position
@@ -581,33 +611,44 @@ HellfeatherSim
                         StrikeWithArrow(world, s, i)
                         landed = true
                     }
+                    // One impact per landing, even when the volley catches a crowd.
+                    RuneImpact(world, ArrowShots[s].Supports, at, ArrowShots[s].Fire, ArrowShots[s].Cold)
                     QuaxelBreakResult vRes = ApplyWorldBreak(world, HellfeatherBreakTable.MakeArrowHit(prevPos, at, velDir, arrowBreak, false, true))
-                    if landed || vRes.HitAnything { ShowSound(world, HellfeatherSound.ArrowHit) }
+                    if landed || vRes.HitAnything { ArrowImpact(world, ArrowShots[s].Ammo, at, velDir) }
                     done = true
                 }
             } else {
                 for i : 0; i < Enemies.Len; i++ {
                     if done { break }
                     if !Enemies[i].Awake || Enemies[i].Health <= 0 || ArrowHitBefore(s, i) { continue }
-                    if GroundDistance(at, Enemies[i].Place.Position) > 0.25 + Enemies[i].Radius { continue }
+                    float width = ArrowShots[s].Lance ? 0.76 | 0.25
+                    if GroundDistance(at, Enemies[i].Place.Position) > width + Enemies[i].Radius { continue }
                     StrikeWithArrow(world, s, i)
-                    ShowSound(world, HellfeatherSound.ArrowHit)
-                    if !ArrowShots[s].Pierce { done = true }
+                    RuneImpact(world, ArrowShots[s].Supports, at, ArrowShots[s].Fire, ArrowShots[s].Cold)
+                    ArrowImpact(world, ArrowShots[s].Ammo, at, velDir)
+                    if ArrowShots[s].Lance && EnemiesRunHere() && Enemies[i].Health > 0 { Enemies[i].Stagger = Math.Max(Enemies[i].Stagger, 0.38) }
+                    if !ArrowShots[s].Pierce || ArrowShots[s].HitCount >= 16 { done = true }
                 }
                 if !done {
                     QuaxelBreakResult aRes = ApplyWorldBreak(world, HellfeatherBreakTable.MakeArrowHit(prevPos, at, velDir, arrowBreak, ArrowShots[s].Pierce, false))
                     if aRes.HitAnything {
-                        ShowSound(world, HellfeatherSound.ArrowHit)
+                        RuneImpact(world, ArrowShots[s].Supports, at, ArrowShots[s].Fire, ArrowShots[s].Cold)
+                        ArrowImpact(world, ArrowShots[s].Ammo, at, velDir)
                         if !ArrowShots[s].Pierce { done = true }
                     }
                 }
-                if Terrain.BlocksFlight(at.X, at.Z) { done = true }
+                if !done && Terrain.BlocksFlight(at.X, at.Z) {
+                    RuneImpact(world, ArrowShots[s].Supports, at, ArrowShots[s].Fire, ArrowShots[s].Cold)
+                    done = true
+                }
             }
             if done {
+                if ArrowShots[s].Trail > 0 { world.StopEffect(ArrowShots[s].Trail) }
                 Bodies.Free(world, ArrowShots[s].Body)
                 ArrowShots -= [s]
                 continue
             }
+            if ArrowShots[s].Trail > 0 { world.MoveEffect(ArrowShots[s].Trail, at) }
             Bodies.MoveTo(world, ArrowShots[s].Body, at)
             s++
         }

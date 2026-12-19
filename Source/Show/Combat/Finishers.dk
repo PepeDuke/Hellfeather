@@ -1,0 +1,178 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+}
+T{
+    CombatCommandRoundTripsThroughOneByteAnimationCues()
+    {
+        HellfeatherGame game()
+        HellfeatherCommandBuilder builder
+        vec3 aim = vec3(0.0, 0.0, 1.0)
+        uint32 previous = (uint32)0
+        for -action : HellfeatherAction {
+            if action == HellfeatherAction.None || HellfeatherAction.IsPotion(action) { continue }
+            uint16 buttons = HellfeatherCommandBuilder.ButtonsForAction(action)
+            cmd : builder.Build((uint32)1, aim, aim, 0.0, buttons)
+            T.AreEqual(game.ActionForButtons(cmd), action)
+            T.IsTrue(buttons <= (uint16)255)
+            T.IsTrue(cmd.ActionSeq > previous)
+            previous = cmd.ActionSeq
+        }
+        HellfeatherItems [] weapons = {HellfeatherItems.ShortSword, HellfeatherItems.FlangedMace, HellfeatherItems.None, HellfeatherItems.HuntingBow, HellfeatherItems.EmberWand, HellfeatherItems.BoneWand, HellfeatherItems.HandAxe}
+        for weapon : weapons {
+            uint16 buttons = HellfeatherCommandBuilder.ArmedButtons(HellfeatherAction.Attack, weapon)
+            cmd : builder.Build((uint32)1, aim, aim, 0.0, buttons)
+            T.AreEqual(game.ActionForButtons(cmd), HellfeatherAction.Attack)
+            T.AreEqual(HellfeatherCommandBuilder.CueWeapon(cmd), weapon)
+            T.IsTrue(buttons <= (uint16)255)
+            T.IsTrue(cmd.ActionSeq > previous)
+            previous = cmd.ActionSeq
+        }
+        QuaxelPlayerCommand bad
+        bad.Buttons = (uint16)248
+        T.AreEqual(game.ActionForButtons(bad), HellfeatherAction.None)
+    }
+
+    FinishersRequireAlternatingAttacksAndExpire()
+    {
+        HellfeatherCombo combo
+        for n : 0; n < 3; n++ { combo.Trigger(HellfeatherAction.Fireball) }
+        T.IsTrue(combo.ReadyFor(HellfeatherAction.Fireball))
+        T.IsTrue(combo.ReadyFor(HellfeatherAction.FlameWave))
+        T.IsFalse(combo.ReadyFor(HellfeatherAction.Cleave))
+        T.IsFalse(combo.ReadyFor(HellfeatherAction.Afterburn))
+        T.AreEqual(combo.Trigger(HellfeatherAction.FlameWave), 150)
+        T.AreEqual(combo.Charges, 2)
+        T.AreEqual(combo.Trigger(HellfeatherAction.FlameWave), 100)
+        T.AreEqual(combo.Charges, 0)
+        T.AreEqual(combo.Rhythm, 1)
+        for n : 0; n < 3; n++ { combo.Trigger(HellfeatherAction.FlameWave) }
+        T.AreEqual(combo.Charges, 2)
+        combo.Tick(HellfeatherCombo.ChainSeconds + 0.1)
+        T.AreEqual(combo.Trigger(HellfeatherAction.Fireball), 100)
+        T.AreEqual(combo.Rhythm, 1)
+        T.AreEqual(combo.Charges, 0)
+    }
+
+    FinishersHaveUniqueClipsOnEveryOutfit()
+    {
+        QuaxelWorld world()
+        string [] outfits = {"", "LeatherArmor", "RingMail", "ScaleMail", "PlateMail"}
+        for suffix : outfits {
+            int upper = QuaxelAssets.LoadVoxelAnimation(world, "Assets/WarriorUpper" + suffix + ".qvox")
+            T.IsTrue(upper >= 0)
+            clock : world.StartAnimator(upper)
+            for action : HellfeatherAction {
+                if !HellfeatherAction.IsCombo(action) { continue }
+                def : HellfeatherActionAnimTable.Get(action)
+                T.IsTrue(world.PlayOn(clock, def.Clip + "_finish"))
+                T.IsTrue(Length(HellfeatherCombo.FinisherHint(action)) > 0)
+                world.AdvanceKept(clock, 1.0)
+                T.IsFalse(clock.Playing)
+            }
+        }
+    }
+
+    FinisherCleaveStrikesBehindThePlayerOnItsContactFrame()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        game.Spawner.Data = HellfeatherEnemyData.BesideThePlayer()
+        T.IsTrue(game.Prepare(world))
+        game.Actions.Slots.Known[HellfeatherAction.Cleave] = true
+        game.HasMouseAimOverride = true
+        game.MouseAimOverride = vec3(0.0, 0.0, 1.0)
+        enemy : game.Enemies[0].Place
+        enemy.Position = game.PlayerPlace.Position + vec3(0.0, 0.0, -1.65)
+        game.PlaceEnemy(world, 0, enemy)
+        game.Enemies[0].Speed = 0.0
+        int hp = game.Enemies[0].Health
+        for n : 0; n < 3; n++ { game.Combo.Trigger(HellfeatherAction.Cleave) }
+        game.RequestedAction = HellfeatherAction.Cleave
+        QuaxelInputState input
+        game.Simulate(world, input, 8)
+        T.AreEqual(game.Controllers[0].Anim.ActiveActionClip, "cleave_finish")
+        T.AreEqual(game.Enemies[0].Health, hp)
+        game.Simulate(world, input, 12)
+        T.IsTrue(game.Enemies[0].Health < hp)
+        T.AreEqual(game.Combo.Charges, 2)
+        T.IsTrue(game.Combo.ReadyFor(HellfeatherAction.Thrust))
+        T.IsFalse(game.Combo.ReadyFor(HellfeatherAction.Cleave))
+    }
+
+    FinisherBoltsAndWaveAreSeparateCasts()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Runes.Board.Expand(3, 4, 1)
+        game.Runes.Board.Expand(3, 5, 1)
+        game.Runes.Board.Place(HellfeatherItems.RuneFireball, 3, 4)
+        game.Runes.Board.Place(HellfeatherItems.RuneFlameWave, 4, 4)
+        game.SyncRuneSkills()
+        for n : 0; n < 3; n++ { game.Combo.Trigger(HellfeatherAction.Fireball) }
+        game.RequestedAction = HellfeatherAction.Fireball
+        game.Simulate(world, input, 9)
+        T.AreEqual(game.Controllers[0].Anim.ActiveActionClip, "cast_finish")
+        T.AreEqual(game.PlayerShots.Len, 3)
+        T.IsTrue(game.PlayerShots[1].Damage < game.PlayerShots[0].Damage)
+        T.IsTrue((game.PlayerShots[1].Velocity - game.PlayerShots[2].Velocity).Length() > 5.0)
+        game.RequestedAction = HellfeatherAction.FlameWave
+        game.Simulate(world, input, 1)
+        T.AreEqual(game.Controllers[0].Anim.ActiveActionClip, "wave_finish")
+        T.AreEqual(game.Combo.Charges, 1)
+        T.AreEqual(game.FlameRings.Len, 2)
+        T.IsTrue(game.FlameRings[1].Delay > 0.0)
+        T.IsTrue(game.FlameRings[1].ForceBurn)
+    }
+
+    BasicWandsFireFreeElementalShotsOnContact()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        HellfeatherItems [] hands = {HellfeatherItems.EmberWand, HellfeatherItems.BoneWand}
+        for item : hands {
+            game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = item
+            game.PlayerMana = 0
+            game.RequestSlot(HellfeatherActionSlot.Left)
+            game.Simulate(world, input, 13)
+            T.AreEqual(game.PlayerShots.Len, 0)
+            game.Simulate(world, input, 1)
+            T.AreEqual(game.PlayerShots.Len, 1)
+            T.AreEqual(game.PlayerShots[0].Wand, item)
+            T.IsTrue(game.PlayerShots[0].TrailEffect > 0)
+            T.AreEqual(game.PlayerShots[0].WandFire > 0, HellfeatherItems.IsFireWand(item))
+            T.AreEqual(game.PlayerShots[0].WandCold > 0, HellfeatherItems.IsBoneWand(item))
+            game.ClearPlayerShots(world)
+            game.Simulate(world, input, 22)
+        }
+    }
+
+    FinisherFanConsumesOneArrowAndKeepsItsPayload()
+    {
+        HellfeatherGame game()
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.HuntingBow
+        game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.HideQuiver
+        game.Inventory.Items.PutInQuiver(HellfeatherItems.FrostArrows, 3)
+        game.Runes.Board.Place(HellfeatherItems.RuneMultishot, 4, 4)
+        game.SyncRuneSkills()
+        for n : 0; n < 3; n++ { game.Combo.Trigger(HellfeatherAction.Multishot) }
+        game.RequestedAction = HellfeatherAction.Multishot
+        game.Simulate(world, input, 1)
+        T.AreEqual(game.Controllers[0].Anim.ActiveActionClip, "multishot_finish")
+        T.AreEqual(game.Inventory.Items.ArrowsInQuiver(), 2)
+        T.AreEqual(game.ArrowShots.Len, 9)
+        for shot : game.ArrowShots {
+            T.AreEqual(shot.Ammo, HellfeatherItems.FrostArrows)
+            T.IsTrue(shot.Cold >= 7)
+            T.IsTrue(shot.Trail > 0)
+        }
+        game.ClearArrowShots(world)
+        T.AreEqual(game.ArrowShots.Len, 0)
+    }
+}

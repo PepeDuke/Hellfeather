@@ -40,6 +40,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     bool NextToMenu
     // A new character's nickname, for the next game.
     string NextNickname = ""
+    HellfeatherOrigin NextOrigin
     // Said on the start screen after the restart, as when the connection was lost.
     string NextNotice = ""
     // Set when the preview figure should be dressed again, on the next step.
@@ -94,6 +95,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         HellfeatherItems mainHand = HellfeatherItems.HandAxe
         HellfeatherItems offHand = HellfeatherItems.None
         HellfeatherItems head = HellfeatherItems.MinersHelmet
+        HellfeatherItems hands = HellfeatherItems.None
+        HellfeatherItems feet = HellfeatherItems.None
         // A new character has not met Jessa yet.
         bool marked = false
         if Characters.SelectedReadable() {
@@ -102,10 +105,13 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             mainHand = row.Gear[1]
             offHand = row.Gear[2]
             head = row.Gear[3]
+            hands = row.Hands
+            feet = row.Feet
             marked = row.Marked
         }
         MenuScene.Wardrobe.Marked = marked
-        return MenuScene.Dress(world, body, mainHand, offHand, head)
+        if !MenuScene.Dress(world, body, mainHand, offHand, head) { return false }
+        return MenuScene.Wardrobe.DressHandsAndFeet(world, MenuScene.Warrior, hands, feet)
     }
 
     Pause()
@@ -222,6 +228,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if Pristine() {
             ActiveSlot = slot
             SetNickname(nickname)
+            EquipOrigin(Naming.Origin)
+            StockMerchants(Authority.IssueStockSeed())
             if !SaveCharacter() {
                 ActiveSlot = 0
                 Characters.Notice = "The save folder cannot be written"
@@ -231,6 +239,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             return
         }
         NextNickname = nickname
+        NextOrigin = Naming.Origin
         RestartWith(slot, true)
     }
 
@@ -420,7 +429,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if Characters.Online {
             uint8 [256] buf
             RosterAsked = Naming.Text
-            AskRoster(buf, HellfeatherRosterCodec.EncodeCreate(Naming.Text, buf))
+            AskRoster(buf, HellfeatherRosterCodec.EncodeOrigin(Naming.Text, Naming.Origin, buf))
             Naming.Waiting = true
             return
         }
@@ -797,9 +806,62 @@ T{
         T.AreEqual(game.Screen, HellfeatherScreen.Paused)
     }
 
+    WrenMenuPreviewKeepsBothSolesOnCampGroundThroughIdleAndGearChanges()
+    {
+        HellfeatherSaves.Folder = ".duck/test-menu-preview"
+        HellfeatherGame game()
+        game.Screen = HellfeatherScreen.MainMenu
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        int lower = game.MenuScene.Warrior
+        vec3 origin = game.MenuScene.Origin()
+        // Two saves wear the same armour, only the last has gloves and
+        // boots. Returning to the older row must remove both pairs.
+        QuaxelJson json
+        game.Characters.Rows.Clear()
+        T.IsTrue(json.ParseText("{}"))
+        game.Characters.Rows += HellfeatherSaves.Summarize(json)
+        T.IsTrue(json.ParseText("{\"inventory\":{\"equipped\":{\"Body\":{\"item\":\"PlateMail\"}}}}"))
+        game.Characters.Rows += HellfeatherSaves.Summarize(json)
+        T.IsTrue(json.ParseText("{\"inventory\":{\"equipped\":{\"Body\":{\"item\":\"PlateMail\"},\"Hands\":{\"item\":\"Gauntlets\"},\"Feet\":{\"item\":\"PlateBoots\"}}}}"))
+        game.Characters.Rows += HellfeatherSaves.Summarize(json)
+        T.AreEqual(game.Characters.Rows[2].Hands, HellfeatherItems.Gauntlets)
+        T.AreEqual(game.Characters.Rows[2].Feet, HellfeatherItems.PlateBoots)
+        int [5] rows = {0, 1, 2, 1, 0}
+        int [] children
+        int lowerCount = 0
+        int upperCount = 0
+        string [2] sockets = {"boot_l", "boot_r"}
+        for i : 0; i < rows.Len; i++ {
+            int row = rows[i]
+            game.Characters.Selected = row
+            T.IsTrue(game.DressPreview(world))
+            if row != 0 {
+                world.CollectDirectChildren(lower, children)
+                if i == 1 { lowerCount = (int)children.Len }
+                T.AreEqual((int)children.Len, lowerCount + (row == 2 ? 2 | 0))
+                world.CollectDirectChildren(game.MenuScene.Wardrobe.UpperNode, children)
+                if i == 1 { upperCount = (int)children.Len }
+                T.AreEqual((int)children.Len, upperCount + (row == 2 ? 2 | 0))
+            }
+            for frame : 0...3 {
+                world.AdvanceAnimations(0.5)
+                world.UpdateSockets()
+                for socket : sockets {
+                    mat4 contact
+                    T.IsTrue(world.GetSocketMatrix(lower, socket, contact))
+                    vec3 at = vec3(contact[3]) - origin
+                    float floorY = HellfeatherMenuArt.Height(HellfeatherMenuArt.Across(at.X, at.Z), HellfeatherMenuArt.Into(at.X, at.Z))
+                    T.IsTrue(Math.Abs(at.Y - floorY) < HellfeatherWarrior.VoxelSize * 0.5)
+                }
+            }
+        }
+        HellfeatherSaves.Folder = "Saves"
+    }
+
     TheMainMenuShowsItsSceneAndANewCharacterStartsInIt()
     {
-        HellfeatherSaves.Folder = ".duck/test-saves"
+        HellfeatherSaves.Folder = ".duck/test-menu-create"
         for slot : 1; slot <= HellfeatherSaves.Slots; slot++ { HellfeatherSaves.Delete(slot) }
         HellfeatherGame game()
         game.Screen = HellfeatherScreen.MainMenu
@@ -862,7 +924,7 @@ T{
 
     DeletingTheLoadedCharacterStopsHerSaving()
     {
-        HellfeatherSaves.Folder = ".duck/test-saves"
+        HellfeatherSaves.Folder = ".duck/test-menu-delete"
         for slot : 1; slot <= HellfeatherSaves.Slots; slot++ { HellfeatherSaves.Delete(slot) }
         HellfeatherGame first()
         QuaxelWorld world()

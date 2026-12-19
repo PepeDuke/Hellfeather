@@ -286,7 +286,10 @@ HellfeatherAreaRuns
             long at = QuaxelNet.NowTicks()
             run :: areas.Runs[slot]
             NoteMove(areas, at)
-            done = run.Game.DoItemAction(sharedWorld, action)
+            // Combat commands already pay for ammunition and skill costs.
+            // Acknowledge their reliable copies without paying a second time.
+            bool combatCost = action.Kind == HellfeatherItemActionKind.UseAction && (action.A == HellfeatherAction.SummonCrows.Value || action.A == HellfeatherAction.CrowsFeed.Value)
+            done = action.Kind == HellfeatherItemActionKind.Shoot || combatCost || run.Game.DoItemAction(sharedWorld, action)
             SyncGoldToLedger(run, ledger)
             TrackGround(run)
             run.ItemSeq = action.Seq
@@ -538,7 +541,12 @@ HellfeatherAreaRuns
         bool newAction = cmd.ActionSeq != run.LastActionSeq
         run.LastActionSeq = cmd.ActionSeq
         double began = QuaxelClock.Seconds()
+        int ammoBefore = run.Game.Inventory.Items.ArrowsInQuiver()
+        int feathersBefore = run.Game.Inventory.Items.AmountOf(HellfeatherItems.BlackFeather)
         run.Game.StepPuppet(sharedWorld, position, cmd, newAction)
+        if run.Game.Inventory.Items.ArrowsInQuiver() != ammoBefore || run.Game.Inventory.Items.AmountOf(HellfeatherItems.BlackFeather) != feathersBefore {
+            run.RecordToSend = true
+        }
         double took = QuaxelClock.Seconds() - began
         run.StepSeconds += took
         run.StepCount++
@@ -868,6 +876,46 @@ T{
     }
 }
 T{
+    CombatCommandUsesExactlyOneArrowEvenWithTheReliableItemMessage()
+    {
+        HellfeatherSim shared()
+        QuaxelModelLibrary* library()
+        QuaxelWorld world()
+        world.Library = library
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(world))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(world, shared)
+        QuaxelLedgerService ledger
+        HellfeatherAreaRuns areas
+        int slot = HellfeatherAreaRuns.Open(areas, world, tpl, (uint32)1, (uint64)90, ledger)
+        T.AreEqual(slot, 0)
+        run :: areas.Runs[slot]
+        run.Game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.HuntingBow
+        run.Game.Inventory.Items.Equipped[HellfeatherSlot.OffHand] = HellfeatherItems.HideQuiver
+        run.Game.Inventory.Items.PutInQuiver(HellfeatherItems.BarbedArrows, 3)
+        vec3 at = run.Game.PlayerPlace.Position
+        areas.Runs[slot] :: run
+        HellfeatherItemAction action
+        action.Kind = HellfeatherItemActionKind.Shoot
+        action.Seq = (uint16)1
+        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, world, slot, action, ledger))
+        T.AreEqual(areas.Runs[slot].Game.Inventory.Items.ArrowsInQuiver(), 3)
+        areas.Runs[slot].RecordToSend = false
+        QuaxelPlayerCommand cmd
+        cmd.Buttons = HellfeatherCommandBuilder.ArmedButtons(HellfeatherAction.Attack, HellfeatherItems.HuntingBow)
+        cmd.ActionSeq = (uint32)1
+        for i : 0; i < 16; i++ { HellfeatherAreaRuns.Step(areas, world, slot, at, cmd, ledger) }
+        T.IsTrue(areas.Runs[slot].RecordToSend)
+        T.AreEqual(areas.Runs[slot].Game.Inventory.Items.ArrowsInQuiver(), 2)
+        T.AreEqual(areas.Runs[slot].Game.ArrowShots.Len, 1)
+        T.AreEqual(areas.Runs[slot].Game.ArrowShots[0].Ammo, HellfeatherItems.BarbedArrows)
+        action.Seq = (uint16)2
+        T.IsTrue(HellfeatherAreaRuns.DoItem(areas, world, slot, action, ledger))
+        T.AreEqual(areas.Runs[slot].Game.Inventory.Items.ArrowsInQuiver(), 2)
+    }
+
     // Her character is the ledger's record: made at her first visit, saved
     // when she leaves, and loaded into her area when she comes back.
     HerCharacterComesFromTheLedgerAndGoesBackToIt()

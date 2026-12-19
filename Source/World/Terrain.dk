@@ -100,6 +100,36 @@ HellfeatherTerrain : QuaxelTerrain
     // The waypoint fires at fixed points, of every level.
     HellfeatherFixedFire [] FixedFires
     // Counts the layouts made, so the game knows when its fires' placements change.
+
+    uint64 RequestedScope
+
+    KeepRealmEdits(QuaxelWorld& world)
+    {
+        if EditScope != (uint64)0 {
+            DiscardTerrainEdits(world)
+            return
+        }
+        while Journal.Realms.Len <= Realm { Journal.Realms++ }
+        edits :: Journal.Realms[Realm]
+        KeepTerrainEdits(edits)
+        Journal.Realms[Realm] :: edits
+    }
+
+    ResumeRealmEdits(QuaxelWorld& world)
+    {
+        RestoreRealmEdits()
+        RefreshRestoredEdits(world)
+    }
+
+    -RestoreRealmEdits()
+    {
+        EnterEditScope(RequestedScope)
+        if EditScope != (uint64)0 || Journal.Realms.Len <= Realm { return }
+        edits :: Journal.Realms[Realm]
+        RestoreTerrainEdits(edits)
+        Journal.Realms[Realm] :: edits
+    }
+
     int Layouts
 
     // Whether a zone of the current level has a waypoint in its clearing.
@@ -172,6 +202,7 @@ HellfeatherTerrain : QuaxelTerrain
     // and all round it at Margin: no water and nothing built into the columns.
     -bool ModuleGroundOpen(QuaxelTerrainSite site, float x, float z, float margin)
     {
+        if site.Module == HellfeatherZone.HobbsMill && site.Index == Mill.RiverSite && Mill.AtEntrance(WorldPoint(site.X + x, site.Z + z), margin) { return false }
         for step : -1; step < 12; step++ {
             float px = x
             float pz = z
@@ -192,11 +223,19 @@ HellfeatherTerrain : QuaxelTerrain
         return true
     }
 
-    // The placement of the waypoint fireplace in a clearing, or -1.
-    int WaypointPlacement(int site)
+    int WaypointPlacement(int site) { return PlacementAtSite(site, WaypointFire, true) }
+
+    int HospicePlacement() { return PlacementAtSite(WaypointSiteOf(HellfeatherZone.OrrasHill), Hill.Hospice, false) }
+
+    int MillPlacement() { return PlacementAtSite(WaypointSiteOf(HellfeatherZone.HobbsMill), Mill.Mill, false) }
+
+    // Before models load, a building and a prop can have the same default
+    // volume. A seed probe still needs to know which one the site accepted.
+    int PlacementAtSite(int site, int volume, bool prop)
     {
+        if site < 0 || volume < 0 { return -1 }
         for i : 0; i < Placements.Len; i++ {
-            if Placements[i].Site == site && Placements[i].Volume == WaypointFire { return (int)i }
+            if Placements[i].Site == site && Placements[i].Volume == volume && Placements[i].Prop == prop { return (int)i }
         }
         return -1
     }
@@ -214,10 +253,48 @@ HellfeatherTerrain : QuaxelTerrain
         for fire : FixedFires { fire.Placement = -1 }
         if !this.QuaxelTerrain.Configure(config) { return false }
         LayMillRiver()
+        MarkPilgrimRoad()
         PlaceWaypoints()
+        // The fixed hearth list is populated only after the first Configure.
+        // Leave those entries last so chunk-delta placement IDs stay stable.
+        PlaceSupplies()
         PlaceFixedFires()
         LiftCrossingPlacements()
+        RestoreRealmEdits()
         return true
+    }
+
+    // A matched pair of feather shrines frames the correct exit at every
+    // fork between Ravenford and the hospice. Keep riverbanks and the
+    // through-road open, even when the warp bends a path near the marker.
+    -MarkPilgrimRoad()
+    {
+        if Realm != HellfeatherRealm.Fenmarch { return }
+        int hill = WaypointSiteOf(HellfeatherZone.OrrasHill)
+        if hill < 0 { return }
+        distances : Layout.DistancesFrom(hill, -1)
+        for site : Layout.Sites {
+            if site.Index == SpawnSiteIndex || site.Index == hill || site.Depth + distances[site.Index] != Layout.Sites[hill].Depth { continue }
+            for pass : Layout.Passes {
+                int next = pass.A == site.Index ? pass.B | (pass.B == site.Index ? pass.A | -1)
+                if next < 0 || distances[next] != distances[site.Index] - 1 { continue }
+                float dx = Layout.Sites[next].X - site.X
+                float dz = Layout.Sites[next].Z - site.Z
+                float length = Math.Max(0.01, Math.Hypot(dx, dz))
+                dx /= length
+                dz /= length
+                QuaxelTerrainPlacer markers()
+                for side : 0...1 | step : 0...6 {
+                    float along = site.Radius - 1.0 - (float)step
+                    float off = side == 0 ? -3.8 | 3.8
+                    float x = dx * along - dz * off
+                    float z = dz * along + dx * off
+                    if !ModuleGroundOpen(site, x, z, 0.6) { continue }
+                    markers.OfferProp(side, Hill.Props.Shrine, x, z, 2, FenmarchArt.ShrineHeight / 2, HellfeatherArt.FineVoxel)
+                }
+                PlaceOffers(site.Index, markers)
+            }
+        }
     }
 
     // Lifts Orra's Crossing placements onto their exact elevation tier (Lower Harbour,

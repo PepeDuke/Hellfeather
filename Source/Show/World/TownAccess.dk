@@ -1,0 +1,145 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    // Flood the loaded streets in half-metre steps from the actual spawn, with
+    // the same collision radius and interaction reach as a walking character.
+    -bool TownOnFoot(vec3 center, int half)
+    {
+        int wide = 2 * half + 1
+        bool [] seen
+        int [] pending
+        for n : 0; n < wide * wide; n++ { seen += false }
+        int sx = half + (int)Math.Round((PlayerPlace.Position.X - center.X) * 2.0)
+        int sz = half + (int)Math.Round((PlayerPlace.Position.Z - center.Z) * 2.0)
+        if sx < 0 || sx >= wide || sz < 0 || sz >= wide { return false }
+        pending += sx + sz * wide
+        seen[pending[0]] = true
+        int [4] steps = {-1, 1, -wide, wide}
+        for head : 0; head < pending.Len; head++ {
+            int cell = pending[head]
+            for step : steps {
+                int next = cell + step
+                if next < 0 || next >= wide * wide || seen[next] || Math.Abs(next % wide - cell % wide) > 1 { continue }
+                seen[next] = true
+                float x = center.X + (float)(next % wide - half) * 0.5
+                float z = center.Z + (float)(next / wide - half) * 0.5
+                if !Terrain.CircleBlocked(x, z, PlayerRadius()) { pending += next }
+            }
+        }
+        for i : 0; i < People.Spots.Len; i++ {
+            HellfeatherSpot spot = People.Spots[i]
+            if spot.Realm != Terrain.Realm || Length(spot.Title) == 0 { continue }
+            if Math.Abs(spot.Feet.X - center.X) > (float)half * 0.5 || Math.Abs(spot.Feet.Z - center.Z) > (float)half * 0.5 { continue }
+            // Door labels can sit on walls and waypoints on a hearth. People
+            // also need room to stand at their own position.
+            if spot.Kind == HellfeatherSpotKind.Person && Terrain.CircleBlocked(spot.Feet.X, spot.Feet.Z, PlayerRadius()) {
+                Print("Blocked feet at " + spot.Title)
+                return false
+            }
+            bool reached = false
+            for cell : pending {
+                vec3 feet = center + vec3((float)(cell % wide - half) * 0.5, 0.0, (float)(cell / wide - half) * 0.5)
+                if People.InReach((int)i, feet) {
+                    reached = true
+                    break
+                }
+            }
+            if !reached {
+                Print("No approach to " + spot.Title)
+                return false
+            }
+        }
+        return true
+    }
+
+    // Some buildings share a model. Only the instance beside the actual door counts.
+    -bool TownBuilding(int volume, float x, float z)
+    {
+        if volume < 0 { return false }
+        for i : 0; i < Terrain.Placements.Len; i++ {
+            if Terrain.Placements[i].Volume != volume { continue }
+            vec3 p = Terrain.PlacementPosition((int)i)
+            if Math.Hypot(p.X - x, p.Z - z) < QuaxelTerrain.Cell { return true }
+        }
+        return false
+    }
+
+    -bool HubBuilding(HellfeatherCrossingPiece piece, float x, float z)
+    {
+        vec3 c = HellfeatherRealm.CrossingCenter()
+        return TownBuilding(Terrain.Crossing.Pieces.Volume[piece], c.X + x, c.Z + z)
+    }
+}
+T{
+    TownAccessRavenfordDoorsAndPeople()
+    {
+        HellfeatherGame game()
+        game.PinWorldSeed = true
+        game.WorldSeed = (uint)3
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Simulate(world, input, 45)
+        T.IsTrue(game.TownOnFoot(vec3(0.0, 0.0, 0.0), 47))
+        vec3 vale = HellfeatherActOneCast.ValeAtTheMoth()
+        T.IsFalse(game.Terrain.CircleBlocked(vale.X, vale.Z, game.PlayerRadius()))
+        HellfeatherRealm [2] rooms = {HellfeatherRealm.Garret, HellfeatherRealm.RavenfordHouse}
+        for room : rooms {
+            int door = game.FindEntrance(room)
+            T.IsTrue(door >= 0)
+            vec3 feet = game.People.Spots[door].Feet
+            if room == HellfeatherRealm.Garret {
+                T.IsTrue(Math.Hypot(feet.X - Ravenford.PellsX - 2.6, feet.Z - Ravenford.PellsZ - 2.8) < 0.01)
+                T.IsFalse(game.Terrain.CircleBlocked(feet.X, feet.Z, game.PlayerRadius()))
+            }
+            else { T.IsTrue(Math.Hypot(feet.X + 9.75, feet.Z - 12.7) < 0.01) }
+            T.IsTrue(game.EnterInterior(world, door))
+            T.AreEqual(game.Terrain.Realm, room)
+            T.IsTrue(game.LeaveInterior(world))
+            T.AreEqual(game.Terrain.Realm, HellfeatherRealm.Fenmarch)
+            T.IsTrue(game.People.InReach(game.FindEntrance(room), game.PlayerPlace.Position))
+            T.IsFalse(game.Terrain.CircleBlocked(game.PlayerPlace.Position.X, game.PlayerPlace.Position.Z, game.PlayerRadius()))
+        }
+        for seed : 1...48 {
+            QuaxelTerrainConfig config = game.FenmarchConfig()
+            config.Seed = (uint)seed
+            T.IsTrue(game.Terrain.BeginReconfigure(world, config))
+            T.IsTrue(game.TownBuilding(game.Landmarks.RookeryTower, -13.0, -13.0))
+            T.IsTrue(game.TownBuilding(game.Landmarks.CrookedRaven, 0.0, -16.5))
+            T.IsTrue(game.TownBuilding(game.Landmarks.SennsNeedlehouse, Ravenford.SennsX, -17.0))
+            T.IsTrue(game.TownBuilding(game.Landmarks.PellsChandlery, Ravenford.PellsX, Ravenford.PellsZ))
+            T.IsTrue(game.TownBuilding(game.Landmarks.LanternAndMoth, 12.0, -6.5))
+            T.IsTrue(game.TownBuilding(game.Landmarks.ReevesHall, 18.0, 3.5))
+            T.IsTrue(game.TownBuilding(game.Terrain.Town.Volumes.Houses[1], -9.0, 11.0))
+            T.IsTrue(game.TownBuilding(game.Terrain.Town.Volumes.Stable, 17.0, 14.0))
+        }
+    }
+
+    HubAccessFromTheHearthToTheHarbour()
+    {
+        HellfeatherGame game()
+        game.PinWorldSeed = true
+        game.WorldSeed = (uint)3
+        game.StartAt = "crossing"
+        QuaxelWorld world()
+        T.IsTrue(game.Prepare(world))
+        QuaxelInputState input
+        game.Simulate(world, input, 45)
+        T.IsTrue(game.TownOnFoot(HellfeatherRealm.CrossingCenter(), 74))
+        for seed : 1...48 {
+            T.IsTrue(game.Terrain.BeginReconfigure(world, HellfeatherRealm.OrrasCrossingConfig((uint)seed)))
+            T.IsTrue(game.HubBuilding(HellfeatherCrossingPiece.CrossingArcadeWingL, OrrasCrossing.ArcadeCenterX - 7.12, OrrasCrossing.ArcadeCenterZ))
+            T.IsTrue(game.HubBuilding(HellfeatherCrossingPiece.CrossingArcadeCenter, OrrasCrossing.ArcadeCenterX, OrrasCrossing.ArcadeCenterZ))
+            T.IsTrue(game.HubBuilding(HellfeatherCrossingPiece.CrossingArcadeWingR, OrrasCrossing.ArcadeCenterX + 7.12, OrrasCrossing.ArcadeCenterZ))
+            T.IsTrue(game.HubBuilding(HellfeatherCrossingPiece.CrossingQuayArchL, OrrasCrossing.QuayCenterX - 7.06, OrrasCrossing.QuayCenterZ))
+            T.IsTrue(game.HubBuilding(HellfeatherCrossingPiece.CrossingQuayArchC, OrrasCrossing.QuayCenterX, OrrasCrossing.QuayCenterZ))
+            T.IsTrue(game.HubBuilding(HellfeatherCrossingPiece.CrossingQuayArchR, OrrasCrossing.QuayCenterX + 7.06, OrrasCrossing.QuayCenterZ))
+            T.IsTrue(game.HubBuilding(HellfeatherCrossingPiece.CrossingMothArch, OrrasCrossing.MothCenterX, OrrasCrossing.MothCenterZ))
+            T.IsTrue(game.HubBuilding(HellfeatherCrossingPiece.CrossingTavernMain, OrrasCrossing.TavernCenterX - 1.9, OrrasCrossing.TavernCenterZ))
+            T.IsTrue(game.HubBuilding(HellfeatherCrossingPiece.CrossingTavernWing, OrrasCrossing.TavernCenterX + 4.8, OrrasCrossing.TavernCenterZ + 0.1))
+            for n : 0; n < OrrasCrossing.StallCount; n++ {
+                T.IsTrue(game.HubBuilding(HellfeatherCrossingPiece.CrossingMarketStall, OrrasCrossing.StallX, OrrasCrossing.StallZ(n)))
+            }
+            T.IsTrue(game.HubBuilding(HellfeatherCrossingPiece.CrossingShrine, OrrasCrossing.StallX, OrrasCrossing.ShrineZ))
+        }
+    }
+}

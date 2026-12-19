@@ -137,20 +137,21 @@ The quest tables below show, for each quest, the **Zone**, the **Building** and 
 **Quests**
 | # | Quest | Giver | Zone · Building · Event | Summary | Reward |
 |---|---|---|---|---|---|
-| I-1 | **The Dead Woman's Reason** | Matthew | Ravenford · Crooked Raven → Orra's Hill · Saint Orra's Hospice | Take the commission (half now). Meet the red-lipped Sister Carmine at the hospice gate ("ten minutes"). Jessa passes the Tithe-mark and dies. | 50 silver, **Tithe-mark** (story state), unlocks Ford Road |
+| I-1 | **The Dead Woman's Reason** | Matthew | Ravenford · Crooked Raven → Orra's Hill · Saint Orra's Hospice | Take the commission (half now). Meet the red-lipped Sister Carmine at the hospice gate ("ten minutes"). Jessa passes the Tithe-mark and dies. | 50 silver, **Tithe-mark** and **Lattice Step**, unlocks Ford Road |
 | I-2 | **Feathers on the Ford** | Reeve Hollan & Edda | Ford Road, Fennick Water · Reeve's Hall, Rookery Tower · *Featherfall* | Clear the ducks off the road and bring 20 black feathers to Edda. One duck wears a tin tithe bracelet. | Raven favour, **Edda's Quill Charm** |
 | I-3 | **Rooms Remember** | (self) | Ravenford · Jessa's Garret · *Red Cuffs Come Calling* | Search the garret: the boots water curves around, the journal, a vial of black honey, a Lantern & Moth token. The grey woman on the stair: *"Do not drink what you found."* | **Jessa's Waterwalkers**, Black Honey (first dose) |
 | I-4 | **The Seamstress's Grudge** | Marra Senn | Ravenford · Senn's Needlehouse | Marra drives a needle through her own thumb at Jessa's name. She tells Jessa's story: expelled from the Cloister of Looms, "instability of retention". Her warning: *the closing stroke must face the bearer, not the heart.* | **Marra's Thimble**, Severing know-how |
 | I-5 | **Things Sold in the Dark** | Moth | Ravenford undercroft · Lantern & Moth · *Moth's Raid* | Moth reads the mark ("carrier lattice") and hands over a grey ring with the Orran Eye inside. *"Mister Journeyman described you."* The raid, then the alley: two shadows. | **The Ringwright's Grey Key** |
-| I-6 | **The Millrace Door** | Old Hobb | Hobb's Mill, Millrace Undercroft · Hobb's Mill · *The Pond Wakes*, *The Window* | Old Hobb, coerced by threats against his son, opens the door. Fight down to the frames. Boss: Mardra. First Severing (release, return, close). Lise on the stair. | **Rune of Lattice Step** (Dash rune), Mardra's Ring Shards, Act II |
+| I-6 | **The Millrace Door** | Old Hobb | Hobb's Mill, Millrace Undercroft · Hobb's Mill · *The Pond Wakes*, *The Window* | Old Hobb, coerced by threats against his son, opens the door. Fight down to the frames. Boss: Mardra. First Severing (release, return, close). Lise on the stair. | **Crows Rune**, Mardra's Ring Shards, Act II |
 
 **Runes in Act I**
 Wren can't carve runes yet, but she can set them. From I-1 on, the Tithe-mark on her forearm takes runes the way leather takes rivets. Marra calls it "wearing other people's handwriting".
 | Source | Runes | Notes |
 |---|---|---|
+| Matthew's payment | Cleave, Fireball or War Cry | Choose one. |
 | Enemy drops (Fenmarch) | Cleave, War Cry (War theme) | Ducks swallow carved bone charms washed down from the hospice. |
-| **The Lantern & Moth** (vendor, after I-5) | Cleave, War Cry, Dash | Moth's stock, priced high. *"Desperation is an excellent teacher and a terrible curriculum."* |
-| I-6 reward | **Rune of Lattice Step** (Dash, Wind theme) | Pried from Mardra's ring pedestal. |
+| **The Lantern & Moth** (vendor, after I-5) | Cleave, War Cry, Thrust, Shield Wall, Fireball, Crows, Crow Strike, Piercing Shot | Moth's stock, priced high. *"Desperation is an excellent teacher and a terrible curriculum."* |
+| I-6 reward | **Crows Rune** (Necromancy) | Pried from Mardra's ring pedestal. |
 | Hobb's Mill cache | Random rune | Hidden behind the millrace frames. |
 
 **Interlude I**
@@ -207,7 +208,7 @@ Wren can't carve runes yet, but she can set them. From I-1 on, the Tithe-mark on
 | **Tolly's Cart** | Pilgrims' Encampment | Tolly the Tinker. Coats, boots and armour mending (vendor). | — |
 | **Corvin's Bench** | Pilgrims' Encampment | Packed up until II-6, then Corvin Hale's rune bench (vendor). | II-6 onward |
 | **Cloister Library** | Cloister of Looms | Mistress Agnet. *Laws of Weaving*, the inscription tutorial. | II-2 |
-| **The Inscription Loom** | Thornwick | Crafting station unlocked by II-2. Carve runes from Blank Runes and inscribe items. | II-2 onward |
+| **The Inscription Loom** | Thornwick | Crafting station unlocked by II-2. Weave runes from blank stones and thread. | II-2 onward |
 | **Thornwick Tithe-House** | Thornwick | Ledgers and coded bearers. Red Cuff garrison. | II-3 |
 | **Journeyman & Vale, Factors** (rooms above the Clothiers' Guildhall) | Thornwick | Matthew's archive. The sign has hung there longer than the guild. | II-4 |
 | **Records Cellar** | Saint Orra's | DECEASED — TRANSFERRED cabinet. | II-5 |
@@ -232,7 +233,7 @@ Wren can't carve runes yet, but she can set them. From I-1 on, the Tithe-mark on
 | # | Quest | Giver | Zone · Building · Event | Summary | Reward |
 |---|---|---|---|---|---|
 | II-1 | **The Hospice Road** | Pilgrim Mother Hesk | Hospice Road, Thornmere Shallows · Pilgrim Shrine · *Swan Night* | Clear the road, cut down hanged pilgrims (all of them tithe-marked), and kill the swan matriarch. | Waypoint, **Swanbone Buckler** |
-| II-2 | **Laws of Weaving** | Mistress Agnet | Cloister of Looms · Cloister Library | Jessa's expulsion file. Inscription tutorial (water-repel, hold; both go wrong first). Until now Wren could only set runes other people carved. Here she learns to **inscribe** them herself. Unlocks **rune and item crafting** at the Cloister's Inscription Loom (Thornwick), and later at Corvin's bench. | **Inscription crafting**, *Laws of Weaving* tome, Blank Rune ×3 |
+| II-2 | **Laws of Weaving** | Mistress Agnet | Cloister of Looms · Cloister Library | Jessa's expulsion file. Inscription tutorial (water-repel, hold; both go wrong first). Until now Wren could only set runes other people carved. Here she learns to **inscribe** them herself. Agnet gives Wren thread and blank stones. Finish a rune at the Cloister's Inscription Loom in Thornwick to complete the lesson. | **Inscription crafting**, *Laws of Weaving* tome, Blank Rune ×3, Weaving Thread ×3 |
 | II-3 | **The Barred Eye Ledgers** | (self) | Thornwick · Tithe-House · *Checkpoint Shakedown* | Steal the ledgers. Codes like C-R17 are people. Of Jessa's 26 names, 7 were her dead and 19 were inflated. | **The Tithe Ledger**, gold |
 | II-4 | **The Journeyman's Archive** | (self) | Thornwick · Journeyman & Vale · *The Burning Archive* | Wren's file. The truth about Lise and the inn. Matthew appears: Wren's crossbow quarrel stops against his coat, and he hands it back. *"Improved?"* | **The Bent Quarrel**, Lise's file |
 | II-5 | **Records of the Dead** | Vale | Saint Orra's · Records Cellar | Midnight. Jessa's admission signed by Matthew. *COMPATIBLE SUCCESSOR: Wren Carrow.* Corvin Hale is alive. Vale's boiler-room distraction gives a 4-minute timer. | Hospice key |
@@ -717,7 +718,7 @@ Each act's **Zone enemies** table has the looks and attacks for every zone. This
 | **Corvin's Last Ring** | Ring | IV-6 | A grey ring that *gives*: shares Wren's life with allies | Made as he meant them. |
 | **Cuff-Captain's Bladelock** | Weapon | V-4 | Heavy blades, armour pierce | |
 | **Ysolde's Ringed Hand** | Ring (5-in-1) | V-6 | Massive stats. Drains Wren's max health over time. *Necessary* +1 when equipped. | Forty years, one at a time. |
-| **Featherfall Greaves** | Legs | VI-1 | Lattice Step costs no mana but may lose time | |
+| **Featherfall Greaves** | Legs | VI-1 | Lattice Step may cost Wren time | |
 | **Vale's Grey Thread** | Charm | VI-3 | Survive one killing blow per area | She held herself together with less. |
 | **Hobb's Millstone Maul** | Two-hand | Undercroft cache | Slow, crushing, knocks back | |
 | **Ravenford Woodsman's Axe** | Axe | Starting weapon | Wren's axe | |
@@ -737,8 +738,8 @@ Each act's **Zone enemies** table has the looks and attacks for every zone. This
 
 - **Necessary tally:** a hidden counter, raised by draining people, drinking black honey, leaving bearers in the gas, accepting Tobiah's cure, or equipping Ysolde's hand. It decides which endings Act VI offers.
 - **Severing interactions:** release, return, close at relay sockets. A short hold-to-channel interaction while enemies press in. The closing stroke must face the bearer, and doing it wrong causes an *Inversion* event.
-- **Runes from Act I, crafting from Act II:** runes are in play from the first act. They drop from enemies, are sold by Moth at the Lantern & Moth, and are given as quest rewards (I-6 gives the Dash rune). Act II-2 unlocks **inscription crafting**: carving runes from Blank Runes and inscribing items. That uses the existing `Runes.dk` / `RuneScreen.dk` board. Lore: the rune board *is* the Tithe-mark on Wren's skin. Each rune is a mark set into it, and each level opens a new cell because the mark spreads. The War and Wind themes read as Orran marks of *Strike* and *Step*. See "Runes in Act I" below.
-- **Action bar mapping:** *Dash* is **Lattice Step**. *War Cry* fits as **Thief-Taker's Shout**. *Cleave* stays Cleave. *Tithe Touch* and *Orra's Chain* are new late-game actions.
+- **Runes in Act I and crafting in Act II.** Enemies drop runes, Moth sells them at the Lantern & Moth, and the first Severing awards the Crows Rune. Act II-2 unlocks **inscription crafting**, letting Wren carve Blank Runes and inscribe items. The board in `Runes.dk` and `RuneScreen.dk` is the Tithe-mark on Wren's skin. Each level opens another cell as the mark spreads. The War and Wind themes read as Orran marks of *Strike* and *Step*. See "Runes in Act I" above.
+- **Action bar mapping.** *Dash* is **Lattice Step**. Jessa's Tithe-mark grants it in I-1. Shift activates it for no mana. A small ⇧ keycap under the left raven shows its three-second cooldown. *War Cry* fits as **Thief-Taker's Shout**. *Cleave* stays Cleave. *Tithe Touch* and *Orra's Chain* are new late-game actions.
 - **Feather economy:** black feathers drop everywhere and turn in at Edda in Ravenford, the hub's in-world reason to keep coming home. In Act II, Edda's raven waits in a cage at the Pilgrims' Encampment and carries feathers back, so turn-ins continue away from Ravenford.
 
 ---

@@ -1,0 +1,199 @@
+// The clips share an eight-frame cycle, with right and left contacts at
+// frames two and six. All sampling uses a copy of the displayed clock.
+HellfeatherStride
+{
+    -bool Active
+    -vec3 Travel
+    -float SupportFrames
+
+    // Seconds per frame at speed one, matching Tools/Models/player.py.
+    float FrameSeconds(string clip)
+    {
+        if clip == "run" { return 0.066 }
+        if clip == "walk" || clip == "walk_back" || clip == "walk_bl" || clip == "walk_br" { return 0.084 }
+        if clip == "strafe_l" || clip == "strafe_r" || clip == "walk_fl" || clip == "walk_fr" { return 0.076 }
+        return 0.0
+    }
+
+    // The collecting leg has to cover the full lateral stroke on its
+    // own side of the hips. Limit the duration of contact, not the speed
+    // of the foot on the ground, when the requested stroke is too long.
+    Steer(vec3 travel, float dt)
+    {
+        float reach = Math.Hypot(2.0 * travel.X, travel.Z)
+        float fraction = 0.38 / Math.Max(0.38, reach)
+        float blend = Active ? 1.0 - Math.Exp(-32.0 * dt) | 1.0
+        SupportFrames += (4.0 * fraction - SupportFrames) * blend
+        Travel = Travel.Lerp(travel * fraction, blend)
+        Active = true
+    }
+
+    // During support the sole travels back at the speed of the pelvis.
+    // During recovery let it swing forward in an arc. Spread the feet on
+    // side steps so the collecting foot stays on its side of the centre.
+    vec3 Step(bool left, float phase)
+    {
+        float side = left ? 1.0 | -1.0
+        float stroke = phase <= 4.0 ? 1.0 - 0.5 * phase | Math.Cos(phase * QuaxelAngle.Pi * 0.25)
+        vec3 offset = Travel * stroke
+        offset.X += side * (0.09 + Math.Abs(Travel.X))
+        return offset
+    }
+
+    float ToeYaw(bool left)
+    {
+        float side = left ? 1.0 | -1.0
+        float lateral = Travel.X / Math.Max(0.12, Travel.Length())
+        // Open the leading toe. The collecting foot stays nearly forward,
+        // even in reverse, so the knees do not turn inward on retreat.
+        return 0.07 * side + lateral * (side * lateral > 0.0 ? 0.39 | 0.10)
+    }
+
+    // Animation calls arrive before IK. Sample the strike at phase zero
+    // on the same path the foot follows, even when a tick crosses contacts.
+    vec3 Landing(bool left, vec3 fallback)
+    {
+        if !Active { return fallback }
+        vec3 at = Step(left, 0.0) / HellfeatherWarrior.VoxelSize
+        at.Y = -0.5 * (float)HellfeatherWarrior.LowerHeight
+        return at
+    }
+
+    float Sample(QuaxelWorld& world, int lower, bool left, vec3 velocity, float dt, vec3& root, QuaxelTransform& sample)
+    {
+        QuaxelAnimator pose = world.GetAnimator(lower)
+        float seconds = pose.Playing ? FrameSeconds(world.ClipNameOf(pose)) | 0.0
+        if seconds <= 0.0 || pose.Speed <= 0.0 {
+            Active = false
+            return -1.0
+        }
+        float frame = world.ClipPhaseOf(pose) * 8.0
+        float blend = Math.Clamp(frame - (float)pose.Frame, 0.0, 1.0)
+        float phase = frame - (left ? 6.0 | 2.0)
+        if phase < 0.0 { phase += 8.0 }
+        pose.Frame = (pose.Frame + 1) % 8
+        int volume = world.PoseVolume(pose)
+        QuaxelTransform next
+        if world.SocketLocal(volume, left ? "l_hip" | "r_hip", next) {
+            // Waist compression already moves the whole pelvis vertically.
+            vec3 hip = root.Lerp(next.Position, blend)
+            root.X = hip.X
+            root.Z = hip.Z
+        }
+        Steer(velocity * (2.0 * seconds / pose.Speed), dt)
+        // Strike stays on the authored event. A fast run has a shorter
+        // support interval and a flight interval before the next strike.
+        float support = Math.Max(0.01, SupportFrames)
+        float cycle = phase <= support ? phase * 4.0 / support | 4.0 + (phase - support) * 4.0 / (8.0 - support)
+        vec3 step = Step(left, cycle)
+        float unit = HellfeatherWarrior.VoxelSize
+        // Raise the trailing heel, fold the knee for clearance, then
+        // unroll the ankle for landing. Reverse that roll on a backstep.
+        float recovery = phase < 6.0 ? Math.Max(0.0, (phase - support) / (6.0 - support)) | (8.0 - phase) * 0.5
+        float arc = Math.Sin(recovery * QuaxelAngle.Pi * 0.5)
+        float pace = Math.Clamp(velocity.Length() * 0.25, 0.0, 1.0)
+        float drive = Math.Clamp(velocity.Z * 0.25, -1.0, 1.0)
+        step.Y = arc * (0.027 + 0.11 * pace + 0.080 * Math.Max(0.0, drive))
+        float roll = Math.Clamp((6.4 - phase) * 0.72, -0.48, 1.0)
+        sample.Position = step / unit
+        sample.Position.Y -= 0.5 * (float)HellfeatherWarrior.LowerHeight
+        sample.Rotation = quat.FromEuler(roll * (0.12 + drive * 0.53), 0.0, 0.0)
+        return cycle
+    }
+}
+T{
+    WrenStrideMirrorsSideStepsAndKeepsFeetApartEvenInRetreat()
+    {
+        for i : 0...16 {
+            float angle = (float)i * QuaxelAngle.Pi / 8.0
+            vec3 travel = vec3(Math.Sin(angle), 0.0, Math.Cos(angle)) * 0.39
+            HellfeatherStride a
+            HellfeatherStride b
+            a.Steer(travel, 0.016)
+            b.Steer(vec3(-travel.X, 0.0, travel.Z), 0.016)
+            T.IsTrue(Math.Abs(a.ToeYaw(true) + b.ToeYaw(false)) < 0.0001)
+            T.IsTrue(Math.Abs(a.ToeYaw(true)) <= 0.47)
+            for j : 0...32 {
+                float phase = (float)j * 0.25
+                vec3 left = a.Step(true, phase)
+                vec3 right = b.Step(false, phase)
+                T.IsTrue(left.X >= 0.089 && right.X <= -0.089)
+                T.IsTrue(Math.Abs(left.X + right.X) < 0.0001)
+                T.IsTrue(Math.Abs(left.Z - right.Z) < 0.0001)
+                T.IsTrue(Math.Hypot(left.X - 0.09, left.Z) <= 0.431)
+            }
+        }
+        HellfeatherStride retreat
+        retreat.Steer(vec3(0.0, 0.0, -0.33), 0.016)
+        vec3 strike = retreat.Step(false, 0.0)
+        vec3 release = retreat.Step(false, 4.0)
+        vec3 between = retreat.Step(false, 1.75)
+        T.IsTrue(strike.Z < -0.3)
+        T.IsTrue(release.Z > 0.3)
+        T.IsTrue(Math.Abs(between.Z + 0.04125) < 0.0001)
+    }
+}
+
+HellfeatherWardrobe
+{
+}
+T{
+    WrenStridePlantsABootWhileHipsAngleAcrossTheDirectionOfTravel()
+    {
+        QuaxelWorld world()
+        HellfeatherWardrobe gear
+        int lower = world.CreateNode()
+        float unit = HellfeatherWarrior.VoxelSize
+        float y = (float)HellfeatherWarrior.LowerHeight * 0.5 * unit
+        QuaxelTransform body = QuaxelTransform.Make(vec3(0.0, y, 0.0), vec3(unit, unit, unit))
+        body.FacingX = 0.6
+        body.FacingZ = 0.8
+        world.AttachTransform(lower, body)
+        QuaxelAnimator legs
+        QuaxelAnimator torso
+        bool lowerOn = false
+        bool upperOn = false
+        T.IsTrue(gear.Dress(world, lower, legs, torso, lowerOn, upperOn, HellfeatherItems.LeatherArmor, HellfeatherItems.None, HellfeatherItems.None, HellfeatherItems.None))
+        T.IsTrue(gear.DressHandsAndFeet(world, lower, HellfeatherItems.None, HellfeatherItems.Boots))
+        HellfeatherStride stride
+        string [9] clips = {"walk", "run", "walk_fl", "strafe_l", "walk_bl", "walk_back", "walk_br", "strafe_r", "walk_fr"}
+        for clip : clips {
+            T.IsTrue(world.RestartOn(legs, clip))
+            legs.Elapsed = stride.FrameSeconds(clip) * 0.5
+            T.IsTrue(Math.Abs(world.ClipPhaseOf(legs) - 0.0625) < 0.0001)
+        }
+        QuaxelContactScan scan
+        vec3 velocity = vec3(0.0, 0.0, 2.45)
+        vec3 forward = vec3(0.6, 0.0, 0.8)
+        vec3 anchor = vec3(0.0, 0.0, 0.0)
+        float dt = stride.FrameSeconds("walk_fr") * 0.25
+        float lastHeight = 0.0
+        for tick : 0...8 {
+            float elapsed = dt * (float)tick
+            body.Position = vec3(0.0, y, velocity.Z * elapsed)
+            world.SetTransform(lower, body)
+            legs.Playing = false
+            T.IsTrue(world.PlayOnAtPhase(legs, "walk_fr", 0.25 + (float)tick / 32.0))
+            T.IsTrue(world.ShowAnimator(lower, legs))
+            world.UpdateSockets()
+            gear.Pose(world, scan, lower, velocity * elapsed, velocity, forward, true, false, dt)
+            T.IsTrue(world.ShowsAnimator(lower, legs))
+            mat4 boot = mat4.Identity()
+            T.IsTrue(world.GetSocketMatrix(gear.BootRNode, "grip", boot))
+            vec3 at = vec3(boot[3])
+            if tick == 0 {
+                anchor = at
+                vec3 landing = gear.RightPlant.Landing(false, vec3(0.0, 0.0, 0.0))
+                vec3 sound = vec3(world.ModelMatrix(lower) * vec4(landing, 1.0))
+                T.IsTrue((sound - anchor).Length() < 0.01)
+            }
+            T.IsTrue(Math.Abs(at.Y) < 0.005)
+            T.IsTrue((at - anchor).Length() < 0.01)
+            T.IsTrue(Math.Normalize(vec3(boot[2])).Dot(QuaxelAngle.LeftOfXZ(forward)) < -0.14)
+            T.IsTrue(world.GetSocketMatrix(gear.BootLNode, "grip", boot))
+            if tick > 0 { T.IsTrue(boot[3].Y > lastHeight + 0.001) }
+            lastHeight = boot[3].Y
+        }
+        T.IsTrue(lastHeight > 0.09)
+    }
+}

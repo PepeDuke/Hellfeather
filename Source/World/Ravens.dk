@@ -17,6 +17,17 @@ HellfeatherRavenSpot
     bool Taken
     // True once the voxels supporting this perch were destroyed.
     bool Broken
+    // A placed post is checked against its terrain record, even offscreen.
+    bool OnPost
+}
+
+HellfeatherRavenPost
+{
+    int Placement
+    int Obstacle
+    int Spot
+    vec3 Feet
+    ivec3 Support
 }
 
 HellfeatherRaven
@@ -70,6 +81,7 @@ HellfeatherRavenObstacle
 HellfeatherRavens
 {
     HellfeatherRavenSpot [] Spots
+    HellfeatherRavenPost [] Posts
     HellfeatherRaven [] Birds
     HellfeatherRavenObstacle [] Obstacles
     int Animation = -1
@@ -97,6 +109,7 @@ HellfeatherRavens
         }
         Birds.Clear()
         Spots.Clear()
+        Posts.Clear()
         Obstacles.Clear()
     }
 
@@ -123,6 +136,7 @@ HellfeatherRavens
     // True where this one obstacle has a voxel.
     -bool SolidIn(QuaxelWorld& world, int o, vec3 point)
     {
+        if Obstacles[o].Volume < 0 { return false }
         float cell = Obstacles[o].Voxel
         ivec3 size = Obstacles[o].Size
         float dx = point.X - Obstacles[o].Base.X
@@ -147,6 +161,7 @@ HellfeatherRavens
         vec3 high = vec3(Math.Max(from.X, to.X) + reach, Math.Max(from.Y, to.Y) + BodyHeight + Probe, Math.Max(from.Z, to.Z) + reach)
         int [] near
         for o : 0; o < Obstacles.Len; o++ {
+            if Obstacles[o].Volume < 0 { continue }
             float half = (float)Obstacles[o].Size.X * Obstacles[o].Voxel * 0.5
             float deep = (float)Obstacles[o].Size.Z * Obstacles[o].Voxel * 0.5
             float tall = (float)Obstacles[o].Size.Y * Obstacles[o].Voxel
@@ -345,11 +360,78 @@ HellfeatherRavens
         }
     }
 
+    // A wooden wayside perch belongs to one placement. Keep its exact
+    // supporting voxel, because cutting the post can leave the stone foot.
+    AddPost(QuaxelWorld& world, int placement, int volume, float voxel, vec3 base)
+    {
+        HellfeatherRavenPost post
+        post.Placement = placement
+        post.Obstacle = (int)Obstacles.Len
+        AddObstacle(world, volume, voxel, base)
+        post.Spot = (int)Spots.Len
+        AddRoof(world, volume, voxel, base, 1)
+        if post.Spot >= Spots.Len { return }
+        Spots[post.Spot].OnPost = true
+        post.Feet = Spots[post.Spot].Feet
+        ivec3 size = Obstacles[post.Obstacle].Size
+        post.Support = ivec3(size.X / 2, (int)Math.Round((post.Feet.Y - base.Y) / voxel) - 1, size.Z / 2)
+        Posts += post
+    }
+
+    // A corrected terrain chunk can also restore a predicted cut. Reopen
+    // its perch without creating a second bird or disturbing the others.
+    SetPost(QuaxelWorld& world, int p, int volume, bool standing, vec3 player)
+    {
+        int spot = Posts[p].Spot
+        Obstacles[Posts[p].Obstacle].Volume = standing ? volume | -1
+        if standing {
+            if spot >= 0 { return }
+            Posts[p].Spot = (int)Spots.Len
+            AddSpot(Posts[p].Feet, false)
+            Spots[Posts[p].Spot].OnPost = true
+            return
+        }
+        if spot < 0 { return }
+        Posts[p].Spot = -1
+        Spots -= [spot]
+        for post : Posts { if post.Spot > spot { post.Spot-- } }
+        for i : (int)Birds.Len - 1; i >= 0; i-- {
+            if Birds[i].Spot > spot {
+                Birds[i].Spot--
+                continue
+            }
+            if Birds[i].Spot != spot { continue }
+            // This includes birds already flying in to land.
+            if !Birds[i].Awake && !Birds[i].Flier {
+                Birds -= [i]
+                continue
+            }
+            LeaveBrokenPerch(world, i, player)
+        }
+    }
+
+    -LeaveBrokenPerch(QuaxelWorld& world, int i, vec3 player)
+    {
+        Birds[i].Spot = -1
+        Birds[i].State = 1
+        Birds[i].HadPerchSupport = false
+        vec3 at = Birds[i].At
+        if Birds[i].Flier {
+            Birds[i].FlierMode = 0
+            Birds[i].Timer = Random.Range(3.5, 8.0)
+        } else if !PlanEscape(world, i, at, player) {
+            vec3 up = at + vec3(0.0, ClimbSpeed * 2.0, 0.0)
+            SetPath(i, up, up, up, up, 1)
+        }
+        if Birds[i].Awake { Play(world, i, "fly") }
+    }
+
     // Wakes birds near the player and sleeps distant ones, then moves them.
     bool Step(QuaxelWorld& world, vec3 player, float deltaSeconds)
     {
         for i : 0; i < Birds.Len; i++ {
-            vec3 at = Birds[i].Awake ? Birds[i].At | (Birds[i].Flier ? Birds[i].Home | Spots[Math.Max(0, Birds[i].Spot)].Feet)
+            if !Birds[i].Awake && !Birds[i].Flier && Birds[i].Spot < 0 { continue }
+            vec3 at = Birds[i].Awake ? Birds[i].At | (Birds[i].Flier ? Birds[i].Home | Spots[Birds[i].Spot].Feet)
             float distance = Math.Hypot(at.X - player.X, at.Z - player.Z)
             if !Birds[i].Awake {
                 bool canWake = Birds[i].Flier || Birds[i].Spot >= 0
@@ -473,7 +555,7 @@ HellfeatherRavens
         Birds[i].Awake = true
         Birds[i].State = Birds[i].Flier ? 1 | 0
         Birds[i].SupportCheck = 0.2
-        Birds[i].HadPerchSupport = Birds[i].Flier ? false | PerchSupported(world, Spots[Birds[i].Spot].Feet)
+        Birds[i].HadPerchSupport = !Birds[i].Flier && !Spots[Birds[i].Spot].OnPost && PerchSupported(world, Birds[i].At)
         return true
     }
 
@@ -650,13 +732,7 @@ HellfeatherRavens
             }
             if perchLost {
                 Spots[Birds[i].Spot].Taken = false
-                Birds[i].Spot = -1
-                Birds[i].State = 1
-                if !PlanEscape(world, i, at, player) {
-                    vec3 up = at + vec3(0.0, ClimbSpeed * 2.0, 0.0)
-                    SetPath(i, up, up, up, up, 1)
-                }
-                Play(world, i, "fly")
+                LeaveBrokenPerch(world, i, player)
                 return
             }
             // Boxed in on every side, it stays put.
@@ -687,6 +763,7 @@ HellfeatherRavens
         // Coming in: settle onto the spot once there.
         if arrived {
             Birds[i].State = 0
+            Birds[i].HadPerchSupport = !Spots[Birds[i].Spot].OnPost && PerchSupported(world, Birds[i].At)
             Birds[i].Timer = Random.Range(3.0, 9.0)
             Play(world, i, "idle")
             return

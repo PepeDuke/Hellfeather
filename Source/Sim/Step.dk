@@ -11,10 +11,8 @@ HellfeatherSim
         // Taking off gear can lower her maximums below what she has.
         PlayerHealth = Math.Min(PlayerHealth, PlayerMaxHealth())
         PlayerMana = Math.Min(PlayerMana, PlayerMaxMana())
-        for slot : HellfeatherActionSlot {
-            if intent.SlotPresses[slot] { RequestSlot(slot) }
-        }
         Actions.Slots.Tick(deltaSeconds)
+        RequestControls(intent)
         Inventory.Tick(deltaSeconds)
         WarCrySeconds = Math.Max(0.0, WarCrySeconds - deltaSeconds)
         HellfeatherCpuSections.Mark(HellfeatherCpuSections.TerrainStreaming)
@@ -56,11 +54,15 @@ HellfeatherSim
         if PlayerHeld() {
             direction = vec3(0.0, 0.0, 0.0)
             RequestedAction = HellfeatherAction.None
-            for controller : Controllers { controller.Anim.StopVelocity() }
+            for controller : Controllers { controller.StopMotion(world) }
         }
         vec3 cmdAim = ResolvePlayerAim(world, direction, false, 0.0)
-        float cmdAimDist = RequestedAction == HellfeatherAction.Fireball ? 12.0 | 0.0
-        CurrentCommand = CommandBuilder.Build(CurrentTick, direction, cmdAim, cmdAimDist, HellfeatherCommandBuilder.ButtonsForAction(RequestedAction))
+        // Replayed commands and server puppets already carry the chosen yaw.
+        if RequestedAction == HellfeatherAction.Dash && !NetPuppet && !UseNetworkedStep && Controllers.Len > 0 {
+            cmdAim = Controllers[0].Anim.LowerFacing
+        }
+        float cmdAimDist = HellfeatherCommandBuilder.AimMeters(RequestedAction, intent)
+        CurrentCommand = CommandBuilder.Build(CurrentTick, direction, cmdAim, cmdAimDist, HellfeatherCommandBuilder.ArmedButtons(RequestedAction, Inventory.Items.Equipped[HellfeatherSlot.MainHand]))
         // Her client names a press by the count in the command it sends, as
         // the server's copy of her hears it (SteerByCommand), so both take
         // the press's rolls from the same block (Sim/HitRolls.dk). The
@@ -101,26 +103,26 @@ HellfeatherSim
                 }
                 bool startingSwing = !swinging && HellfeatherAction.IsSwing(RequestedAction) && Controllers[idx].Anim.CanTriggerAction(RequestedAction) && Perform(RequestedAction)
                 if startingSwing {
-                    float aimReach = RequestedAction == HellfeatherAction.Cleave ? CleaveReach() | (BowEquipped() ? HellfeatherRunes.ArrowSpeed * HellfeatherRunes.ArrowLife | AxeReach())
+                    float aimReach = RequestedAction == HellfeatherAction.Cleave ? CleaveReach() | BasicReach()
                     vec3 swingAim = ResolvePlayerAim(world, direction, true, aimReach)
                     CastAimDirection = swingAim
-                    Controllers[idx].Anim.TriggerAction(world, visual, upper, RequestedAction, swingAim)
+                    // Commit the charge with the cast. Contact can be several ticks
+                    // later and other actions may have advanced the chain by then.
+                    SwingMultiplier = RequestedAction == HellfeatherAction.Cleave ? Combo.Trigger(RequestedAction) | 100
+                    Controllers[idx].Anim.TriggerArmedAction(world, visual, upper, RequestedAction, swingAim, WeaponCategory(), SwingMultiplier == HellfeatherCombo.FinisherPercent)
                     SwingLanded = false
                     SwingAction = RequestedAction
                     SwingRollAction = PressedAction
                 }
                 if !PlayerAfflictions.Frozen() {
                     vec3 liveAim = vec3(0.0, 0.0, 0.0)
-                    bool hasLiveAim = false
-                    if Controllers[idx].Anim.ActionPlaying {
-                        HellfeatherActionAnimDef activeDef = HellfeatherActionAnimTable.Get(Controllers[idx].Anim.ActiveAction)
-                        if activeDef.TrackLiveAim {
-                            bool inWindup = true
-                            if HellfeatherAction.IsSwing(Controllers[idx].Anim.ActiveAction) { inWindup = !SwingLanded }
-                            else if Controllers[idx].Anim.ActiveAction == HellfeatherAction.Fireball { inWindup = FireballCastTimer > 0.0 }
-                            if inWindup { hasLiveAim = TryMouseAim(world, liveAim) }
-                        }
-                    }
+                    // Free locomotion tracks a real cursor (or the command's
+                    // aim) every step. A fallback to WASD is not a cursor.
+                    bool hasLiveAim = !PlayerHeld() && !InCloseUp() && TryMouseAim(world, liveAim)
+                    // Keep the contact direction through follow-through.
+                    // The rig also enforces the action's own heading lock.
+                    if swinging && SwingLanded { hasLiveAim = false }
+                    if Controllers[idx].Anim.ActiveAction == HellfeatherAction.Fireball && FireballCastTimer <= 0.0 { hasLiveAim = false }
                     Controllers[idx].Anim.StepAnimation(world, visual, upper, direction, Controllers[idx].Speed, hasLiveAim, liveAim, deltaSeconds)
                 }
             }

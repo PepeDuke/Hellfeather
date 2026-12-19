@@ -1,0 +1,101 @@
+// Socket offsets are relative to the displayed frame. Recompute them from
+// the clock each step, including the final frame's return to frame zero.
+HellfeatherArmStride
+{
+    -bool Active
+
+    Clear(QuaxelWorld& world, HellfeatherWrenSide links, int glove, int item)
+    {
+        if !Active { return }
+        HellfeatherLinkPose.Clear(world, links.Arm)
+        HellfeatherLinkPose.Clear(world, links.Forearm)
+        HellfeatherLinkPose.Clear(world, links.Hand)
+        HellfeatherLinkPose.Clear(world, glove)
+        HellfeatherLinkPose.Clear(world, item)
+        Active = false
+    }
+
+    Step(QuaxelWorld& world, QuaxelAnimator pose, HellfeatherWrenSide links, int glove, int item, bool left, bool busy, float reach)
+    {
+        // A reaching hand already owns these links, including while its
+        // weight decays. It releases them before this pass takes over.
+        if reach > 0.0 {
+            Active = false
+            return
+        }
+        HellfeatherArmArc arc
+        QuaxelTransform palm
+        if busy || !arc.Sample(world, pose, left) || !world.SocketLocal(arc.Volume, left ? "glove_l" | "glove_r", palm) {
+            Clear(world, links, glove, item)
+            return
+        }
+        Active = true
+        HellfeatherLinkPose.Apply(world, links.Arm, arc.Shoulder, arc.Pivot, arc.ArmTurn)
+        HellfeatherLinkPose.Apply(world, links.Forearm, arc.Elbow, arc.Joint, arc.ForearmTurn)
+        vec3 hand = arc.Carry(palm.Position)
+        HellfeatherLinkPose.Apply(world, links.Hand, palm, hand, arc.ForearmTurn)
+        HellfeatherLinkPose.Apply(world, glove, palm, hand, arc.ForearmTurn)
+        if item > 0 {
+            vec3 offset
+            quat rotation
+            if arc.Grip(world, left, offset, rotation) { world.SetSocketOffset(item, offset, rotation) }
+        }
+    }
+}
+
+HellfeatherWardrobe
+{
+}
+T{
+    WrenArmStrideCarriesBothGripsBetweenFramesAndReleasesForCombat()
+    {
+        QuaxelWorld world()
+        HellfeatherWardrobe gear
+        int lower = world.CreateNode()
+        float unit = HellfeatherWarrior.VoxelSize
+        vec3 zero = vec3(0.0, 0.0, 0.0)
+        vec3 forward = vec3(0.0, 0.0, 1.0)
+        world.AttachTransform(lower, QuaxelTransform.Make(zero, vec3(unit, unit, unit)))
+        QuaxelAnimator legs
+        QuaxelAnimator torso
+        bool lowerOn = false
+        bool upperOn = false
+        T.IsTrue(gear.Dress(world, lower, legs, torso, lowerOn, upperOn, HellfeatherItems.LeatherArmor, HellfeatherItems.HandAxe, HellfeatherItems.RoundShield, HellfeatherItems.None))
+        T.IsTrue(gear.DressHandsAndFeet(world, lower, HellfeatherItems.Gloves, HellfeatherItems.None))
+        QuaxelContactScan scan
+        int [4] carried = {gear.MainHandNode, gear.OffHandNode, gear.GloveRNode, gear.GloveLNode}
+        vec3 [4] first
+        vec3 [4] previous
+        float dt = 1.0 / 60.0
+        // Four samples per frame, including the wrap from seven to zero.
+        for i : 0...32 {
+            torso.Playing = false
+            T.IsTrue(world.PlayOnAtPhase(torso, "run", (float)(i % 32) / 32.0))
+            T.IsTrue(world.ShowAnimator(gear.UpperNode, torso))
+            world.UpdateSockets()
+            gear.Pose(world, scan, lower, zero, forward * 4.0, forward, true, false, dt)
+            T.IsTrue(world.ShowsAnimator(gear.UpperNode, torso))
+            for j : 0...3 {
+                mat4 grip = mat4.Identity()
+                T.IsTrue(world.GetSocketMatrix(carried[j], "grip", grip))
+                vec3 at = vec3(grip[3])
+                if i == 0 { first[j] = at }
+                if i == 1 { T.IsTrue((at - first[j]).Length() > 0.002) }
+                if i > 0 { T.IsTrue((at - previous[j]).Length() < 0.13) }
+                if i == 32 { T.IsTrue((at - first[j]).Length() < 0.0001) }
+                previous[j] = at
+            }
+        }
+        T.IsTrue(world.PlayOnAtPhase(torso, "walk", 0.0625))
+        T.IsTrue(world.ShowAnimator(gear.UpperNode, torso))
+        gear.Pose(world, scan, lower, zero, forward, forward, true, false, dt)
+        T.IsTrue(world.RestartOn(torso, "attack"))
+        T.IsTrue(world.ShowAnimator(gear.UpperNode, torso))
+        gear.Pose(world, scan, lower, zero, forward, forward, true, true, dt)
+        for node : carried {
+            quat rotation = world.GetSocketRotation(node)
+            T.IsTrue(Math.Abs(rotation.W - 1.0) < 0.00001)
+        }
+        T.IsTrue(world.ShowsAnimator(gear.UpperNode, torso))
+    }
+}

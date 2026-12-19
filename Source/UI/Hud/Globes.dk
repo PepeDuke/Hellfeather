@@ -160,21 +160,21 @@ HellfeatherGlobeArt
 
     // Depends only on height and the voxel's own position, because the liquid
     // turns about Y and any light baked in here would turn with it.
-    int BodyColor(HellfeatherGlobeTint tint, int a, int layer, int b)
+    int BodyColor(HellfeatherGlobeTint tint, int a, int layer, int b, float phase)
     {
         float x = (float)a
-        float y = (float)layer
+        float y = (float)layer - phase * 5.0
         float z = (float)b
-        float swirl = Math.Sin(x * 0.21 + Math.Sin(y * 0.17 + z * 0.13) * 1.8) + Math.Sin(z * 0.19 - y * 0.11 + Math.Sin(x * 0.16) * 1.6)
+        float swirl = Math.Sin(x * 0.21 + Math.Sin(y * 0.2 + z * 0.13) * 1.8 + phase) + Math.Sin(z * 0.19 - y * 0.2 + Math.Sin(x * 0.16 - phase) * 1.6)
         int percent = 74 + layer * 2 / 3 + (int)(swirl * 14.0) + HellfeatherArt.Hash(a, layer, b) % 8
         if swirl > 1.2 { return HellfeatherArt.Rgb(HellfeatherArt.Shade(tint.Bright, percent)) }
         return HellfeatherArt.Rgb(HellfeatherArt.Shade(tint.Main, percent))
     }
 
-    int SurfaceColor(HellfeatherGlobeTint tint, int a, int layer, int b, float rimShare)
+    int SurfaceColor(HellfeatherGlobeTint tint, int a, int layer, int b, float rimShare, float phase)
     {
         if rimShare > 0.86 { return HellfeatherArt.Rgb(HellfeatherArt.Shade(tint.Bright, 100 + HellfeatherArt.Hash(a, layer, b) % 14)) }
-        float swirl = Math.Sin((float)a * 0.27 + Math.Sin((float)b * 0.19) * 2.2) + Math.Sin((float)b * 0.23 + Math.Sin((float)a * 0.17) * 1.9)
+        float swirl = Math.Sin((float)a * 0.27 + Math.Sin((float)b * 0.19 - phase) * 2.2) + Math.Sin((float)b * 0.23 + Math.Sin((float)a * 0.17 + phase) * 1.9)
         int percent = 84 + (int)(swirl * 16.0) + HellfeatherArt.Hash(a, layer, b) % 8
         if swirl > 1.1 { return HellfeatherArt.Rgb(HellfeatherArt.Shade(tint.Bright, percent)) }
         return HellfeatherArt.Rgb(HellfeatherArt.Shade(tint.Surface, percent))
@@ -191,12 +191,15 @@ HellfeatherGlobe
     int LiquidVolume
     int Layers
     -float Shown
-    -float Spin
+    -float Phase
+    -float FlowClock
     -HellfeatherGlobeTint Tint
 
     bool Build(QuaxelWorld& world, int camera, int side, HellfeatherGlobeTint tint)
     {
         Tint = tint
+        Phase = side > 0 ? 2.4 | 0.0
+        FlowClock = side > 0 ? 0.05 | 0.0
         int frameVolume = HellfeatherGlobeArt.BuildFrame(world, side, tint)
         int size = HellfeatherGlobeArt.LiquidGrid
         LiquidVolume = world.CreateVolume(size, size, size)
@@ -209,7 +212,7 @@ HellfeatherGlobe
         Liquid = world.CreateChild(Root)
         world.AttachTransform(Liquid, QuaxelTransform.Make(vec3(0.0, 0.0, 0.0), vec3(cell, cell, cell)))
         if !world.AttachVoxels(Frame, frameVolume) || !world.AttachVoxels(Liquid, LiquidVolume) { return false }
-        Shown = 1.0
+        Shown = (float)size
         SetLayers(world, size)
         return true
     }
@@ -237,8 +240,8 @@ HellfeatherGlobe
                 if spread > limit { continue }
                 int color = -1
                 // A tiny disc at the very top of a full orb would read as a dimple.
-                if top && limit > 150.0 { color = HellfeatherGlobeArt.SurfaceColor(Tint, a, layer, b, spread / limit) }
-                else if filled { color = HellfeatherGlobeArt.BodyColor(Tint, a, layer, b) }
+                if top && limit > 150.0 { color = HellfeatherGlobeArt.SurfaceColor(Tint, a, layer, b, spread / limit, Phase) }
+                else if filled { color = HellfeatherGlobeArt.BodyColor(Tint, a, layer, b, Phase) }
                 world.SetVoxel(LiquidVolume, a, layer, b, color)
             }
         }
@@ -257,14 +260,50 @@ HellfeatherGlobe
     // Share is 0..1. Eases toward it, and turns the liquid so that it never looks frozen.
     Step(QuaxelWorld& world, float share, float deltaSeconds)
     {
-        float reach = HellfeatherGlobes.FillPerSecond * deltaSeconds
-        Shown = Shown + Math.Clamp(Math.Clamp(share, 0.0, 1.0) - Shown, -reach, reach)
-        SetLayers(world, LayersFor(Shown))
-        Spin = Math.Mod(Spin + HellfeatherGlobes.SwirlPerSecond * deltaSeconds, 6.2831853)
-        QuaxelTransform pose = world.GetTransform(Liquid)
-        pose.FacingX = Math.Sin(Spin)
-        pose.FacingZ = Math.Cos(Spin)
-        world.SetTransform(Liquid, pose)
+        // Interpolate in layers. Once the target rounds to a row there is
+        // no remaining fractional motion, even on a very slow refill.
+        float size = (float)HellfeatherGlobeArt.LiquidGrid
+        float goal = (float)LayersFor(share)
+        float reach = HellfeatherGlobes.FillPerSecond * deltaSeconds * size
+        Shown += Math.Clamp(goal - Shown, -reach, reach)
+        SetLayers(world, (int)Math.Round(Shown))
+        FlowClock += deltaSeconds
+        if FlowClock < 0.1 { return }
+        Phase = Math.Mod(Phase + FlowClock * 0.87, 6.2831853)
+        FlowClock = Math.Mod(FlowClock, 0.1)
+        Flow(world)
+    }
+
+    // The grid stays still. Advect the highlights on the visible shell and
+    // exposed surface only, at ten samples per second, staggered by orb.
+    -Flow(QuaxelWorld& world)
+    {
+        float r = HellfeatherGlobeArt.LiquidRadius
+        float inner = (r - 1.1) * (r - 1.1)
+        for layer : 0; layer < Layers; layer++ {
+            float y = (float)layer + 0.5 - r
+            float limit = r * r - y * y
+            if layer == Layers - 1 && limit > 150.0 {
+                PaintLayer(world, layer, true, true)
+                continue
+            }
+            for a : 0; a < HellfeatherGlobeArt.LiquidGrid; a++ {
+                float x = (float)a + 0.5 - r
+                float spread = limit - x * x
+                if spread < 0.25 { continue }
+                int hi = (int)(Math.Sqrt(spread) + 0.5)
+                int lo = (int)(Math.Sqrt(Math.Max(0.0, inner - x * x - y * y)) + 0.5)
+                for k : lo; k < hi; k++ {
+                    for side : 0; side < 2; side++ {
+                        int b = side == 0 ? (int)r + k | (int)r - 1 - k
+                        float z = (float)b + 0.5 - r
+                        if x + y + z < -2.0 { continue }
+                        int color = HellfeatherGlobeArt.BodyColor(Tint, a, layer, b, Phase)
+                        if color != world.GetVoxel(LiquidVolume, a, layer, b) { world.SetVoxel(LiquidVolume, a, layer, b, color) }
+                    }
+                }
+            }
+        }
     }
 
     Place(QuaxelWorld& world, vec3 position)
@@ -280,12 +319,11 @@ HellfeatherGlobes
 {
     HellfeatherGlobe Health
     HellfeatherGlobe Mana
-    // Screen pixels from the left that a panel on that side covers.
-    int CoveredLeft
     // Where the health globe's frame ends on the right, the mana globe's frame
     // starts on the left, and where both end at the bottom, in window pixels.
     int HealthRight
     int ManaLeft
+    int NumberY
     int HealthBottom
     // The outside of both frames: the health frame's left, the mana frame's
     // right and their top, in window pixels.
@@ -316,8 +354,8 @@ HellfeatherGlobes
     }
 
     // Offsets are from the center of the view along the camera's own axes.
-    // ClearWidth is how many pixels from the left a panel leaves uncovered.
-    Anchor(QuaxelWorld& world, int width, int height, int clearWidth)
+    // Panels cover the corner frames without changing their positions.
+    Anchor(QuaxelWorld& world, int width, int height)
     {
         if CameraNode == 0 { return }
         QuaxelCamera camera = world.GetCamera(CameraNode)
@@ -326,25 +364,18 @@ HellfeatherGlobes
         vec3 forward = camera.Forward()
         vec3 right = camera.Right()
         vec3 up = right.Cross(forward)
-        float rightEdge = halfWidth
-        float panelEdge = (float)clearWidth * (2.0 * halfWidth / (float)width) - halfWidth
-        // When there is no room beside the panel, the panel simply covers the globe.
-        if panelEdge >= -halfWidth + SideInset * 4.0 && panelEdge < halfWidth { rightEdge = panelEdge }
-        // Likewise the health globe moves out from under a panel on the left.
-        float leftEdge = -halfWidth
-        float coveredEdge = (float)CoveredLeft * (2.0 * halfWidth / (float)width) - halfWidth
-        if CoveredLeft > 0 && coveredEdge <= rightEdge - SideInset * 4.0 { leftEdge = coveredEdge }
-        float floor = BottomInset - camera.BoundsHalfHeight
-        vec3 depth = forward * Depth
-        Health.Place(world, right * (leftEdge + SideInset) + up * floor + depth)
         float pixels = (float)width / (2.0 * halfWidth)
-        HealthRight = (int)((leftEdge + SideInset + FrameReach + halfWidth) * pixels)
-        ManaLeft = (int)((rightEdge - SideInset - FrameReach + halfWidth) * pixels)
+        vec3 depth = forward * Depth + up * (BottomInset - camera.BoundsHalfHeight)
+        vec3 offset = right * (halfWidth - SideInset)
+        Health.Place(world, depth - offset)
+        Mana.Place(world, depth + offset)
+        HealthRight = (int)Math.Ceil((SideInset + FrameReach) * pixels)
+        ManaLeft = width - HealthRight
+        NumberY = (int)Math.Round((float)height - (BottomInset - 38.0 * HellfeatherGlobeArt.Cell) * pixels)
         HealthBottom = (int)((float)height - (BottomInset - FrameReach) * pixels)
-        HealthLeft = (int)((leftEdge + SideInset - FrameReach + halfWidth) * pixels)
-        ManaRight = (int)((rightEdge - SideInset + FrameReach + halfWidth) * pixels)
+        HealthLeft = (int)((SideInset - FrameReach) * pixels)
+        ManaRight = width - HealthLeft
         FrameTop = (int)((float)height - (BottomInset + FrameReach) * pixels)
-        Mana.Place(world, right * (rightEdge - SideInset) + up * floor + depth)
     }
 }
 #{
@@ -359,5 +390,4 @@ HellfeatherGlobes
     // A share of the whole globe per second.
     #float FillPerSecond = 1.2
     // Radians per second.
-    #float SwirlPerSecond = 0.35
 }

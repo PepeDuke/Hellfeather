@@ -17,6 +17,56 @@ HellfeatherRemoteAvatar
     double EmoteUntilSec
     HellfeatherWardrobe Wardrobe
     HellfeatherCharacterAnim Anim
+    bool HasDrawnStep
+    HellfeatherCombo Combo
+    HellfeatherItems Weapon = HellfeatherItems.HandAxe
+
+    ShowAction(QuaxelWorld& world, HellfeatherAction action, QuaxelPlayerCommand cue, vec3 aimDir)
+    {
+        held : Weapon
+        if action == HellfeatherAction.Attack { held = HellfeatherCommandBuilder.CueWeapon(cue) }
+        if action == HellfeatherAction.PiercingShot || action == HellfeatherAction.Multishot || action == HellfeatherAction.Volley { held = HellfeatherItems.HuntingBow }
+        if held != Weapon {
+            lower : Anim.LowerPose
+            upper : Anim.UpperPose
+            bool lowerDressed = Anim.LowerDressed
+            bool upperDressed = Anim.UpperDressed
+            if Wardrobe.Dress(world, LowerNode, lower, upper, lowerDressed, upperDressed, HellfeatherItems.LeatherArmor, held, HellfeatherItems.None, HellfeatherItems.None) {
+                Anim.LowerPose = lower
+                Anim.UpperPose = upper
+                Weapon = held
+            }
+        }
+        Combo.Trigger(action)
+        bool finisher = HellfeatherAction.IsCombo(action) && Combo.LastEmpowered
+        Anim.TriggerArmedAction(world, LowerNode, UpperNode, action, aimDir, HellfeatherItems.CategoryOf(Weapon), finisher)
+    }
+
+    // Interpolation can hold a sample, or slide between two positions at a
+    // different rate than their reported velocities. Animate what we draw.
+    ShowStep(QuaxelWorld& world, QuaxelContactScan& scan, vec3 grounded, vec3 aim, float radius, float speed, float dt)
+    {
+        QuaxelTransform root = world.GetTransform(RootNode)
+        vec3 delta = grounded - root.Position
+        root.Position = grounded
+        world.SetTransform(RootNode, root)
+        if dt <= 0.0001 {
+            HasDrawnStep = false
+            return
+        }
+        vec3 feet = grounded - vec3(0.0, radius, 0.0)
+        vec3 velocity = vec3(0.0, 0.0, 0.0)
+        // A newly reused slot or a discontinuity must not inherit either
+        // foot anchor. Keep the action clock, including any cue just taken.
+        if !HasDrawnStep || delta.Length() > 0.95 || Math.Hypot(delta.X, delta.Z) > 20.0 * dt {
+            Wardrobe.Pose(world, scan, LowerNode, feet, velocity, aim, false, false, dt)
+        } else {
+            velocity = vec3(delta.X / dt, 0.0, delta.Z / dt)
+        }
+        HasDrawnStep = true
+        Anim.StepRemoteAnimation(world, LowerNode, UpperNode, velocity, aim, speed, dt)
+        Wardrobe.Pose(world, scan, LowerNode, feet, velocity, Anim.UpperWorldFacing(), !Anim.FullBodyPlaying, Anim.ActionPlaying, dt)
+    }
 }
 
 // Keep nearby name plates readable when several players arrive at one
@@ -82,6 +132,7 @@ HellfeatherHubChatLine
 HellfeatherRemoteShot
 {
     QuaxelProjectileState State
+    int Variant
     int Node
     int Trail
 }
@@ -330,15 +381,8 @@ HellfeatherOnlineClient
     -HellfeatherRemoteAvatar MakeRemoteAvatar()
     {
         HellfeatherRemoteAvatar av
+        if Remotes.Len > 0 { Remotes[0].Wardrobe.ShareModelsWith(av.Wardrobe) }
         return av
-    }
-
-    // A crowd shares the first wardrobe's immutable models in this world.
-    // Animation clocks, attachments and transforms stay per player.
-    -ShareRemoteModel(int slot, string path)
-    {
-        int loaded = Remotes[0].Wardrobe.LoadedAs(path)
-        Remotes[slot].Wardrobe.Know(path, loaded)
     }
 
     int EnsureRemoteAvatar(QuaxelWorld& world, uint32 netId, vec3 spawnPos, float playerRadius)
@@ -357,11 +401,6 @@ HellfeatherOnlineClient
         }
         if slot < 0 {
             slot = (int)(Remotes += MakeRemoteAvatar())
-            if slot > 0 {
-                ShareRemoteModel(slot, HellfeatherWarrior.LowerModel(HellfeatherItems.LeatherArmor))
-                ShareRemoteModel(slot, HellfeatherWarrior.UpperModel(HellfeatherItems.LeatherArmor, true))
-                ShareRemoteModel(slot, HellfeatherWarrior.GearModel(HellfeatherItems.HandAxe))
-            }
         }
 
         int root = world.CreateNode()
@@ -397,7 +436,12 @@ HellfeatherOnlineClient
         Remotes[slot].UpperNode = Remotes[slot].Wardrobe.UpperNode
         Remotes[slot].ActiveEmoteId = (uint16)0
         Remotes[slot].EmoteUntilSec = 0.0
+        Remotes[slot].HasDrawnStep = false
+        Remotes[slot].Combo.Clear()
+        Remotes[slot].Weapon = HellfeatherItems.HandAxe
         Remotes[slot].Anim.Initialize(vec3(pose.FacingX, 0.0, pose.FacingZ))
+        Remotes[slot].Anim.VisualPose = pose
+        Remotes[slot].Anim.VisualKnown = true
         Remotes[slot].Anim.LowerPose = lowerPose
         Remotes[slot].Anim.UpperPose = upperPose
         Remotes[slot].Anim.LowerDressed = lowerDressed
@@ -577,6 +621,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         ForgetMirroredEnemies(world)
         ScheduledEffects.Reset()
         InCoopInstance = false
+        CasterNetId = (uint32)0
         TravelAsked = false
         TravelHeard = false
         TravelOwed = false
@@ -648,8 +693,14 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     // Whether the server has her on a level this client must still go to.
     bool OnlineTravelOwed() { return TravelOwed }
 
-    // Break events and chunk replies belong to this character's own area.
-    -bool OnSoloGround() { return !InCoopInstance && Terrain.Realm == HellfeatherRealm.Fenmarch }
+    // A break or chunk reply can only change the ground she currently occupies.
+    -bool OnBreakGround()
+    {
+        if InCoopInstance {
+            return Terrain.EditScope == OnlineNet.CoopInstanceId && Terrain.Realm.Value == OnlineNet.CoopRealm && !TravelPending()
+        }
+        return Terrain.EditScope == (uint64)0 && Terrain.Realm == HellfeatherRealm.Fenmarch
+    }
 
     -bool CanSeeOtherPlayers() { return InCoopInstance || Terrain.Realm == HellfeatherRealm.OrrasCrossing }
 
@@ -764,7 +815,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             placed.Position = TravelHeardAnswer.Landing
             PlacePlayer(world, placed)
         }
-        if Controllers.Len > 0 { Controllers[0].Anim.Velocity = vec3(0.0, 0.0, 0.0) }
+        if Controllers.Len > 0 { Controllers[0].StopMotion(world) }
         OnlineNet.Client.Prediction.Reset()
         // Only someone on her feet is taken along: fallen, this got her up.
         TakeServerTeleport(world)
@@ -963,7 +1014,12 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 bool teleported = reconciled.TeleportCounter != authState.TeleportCounter
                 reconciled.ApplyNetMoveState(authState)
                 // What was to push her where she was is not for where she is.
-                if teleported { ScheduledEffects.Reset() }
+                if teleported {
+                    ScheduledEffects.Reset()
+                    reconciled.PivotBraking = false
+                    reconciled.TurnCooldown = 0.0
+                    Controllers[0].StopMotion(world)
+                }
                 TeleportCounter = authState.TeleportCounter
 
                 // Replay unacknowledged local commands from snapTick+1 through CurrentTick.
@@ -989,7 +1045,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 
                 oldTr.Position = reconciled.Position
                 PlacePlayer(world, oldTr)
-                Controllers[0].Anim.Velocity = reconciled.Velocity
+                Controllers[0].Anim.TakeMotion(reconciled)
                 DashSeconds = reconciled.DashSeconds
                 DashDirection = reconciled.DashDirection
                 OnlineNet.Client.Prediction.ApplyVisualCorrection(oldPos, reconciled.Position, teleported)
@@ -1037,41 +1093,9 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             } else if rel.Kind == QuaxelPacketKind.GroundPrint {
                 HellfeatherGroundPrint heardPrint
                 if HellfeatherGroundPrintCodec.Decode(rel.Data, rel.Length, heardPrint) { HearGroundPrint(heardPrint, nowSec) }
-            } else if rel.Kind == QuaxelPacketKind.BreakEvent && !OnlineWorldless() && OnSoloGround() {
+            } else if rel.Kind == QuaxelPacketKind.BreakEvent {
                 QuaxelBreakEvent ev
-                if QuaxelBreakEventCodec.Decode(rel.Data, rel.Length, ev) {
-                    bool deduped = ev.SourceNetId == OnlineNet.Client.LocalNetId && OnlineNet.PredictedBreaks.Consume(ev.Tick, ev.ActionSeq)
-                    if deduped {
-                        OnlineNet.PredictedBreakEchoesDeduped++
-                    } else {
-                        ApplyingReplicatedBreak = true
-                        ApplyWorldBreak(world, ev.Request)
-                        ApplyingReplicatedBreak = false
-                        OnlineNet.ReplicatedBreaksApplied++
-                    }
-                    if ev.ChunkHashAfter != (uint64)0 {
-                        int cx = Terrain.ChunkCoordOf(ev.Request.Origin.X)
-                        int cz = Terrain.ChunkCoordOf(ev.Request.Origin.Z)
-                        uint64 localHash = Terrain.HashChunk(world, cx, cz)
-                        if localHash == ev.ChunkHashAfter {
-                            OnlineNet.BreakHashMatches++
-                        } else {
-                            OnlineNet.Client.Stats.TerrainReplayCorrections++
-                            uint8 [256] reqBuf
-                            uint32 ucx = (uint32)cx
-                            uint32 ucz = (uint32)cz
-                            reqBuf[0] = (uint8)(ucx & (uint32)255)
-                            reqBuf[1] = (uint8)((ucx >> (uint32)8) & (uint32)255)
-                            reqBuf[2] = (uint8)((ucx >> (uint32)16) & (uint32)255)
-                            reqBuf[3] = (uint8)((ucx >> (uint32)24) & (uint32)255)
-                            reqBuf[4] = (uint8)(ucz & (uint32)255)
-                            reqBuf[5] = (uint8)((ucz >> (uint32)8) & (uint32)255)
-                            reqBuf[6] = (uint8)((ucz >> (uint32)16) & (uint32)255)
-                            reqBuf[7] = (uint8)((ucz >> (uint32)24) & (uint32)255)
-                            OnlineNet.Client.SendReliable(QuaxelPacketKind.ChunkSync, reqBuf, 8)
-                        }
-                    }
-                }
+                if QuaxelBreakEventCodec.Decode(rel.Data, rel.Length, ev) { HearWorldBreak(world, ev) }
             } else if rel.Kind == QuaxelPacketKind.EntitySpawn {
                 QuaxelHubSpawnEvent sp
                 if QuaxelHubCodec.DecodeSpawn(rel.Data, rel.Length, sp) {
@@ -1176,20 +1200,23 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 }
             } else if rel.Kind == QuaxelPacketKind.ProjectileSpawn {
                 QuaxelProjectileSpawnEvent pev
-                if QuaxelCoopCodec.DecodeProjectileSpawn(rel.Data, rel.Length, pev) {
+                int variant = 0
+                if HellfeatherMissile.Decode(rel.Data, rel.Length, pev, variant) {
                     OnlineNet.CoopProjectilesReceived++
-                    HearRemoteShot(world, pev)
+                    HearPartyMissile(world, pev, variant)
                 }
             } else if rel.Kind == QuaxelPacketKind.GroundLoot {
                 QuaxelGroundLootEvent gl
                 if InCoopInstance && QuaxelCoopCodec.DecodeGroundLoot(rel.Data, rel.Length, gl) {
-                    if gl.Op == QuaxelGroundLootOp.Spawn && !OnlineWorldless() {
+                    if gl.Op == QuaxelGroundLootOp.Spawn && !OnlineWorldless() && IsValid((HellfeatherItems)(int)gl.ItemCode) {
                         OnlineNet.CoopLootSpawnsReceived++
                         HellfeatherItems item = (HellfeatherItems)(int)gl.ItemCode
                         bool isPub = (gl.Flags & QuaxelGroundLootFlags.IsPublic) != (uint8)0
                         bool placed = false
                         if item == HellfeatherItems.Gold {
                             placed = Ground.PlaceGold(world, Math.Max(1, gl.Amount), gl.Position)
+                        } else if item == HellfeatherItems.BlackFeather {
+                            placed = Ground.PlaceFeathers(world, Math.Max(1, gl.Amount), gl.Position)
                         } else {
                             HellfeatherItemMods mods
                             mods.Clear()
@@ -1314,6 +1341,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         }
 
         // Apply any completed fragmented gzipped chunk resync transfer from the server.
+        ReplayWaitingBreaks(world)
         if OnlineNet.Client.HasCompletedChunk() {
             uint32 tid = (uint32)0
             uint8 [] gzDelta
@@ -1338,7 +1366,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                     int cx = (int)(int16)(uint16)(tid & (uint32)65535)
                     int cz = (int)(int16)(uint16)((tid >> (uint32)16) & (uint32)65535)
                     // While the world is still built there is no ground to change.
-                    if !OnlineWorldless() && OnSoloGround() && Terrain.ImportChunkDelta(world, cx, cz, gzDelta) {
+                    if !OnlineWorldless() && OnBreakGround() && Terrain.ImportChunkDelta(world, cx, cz, gzDelta) {
+                        RefreshRavenPerches(world)
                         OnlineNet.ChunkResyncsApplied++
                     }
                 }
@@ -1351,11 +1380,17 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     // showed as she cast it (LaunchFireball).
     HearRemoteShot(QuaxelWorld& world, QuaxelProjectileSpawnEvent ev)
     {
+        HearPartyMissile(world, ev, HellfeatherMissile.Fireball)
+    }
+
+    HearPartyMissile(QuaxelWorld& world, QuaxelProjectileSpawnEvent ev, int variant)
+    {
         if ev.OwnerNetId == OnlineNet.Client.LocalNetId || OnlineWorldless() { return }
         HellfeatherRemoteShot shot
         shot.State = QuaxelProjectileSim.FromSpawn(ev)
         int trail = 0
-        shot.Node = ShowFireball(world, shot.State.Position, shot.State.Direction, trail)
+        shot.Variant = variant
+        shot.Node = ShowPartyMissile(world, shot.State.Position, shot.State.Direction, variant, ev.Radius > 0.6, trail)
         shot.Trail = trail
         OnlineNet.RemoteShots += shot
         OnlineNet.RemoteShotsShown++
@@ -1371,7 +1406,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             OnlineNet.RemoteShots[p].State = QuaxelProjectileSim.Step(OnlineNet.RemoteShots[p].State, deltaSeconds)
             QuaxelProjectileState s = OnlineNet.RemoteShots[p].State
             bool burst = false
-            for i : 0; i < Enemies.Len; i++ {
+            int variant = OnlineNet.RemoteShots[p].Variant
+            for i : 0; i < Enemies.Len && variant < HellfeatherMissile.Pierce; i++ {
                 if !Enemies[i].Awake || Enemies[i].Health <= 0 { continue }
                 vec3 e = Enemies[i].Place.Position
                 if Math.Hypot(e.X - s.Position.X, e.Z - s.Position.Z) <= Enemies[i].Radius + s.Radius {
@@ -1383,7 +1419,16 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 burst = Terrain.BlocksFlight(s.Position.X, s.Position.Z) || ProjectileHitsPlacement(world, prevPos, s.Position, s.Radius * 0.5)
             }
             if burst {
-                ShowEffect(world, HellfeatherSkillArt.FireballBurst(), s.Position, vec3(0.0, 1.0, 0.0))
+                if variant == HellfeatherMissile.Fireball {
+                    ShowEffect(world, HellfeatherSkillArt.FireballBurst(), s.Position, vec3(0.0, 1.0, 0.0))
+                } else {
+                    impact : HellfeatherSkillArt.ThrustImpact()
+                    impact.Burst = 16
+                    impact.ColorMiddle = HellfeatherItems.ArrowTint(HellfeatherMissile.Ammo(variant))
+                    if variant == HellfeatherMissile.Ember { impact.ColorMiddle = 0xff7818 }
+                    if variant == HellfeatherMissile.Shard { impact.ColorMiddle = 0x7ad4fa }
+                    ShowEffect(world, impact, s.Position, s.Direction * -1.0)
+                }
                 OnlineNet.RemoteShotsBurst++
             }
             if burst || !s.Active {
@@ -1467,24 +1512,25 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             int slot = OnlineNet.EnsureRemoteAvatar(world, netId, grounded, PlayerRadius())
             if slot < 0 { continue }
 
-            int root = OnlineNet.Remotes[slot].RootNode
-            if root > 0 && world.Exists(root) {
-                QuaxelTransform rTr = world.GetTransform(root)
-                rTr.Position = grounded
-                world.SetTransform(root, rTr)
-            }
             vec3 aimDir = vec3(Math.Sin(pose.YawRadians), 0.0, Math.Cos(pose.YawRadians))
             // Play only the pose. Damage, projectiles and terrain changes
             // still come from the server through their own events.
             QuaxelPlayerCommand cue
+            OnlineNet.Remotes[slot].Combo.Tick(deltaSeconds)
             cue.Buttons = OnlineNet.Client.RemoteEntities.TakeRemoteAction(netId, nowSec)
             if cue.Buttons != (uint16)0 {
                 HellfeatherAction action = ActionForButtons(cue)
                 if action != HellfeatherAction.None {
-                    OnlineNet.Remotes[slot].Anim.TriggerAction(world, OnlineNet.Remotes[slot].LowerNode, OnlineNet.Remotes[slot].UpperNode, action, aimDir)
+                    OnlineNet.Remotes[slot].ShowAction(world, action, cue, aimDir)
                 }
             }
-            OnlineNet.Remotes[slot].Anim.StepRemoteAnimation(world, OnlineNet.Remotes[slot].LowerNode, OnlineNet.Remotes[slot].UpperNode, pose.Velocity, aimDir, PlayerSpeed(), deltaSeconds)
+            // Far players use their ground plane. Reserve the nearby voxel
+            // and hand-contact queries for players close to our own.
+            QuaxelContactScan scan
+            if PlayerPlaced && GroundDistance(grounded, PlayerPlace.Position) <= 8.0 {
+                Terrain.GatherContacts(world, grounded - vec3(0.0, PlayerRadius(), 0.0), !OnlineNet.Remotes[slot].Anim.ActionPlaying, scan)
+            }
+            OnlineNet.Remotes[slot].ShowStep(world, scan, grounded, aimDir, PlayerRadius(), PlayerSpeed(), deltaSeconds)
         }
 
         StepRemoteShots(world, deltaSeconds)
@@ -1687,6 +1733,9 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             int widest = Math.Max(textWide, emWide)
             int center = plates.OnScreen(sx / scale, widest, windowWidth / scale)
             int baseGy = plates.Place(center, widest, sy / scale - 11, showEmote)
+            // Carry the remainder in screen pixels, like the world labels.
+            // Suppress it on a clamped axis so the plate stays on screen.
+            ui.OverlayShift(center == sx / scale ? sx % scale | 0, sy % scale)
             int gx = center - textWide / 2
             ui.OverlayRect(gx - 3, baseGy - 2, textWide + 6, 11, 0xE0100C0B)
             ui.OverlayRect(gx - 3, baseGy + 8, textWide + 6, 1, 0xFF6A5236)
@@ -1699,13 +1748,14 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             }
         }
         if OnlineNet.LocalEmoteId != (uint16)0 && nowSec <= OnlineNet.LocalEmoteUntilSec && PlayerPlaced {
-            vec3 localHead = PlayerPlace.Position + vec3(0.0, HellfeatherOnlineClient.PlateHeight - PlayerRadius(), 0.0)
+            vec3 localHead = (PlayerNode > 0 ? world.WorldPosition(PlayerNode) | PlayerPlace.Position) + vec3(0.0, HellfeatherOnlineClient.PlateHeight - PlayerRadius(), 0.0)
             int lx = 0
             int ly = 0
             if ShotWorldToScreen(world, localHead, windowWidth, windowHeight, lx, ly) {
                 string emText = HellfeatherOnlineClient.EmoteLabel(OnlineNet.LocalEmoteId)
                 int emWide = (int)Length(emText) * 6 - 1
                 int center = plates.OnScreen(lx / scale, emWide, windowWidth / scale)
+                ui.OverlayShift(center == lx / scale ? lx % scale | 0, ly % scale)
                 int ex = center - emWide / 2
                 int ey = plates.Place(center, emWide, ly / scale - 16, false)
                 ui.OverlayRect(ex - 3, ey - 2, emWide + 6, 11, 0xCC12202E)
@@ -1722,12 +1772,14 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 if !ShotWorldToScreen(world, gp, windowWidth, windowHeight, gx, gy) { continue }
                 string tag = "[Party]"
                 int tw = (int)Length(tag) * 6 - 1
+                ui.OverlayShift(gx % scale, gy % scale)
                 int tx = gx / scale - tw / 2
                 int ty = gy / scale - 10
                 ui.OverlayRect(tx - 2, ty - 1, tw + 4, 10, 0xB80E2218)
                 ui.OverlayText(tx, ty, tag, 0xFF9CE08A)
             }
         }
+        ui.OverlayShift(0, 0)
     }
 
     OnlineClientDrawOverlay(QuaxelUi& ui, int windowWidth, int windowHeight)
@@ -2837,15 +2889,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         int todo = GroundCheck.Heard(heard, nowSec)
         if todo == HellfeatherGroundCheck.Nothing { return }
         Print("GROUND_MISMATCH: the server's ground differs on " + (string)((HellfeatherRealm)heard.Realm).Name + " chunk " + QuaxelUi.FormatInt(heard.ChunkX) + "," + QuaxelUi.FormatInt(heard.ChunkZ))
-        if todo != HellfeatherGroundCheck.Resync || !OnSoloGround() { return }
-        uint8 [256] reqBuf
-        uint32 ucx = (uint32)heard.ChunkX
-        uint32 ucz = (uint32)heard.ChunkZ
-        for b : 0; b < 4; b++ {
-            reqBuf[b] = (uint8)((ucx >> (uint32)(8 * b)) & (uint32)255)
-            reqBuf[4 + b] = (uint8)((ucz >> (uint32)(8 * b)) & (uint32)255)
-        }
-        OnlineNet.Client.SendReliable(QuaxelPacketKind.ChunkSync, reqBuf, 8)
+        if todo != HellfeatherGroundCheck.Resync || !OnBreakGround() { return }
+        AskChunkDelta(heard.ChunkX, heard.ChunkZ)
     }
 
     // Other players' rigs run on clocks too (see BodyClocks.dk).

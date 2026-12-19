@@ -51,10 +51,16 @@ HellfeatherSim
     -ArriveActOne(QuaxelWorld& world, HellfeatherRealm realm, bool fresh, vec3 arrival)
     {
         if realm == HellfeatherRealm.Undercroft && !Quests.PondWoke {
-            // The pond wakes behind her: brood climbs out of the cracked floor.
+            // The brood breaks through in the first hall, leaving the stair clear.
             Quests.PondWoke = true
             Quests.Millrace = Math.Max(Quests.Millrace, 2)
-            for n : 0; n < 3; n++ { AddScripted(world, "BroodDrake", arrival.X - 2.0 + (float)n * 2.0, arrival.Z - 3.5) }
+            QuaxelTerrainSite site = Terrain.Layout.Sites[Terrain.SpawnSiteIndex]
+            vec3 road = site.PortCount > 0 ? vec3(site.PortX[0], 0.0, site.PortZ[0]) | vec3(0.0, 0.0, 1.0)
+            vec3 bend = Terrain.WorldPoint(site.X + road.X * 12.0, site.Z + road.Z * 12.0)
+            for n : -1...1 {
+                vec3 at = bend + vec3(road.Z, 0.0, -road.X) * ((float)n * 1.4)
+                AddScripted(world, "BroodDrake", at.X, at.Z)
+            }
             Banner.Show("The pond wakes", 3.0)
         }
         if fresh && realm == HellfeatherRealm.UndercroftDeep && Quests.Millrace < 3 {
@@ -74,6 +80,10 @@ HellfeatherSim
         if !Ravens.Load(world) { return }
         for i : 0; i < Terrain.Placements.Len; i++ {
             int volume = Terrain.Placements[i].Volume
+            if volume >= 0 && (volume == Terrain.Hill.Props.Shrine || volume == Terrain.Hill.Props.Gibbet) {
+                Ravens.AddPost(world, i, volume, Terrain.Placements[i].VoxelSize, Terrain.PlacementPosition(i))
+                continue
+            }
             // Everything placed is in the birds' way: houses, walls, perches and props.
             if volume >= 0 { Ravens.AddObstacle(world, volume, Terrain.Placements[i].VoxelSize, Terrain.PlacementPosition(i)) }
             bool roof = volume == Landmarks.CrookedRaven || volume == Landmarks.RookeryTower || volume == Landmarks.ReevesHall
@@ -85,7 +95,25 @@ HellfeatherSim
                 vec3 base = Terrain.PlacementPosition(i)
                 if Ravens.AddPerches(world, volume, voxel, base) == 0 { Ravens.AddRoof(world, volume, voxel, base, 3) }
             }
-            else if volume >= 0 && (volume == Landmarks.RavenPerch || volume == Terrain.Hill.Props.Gibbet || volume == Terrain.Hill.Props.Shrine) { Ravens.AddRoof(world, volume, Terrain.Placements[i].VoxelSize, Terrain.PlacementPosition(i), 1) }
+            else if volume >= 0 && volume == Landmarks.RavenPerch { Ravens.AddRoof(world, volume, Terrain.Placements[i].VoxelSize, Terrain.PlacementPosition(i), 1) }
+        }
+        RefreshRavenPerches(world)
+    }
+
+    // Consult the edited placement itself. A roof can be gone while the
+    // foundation is still solid, and the chunk may have no scene nodes.
+    RefreshRavenPerches(QuaxelWorld& world)
+    {
+        for p : 0; p < Ravens.Posts.Len; p++ {
+            int placement = Ravens.Posts[p].Placement
+            if placement >= Terrain.Placements.Len { continue }
+            ivec3 support = Ravens.Posts[p].Support
+            int volume = Terrain.ShownVolumeOf(placement)
+            bool standing = !Terrain.Placements[placement].Destroyed && Terrain.VoxelOf(world, volume, support.X, support.Y, support.Z) >= 0
+            // A negative volume names headless voxel data. The flight
+            // planner uses world models, so keep the original in that case.
+            int obstacle = volume >= 0 ? volume | Terrain.Placements[placement].Volume
+            Ravens.SetPost(world, p, obstacle, standing, PlayerPlace.Position)
         }
     }
 }
@@ -93,7 +121,7 @@ HellfeatherSim
 HellfeatherSim
 {
     // Places Act I's people, once, after the Fenmarch's layout is known.
-    SetUpActOneCast(QuaxelWorld& world)
+    SetUpActOneCast(QuaxelWorld& world, int hospice)
     {
         HellfeatherRealm fen = HellfeatherRealm.Fenmarch
         People.AddPerson(HellfeatherPerson.Matthew, "Matthew", fen, HellfeatherActOneCast.MatthewAt(), "Assets/Matthew.qvox", 0.0264, 72)
@@ -108,25 +136,27 @@ HellfeatherSim
         People.Spots[garret].Leads = HellfeatherRealm.Garret
 
         // The hospice gate faces +Z. Sister Carmine and Jessa are inside.
-        int hospice = PlacementOf(Terrain.Hill.Hospice)
-        vec3 gate = hospice >= 0 ? Terrain.PlacementPosition(hospice) | ZoneMiddle(HellfeatherZone.OrrasHill)
-        float front = ReachOf(world, hospice, Terrain.Hill.HospiceHalf, true)
-        int ward = People.Add(HellfeatherSpotKind.Entrance, "Orra's Hospice", fen, Flat(gate) + vec3(0.0, 0.0, front + 0.4))
-        People.Spots[ward].Leads = HellfeatherRealm.Hospice
+        if hospice >= 0 {
+            vec3 gate = Terrain.PlacementPosition(hospice)
+            float front = ReachOf(world, hospice, Terrain.Hill.HospiceHalf, true)
+            int ward = People.Add(HellfeatherSpotKind.Entrance, "Orra's Hospice", fen, Flat(gate) + vec3(0.0, 0.0, front + DoorClearance()))
+            People.Spots[ward].Leads = HellfeatherRealm.Hospice
+        }
 
         // The mill's door at the front, Old Hobb inside, Lise at the foot of
         // the stair on its -X side, away from the river and the wheel.
-        int mill = PlacementOf(Terrain.Mill.Mill)
-        vec3 millAt = mill >= 0 ? Terrain.PlacementPosition(mill) | ZoneMiddle(HellfeatherZone.HobbsMill)
+        int mill = Terrain.MillPlacement()
+        if mill < 0 { return }
+        vec3 millAt = Terrain.PlacementPosition(mill)
         float face = ReachOf(world, mill, Terrain.Mill.MillHalf, true)
         float side = ReachOf(world, mill, Terrain.Mill.MillHalf, false)
         // The millrace door is 0.45 to the model's +X; the river runs past
         // beyond 1.2, so the door stays on dry ground.
-        MillDoor = Flat(millAt) + vec3(0.45, 0.0, face + 0.4)
+        MillDoor = Flat(millAt) + vec3(HobbsMill.DoorX, 0.0, face + DoorClearance())
         // The mill's own door is in its model; the entrance is its name.
         int door = People.Add(HellfeatherSpotKind.Entrance, "Hobb's Mill", fen, MillDoor)
         People.Spots[door].Leads = HellfeatherRealm.Mill
-        int lise = People.AddPerson(HellfeatherPerson.Lise, "Lise Hobb", fen, Flat(millAt) + vec3(-(side + 0.5), 0.0, 1.2), "Assets/LiseHobb.qvox", 0.025, 72)
+        int lise = People.AddPerson(HellfeatherPerson.Lise, "Lise Hobb", fen, Flat(millAt) + vec3(-(side + HobbsMill.LiseSide), 0.0, HobbsMill.LiseFront), "Assets/LiseHobb.qvox", 0.025, 72)
         People.Spots[lise].Shown = false
     }
 
@@ -252,7 +282,7 @@ HellfeatherSim
     // else, the arrival given.
     -vec3 ArrivalActOne(HellfeatherRealm realm, bool down, vec3 arrival)
     {
-        if realm == HellfeatherRealm.Fenmarch { return MillDoor + vec3(0.0, 0.0, 1.6) }
+        if realm == HellfeatherRealm.Fenmarch { return MillDoor + vec3(0.0, 0.0, HobbsMill.ReturnLead) }
         if realm == HellfeatherRealm.Mill { return MillHatch + vec3(-1.5, 0.0, 0.0) }
         if realm == HellfeatherRealm.Undercroft && !down { return StairsDown + vec3(0.0, 0.0, 2.0) }
         return arrival
@@ -300,11 +330,12 @@ HellfeatherSim
             return true
         }
         vec3 there = vec3(0.0, 0.0, 0.0)
-        if StartAt == "mill" { there = MillDoor + vec3(0.0, 0.0, 2.5) }
+        if StartAt == "mill" { there = MillDoor + vec3(0.0, 0.0, HobbsMill.StartLead) }
         else if StartAt == "matthew" { there = HellfeatherActOneCast.MatthewAt() + vec3(-1.5, 0.0, 1.5) }
         else if StartAt == "edda" { there = HellfeatherActOneCast.EddaAt() + vec3(1.5, 0.0, 1.5) }
         else if StartAt == "hospice" {
             int ward = FindEntrance(HellfeatherRealm.Hospice)
+            if ward < 0 { return false }
             there = People.Spots[ward].Feet + vec3(0.0, 0.0, 2.5)
         }
         else if StartAt == "home" { there = HellfeatherHome.Door(Residence) + vec3(0.0, 0.0, 1.5) }
