@@ -1,0 +1,85 @@
+HellfeatherGame : QuaxelGameInstance, HellfeatherSim
+{
+    -bool LaunchHeld
+    -bool LeaveHeld
+
+    -bool LeadsParty()
+    {
+        for i : 0; i < OnlineNet.PartyState.MemberCount; i++ {
+            if OnlineNet.PartyState.Members[i].NetId == OnlineNet.Client.LocalNetId { return OnlineNet.PartyState.Members[i].IsLeader }
+        }
+        return false
+    }
+
+    StepPartyKeys(QuaxelInputState& input)
+    {
+        bool launch = input.Down[HellfeatherKeys.F6]
+        bool leave = input.Down[HellfeatherKeys.F7]
+        if OnlineNet.Active && !OnlineMenuOnly && !TravelPending() && !Console.Open && !Talk.Open && !QuayBoard.Open {
+            if launch && !LaunchHeld && !InCoopInstance && !OnlineNet.PartyState.Launching && LeadsParty() {
+                OnlineSendPartyOp(QuaxelPartyOp.Launch, (uint64)0, (uint32)0)
+            } else if leave && !LeaveHeld && (InCoopInstance || (OnlineNet.PartyState.PartyId != (uint32)0 && OnlineNet.PartyState.CircleId == (uint32)0)) {
+                OnlineSendPartyOp(QuaxelPartyOp.Leave, (uint64)0, (uint32)0)
+            }
+        }
+        LaunchHeld = launch
+        LeaveHeld = leave
+    }
+
+    // Both sides of an instance boundary can use the same actor and drop ids.
+    // A ground snapshot queued in the previous area cannot be applied here.
+    -ResetInstanceView(QuaxelWorld& world)
+    {
+        OnlineNet.Client.RemoteEntities.Reset()
+        OnlineNet.DestroyAllAvatars(world)
+        OnlineNet.Client.Prediction.Reset()
+        OnlineNet.PendingGround.Clear()
+        OnlineNet.GroundWaiting = false
+        ScheduledEffects.Reset()
+        ForgetMirroredEnemies(world)
+        for i : (int)Ground.Entries.Len - 1; i >= 0; i-- { Ground.Remove(world, i) }
+        Ground.Hovered = -1
+        if Controllers.Len > 0 { Controllers[0].Anim.Velocity = vec3(0.0, 0.0, 0.0) }
+    }
+
+    -HearPartyState(QuaxelWorld& world, QuaxelPartyStatePacket state)
+    {
+        OnlineNet.PartyState = state
+        if !InCoopInstance { return }
+        OnlineNet.CoopPartySize = state.MemberCount
+        if state.MemberCount > 0 { return }
+        // Only a server-confirmed departure releases the instance. If
+        // reopening her area failed she can still play and retry.
+        InCoopInstance = false
+        OnlineNet.CoopInstanceId = (uint64)0
+        ResetInstanceView(world)
+        if OnlineNet.GameplayBodies.Bodies.Len > 0 { ClearDebris(world) }
+        OnlineNet.GameplayBodies.Reset()
+        OnlineNet.AddChatLine(QuaxelChatScope.Party, "Co-op", "Returned to town", OnlineNet.NowSeconds())
+    }
+
+    -EnterPartyInstance(QuaxelWorld& world, QuaxelInstanceHandoffPacket hp, double nowSec)
+    {
+        ResetInstanceView(world)
+        InCoopInstance = true
+        OnlineNet.CoopInstanceId = hp.Handoff.InstanceId
+        OnlineNet.CoopPartySize = (int)hp.PartyMemberCount
+        TeleportCounter = hp.Handoff.TeleportCounter
+        if Terrain.Realm.Value != hp.Realm {
+            // A launch from Orra's Crossing changes the world, not just
+            // coordinates. Use the same staged rebuild as a late trip.
+            TravelHeardAnswer.Accepted = true
+            TravelHeardAnswer.Realm = hp.Realm
+            TravelHeardAnswer.Landing = hp.Landing
+            TravelHeardAnswer.TeleportCounter = hp.Handoff.TeleportCounter
+            TravelHeardAt = nowSec
+            TravelOwed = true
+            PendingTravelFrames = 0
+        } else if !OnlineWorldless() && PlayerPlaced {
+            QuaxelTransform landed = PlayerPlace
+            landed.Position = hp.Landing
+            PlacePlayer(world, landed)
+        }
+        OnlineNet.AddChatLine(QuaxelChatScope.Party, "Co-op", "Entered instance #" + QuaxelUi.FormatInt((int)hp.Handoff.InstanceId) + " (" + QuaxelUi.FormatInt(OnlineNet.CoopPartySize) + "/5)", nowSec)
+    }
+}

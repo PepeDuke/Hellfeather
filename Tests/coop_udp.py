@@ -135,6 +135,7 @@ def main() -> None:
             assert extract_metric(srv_line, "coopHits") >= 1, f"Expected coopHits>=1: {srv_line}"
             assert extract_metric(srv_line, "coopActorFrames") >= 20, f"Expected coopActorFrames>=20: {srv_line}"
             for line in (c1_lines[-1], c2_lines[-1]):
+                assert extract_metric(line, "sharedTicks") >= 0.75 * extract_metric(line, "coopTicks"), line
                 assert extract_metric(line, "frames") >= 10, f"Expected frames>=10: {line}"
                 assert extract_metric(line, "refusedFrames") == 0, f"Expected refusedFrames=0: {line}"
                 assert extract_metric(line, "peakEnemies") >= 1, f"Expected peakEnemies>=1: {line}"

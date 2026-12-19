@@ -1,0 +1,136 @@
+// A tracked id alone doesn't make a visible player. Exercise the same slot
+// through leaving sight, timing out and entering a co-op instance.
+HellfeatherLoopbackRemoteAvatar
+{
+}
+T{
+    ASharedWaypointKeepsNamesAndModelsDistinct()
+    {
+        QuaxelWorld world()
+        HellfeatherOnlineClient* net()
+        vec3 waypoint = vec3(3.0, 0.5, 1.0)
+        T.AreEqual(net.EnsureRemoteAvatar(world, (uint32)7, waypoint, 0.5), 0)
+        int volumeCount = world.VolumeCount
+        T.AreEqual(net.EnsureRemoteAvatar(world, (uint32)9, waypoint, 0.5), 1)
+        T.AreEqual(world.VolumeCount, volumeCount)
+        T.AreNotEqual(net.Remotes[0].LowerNode, net.Remotes[1].LowerNode)
+        T.AreNotEqual(net.Remotes[0].UpperNode, net.Remotes[1].UpperNode)
+        net.DespawnRemoteAvatar(world, (uint32)7)
+        T.IsTrue(world.Has(net.Remotes[1].LowerNode, QuaxelComponents.Voxels))
+        T.IsTrue(world.Has(net.Remotes[1].UpperNode, QuaxelComponents.Voxels))
+        T.AreEqual(net.PlateFor((uint32)9), "Hero#9")
+        net.SetName((uint32)9, "Lark")
+        T.AreEqual(net.PlateFor((uint32)9), HellfeatherNames.Full("Lark"))
+
+        HellfeatherPlayerPlates plates
+        T.AreEqual(plates.Place(120, 80, 90, false), 90)
+        T.AreEqual(plates.Place(120, 80, 90, true), 77)
+        T.AreEqual(plates.Place(115, 64, 90, false), 51)
+        T.AreEqual(plates.Place(260, 64, 90, false), 90)
+    }
+
+    ShortPressBetweenSnapshotsAnimatesTheVisiblePlayerOnce()
+    {
+        QuaxelNetServer server
+        server.SnapshotIntervalTicks = 3
+        QuaxelLoopbackLink link
+        QuaxelLoopbackLink* clock()
+        QuaxelNetEndpoint endpoint = QuaxelNetEndpoint.LoopbackV4((uint16)7777)
+        QuaxelNetClient actor
+        T.IsTrue(actor.Connect((uint32)1, endpoint, link))
+        server.PumpLoopback(link)
+        actor.PumpLoopback(link)
+        HellfeatherGame game()
+        QuaxelWorld world()
+        net : game.OnlineNet
+        net.Loopback = clock
+        net.LoopbackId = (uint32)2
+        net.Active = true
+        T.IsTrue(net.Client.Connect(net.LoopbackId, endpoint, link))
+        server.PumpLoopback(link)
+        net.Client.PumpLoopback(link)
+
+        int watcher = server.FindPeerSlotByNetId(net.Client.LocalNetId)
+        server.SetPeerInterestFilter(watcher, true)
+        uint32 [] visible = {actor.LocalNetId}
+        server.SetPeerVisibleNetIds(watcher, visible)
+        QuaxelNetMoveState move
+        move.Position = vec3(2.0, 0.5, 0.0)
+        move.Velocity = vec3(0.0, 0.0, 4.0)
+        T.IsTrue(server.SetPeerMoveState(actor.ClientId, move))
+
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        for tick : 1...75 {
+            link.Advance(Quaxel.FixedDeltaSeconds())
+            clock.NowSeconds = link.NowSeconds
+            if tick == 1 || tick == 61 {
+                QuaxelPlayerCommand cmd
+                cmd.Tick = (uint32)tick
+                cmd.ActionSeq = tick == 1 ? (uint32)1 | (uint32)2
+                cmd.Buttons = tick == 1 ? (uint16)QuaxelCommandButtons.Primary | (uint16)QuaxelCommandButtons.Ability4
+                T.IsTrue(actor.SendCommand(cmd, link))
+            }
+            server.PumpLoopback(link)
+            server.StepTick(link)
+            // Lose the first snapshot containing the tap.
+            if tick == 3 { link.ServerToClient.Reset() }
+            net.Client.PumpLoopback(link)
+            game.CurrentCommand.Tick = (uint32)(tick + 1)
+            world.AdvanceAnimations(dt)
+            game.AdvanceRemotePoses(world, dt)
+            game.OnlineClientAfterTick(world, dt)
+            world.UpdateSockets()
+            if tick < 6 { continue }
+            T.AreEqual(net.ActiveRemoteAvatarCount(), 1)
+            T.AreEqual(net.Remotes[0].NetId, actor.LocalNetId)
+            string clip = world.CurrentClipName(net.Remotes[0].UpperNode)
+            if tick == 6 { T.AreNotEqual(clip, "attack") }
+            if tick == 8 { T.AreEqual(clip, "attack") }
+            if tick == 60 { T.AreEqual(clip, "run") }
+            if tick == 68 { T.AreEqual(clip, "cast") }
+            if tick == 12 || tick == 72 {
+                T.AreEqual(net.Client.RemoteEntities.TakeRemoteAction(actor.LocalNetId, link.NowSeconds + 0.1), (uint16)0)
+            }
+        }
+        T.AreEqual(net.Remotes[0].Anim.Drift, 0)
+    }
+
+    ReentryRebuildsBothBodyPartsAndWeapon()
+    {
+        QuaxelWorld world()
+        HellfeatherOnlineClient* net()
+        vec3 start = vec3(3.0, 0.35, -1.0)
+        vec3 run = vec3(0.0, 0.0, 4.0)
+        for pass : 0...3 {
+            uint32 id = pass < 2 ? (uint32)7 | (uint32)9
+            int slot = net.EnsureRemoteAvatar(world, id, start, 0.35)
+            T.AreEqual(slot, 0)
+            int root = net.Remotes[slot].RootNode
+            int lower = net.Remotes[slot].LowerNode
+            int upper = net.Remotes[slot].UpperNode
+            int weapon = net.Remotes[slot].Wardrobe.MainHandNodeId()
+            T.IsTrue(world.Has(lower, QuaxelComponents.Voxels | QuaxelComponents.Animator))
+            T.IsTrue(world.Has(upper, QuaxelComponents.Voxels | QuaxelComponents.Animator))
+            T.IsTrue(world.Has(weapon, QuaxelComponents.Voxels))
+            T.AreEqual(world.ParentOf(lower), root)
+            T.AreEqual(world.ParentOf(upper), lower)
+            T.AreEqual(world.ParentOf(weapon), upper)
+            for step : 0...20 {
+                world.AdvanceAnimations(0.016)
+                net.Remotes[slot].Anim.AdvanceParts(world, lower, upper, "remote test", 0.016)
+                net.Remotes[slot].Anim.StepRemoteAnimation(world, lower, upper, run, run, 4.0, 0.016)
+                world.UpdateSockets()
+            }
+            T.AreEqual(world.CurrentClipName(lower), "run")
+            T.AreEqual(world.CurrentClipName(upper), "run")
+            T.AreEqual(net.Remotes[slot].Anim.Drift, 0)
+            if pass == 0 { net.DespawnRemoteAvatar(world, id) }
+            else if pass == 1 { net.DespawnMissingAvatars(world) }
+            else { net.DestroyAllAvatars(world) }
+            T.AreEqual(net.ActiveRemoteAvatarCount(), 0)
+            T.IsFalse(world.Exists(root))
+            T.IsFalse(world.Exists(upper))
+            T.IsFalse(world.Exists(weapon))
+        }
+    }
+}
