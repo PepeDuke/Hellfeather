@@ -17,6 +17,7 @@ import math
 import numpy as np
 
 import act1
+import kit
 from kit import compact
 
 
@@ -291,7 +292,7 @@ def build_variants(rigs, clips, size, preview=False, calls=None, trim_bottom=Fal
         for i, (clip, looping, frames) in enumerate(rendered):
             out.append((clip, looping, [(flat[at + k], ms, sockets[i][k]) for k, (_, ms) in enumerate(frames)]))
             at += len(frames)
-        act1.write(act1.ASSETS / f'{name}.qvox', palette, rest, out)
+        act1.write(act1.ASSETS / f'{name}.qvox', palette, rest, out, glow=kit.LAST_GLOW)
         if preview:
             act1.save_preview(name, palette, rest, out)
         bw, bh, bd = rest.shape

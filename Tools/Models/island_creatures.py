@@ -6,7 +6,7 @@ from math import cos, sin, tau
 
 from figure import build_variants, capsule, ellipsoid
 from island_wear import SeasonedRig, mottled
-from kit import color
+from kit import color, glow_color
 
 
 ink, soot, coal, ash, flint = color('slag shell', (26, 24, 23), (48, 45, 43), (70, 67, 63), (93, 89, 84), (137, 129, 117))
@@ -15,7 +15,8 @@ pine, patina, sage, lichen = color('patina', (43, 62, 58), (63, 88, 79), (95, 11
 bark, earth, buff, horn, bone = color('weathered horn', (77, 61, 46), (115, 92, 67), (153, 127, 92), (184, 162, 126), (217, 201, 168))
 oxblood, brick, clay, rose, scar = color('dried rose', (83, 39, 33), (121, 57, 44), (155, 82, 57), (166, 100, 84), (198, 140, 101))
 moss, olive, reed, straw = color('reed skin', (60, 68, 45), (88, 96, 59), (122, 129, 81), (166, 159, 102))
-cinder, ember, fire, light, pearl = color('island eyes', (127, 54, 29), (182, 75, 35), (238, 141, 57), (255, 228, 143), (223, 239, 207))
+cinder, ember, fire = color('island eyes', (127, 54, 29), (182, 75, 35), (238, 141, 57))
+light, pearl = glow_color('island eyes glow', (255, 228, 143), (223, 239, 207))
 
 
 def jointed_legs(rig, sides, radius, shell, tip, joint):

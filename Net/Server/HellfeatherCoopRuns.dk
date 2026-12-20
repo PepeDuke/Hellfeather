@@ -618,7 +618,8 @@ HellfeatherCoopRuns
         bool arena = run.Game.Royale.Active
         mem :: run.Members[mIdx]
         HellfeatherItemActionKind kind = action.Kind
-        bool elsewhere = kind == HellfeatherItemActionKind.ChestLift || kind == HellfeatherItemActionKind.ChestPlace || kind == HellfeatherItemActionKind.ChestStore || kind == HellfeatherItemActionKind.ChestToBag || kind == HellfeatherItemActionKind.QuickStore || kind == HellfeatherItemActionKind.ShopBuy || kind == HellfeatherItemActionKind.ShopSell || kind == HellfeatherItemActionKind.ShopReroll
+        bool shop = kind == HellfeatherItemActionKind.ShopBuy || kind == HellfeatherItemActionKind.ShopSell || kind == HellfeatherItemActionKind.ShopReroll
+        bool elsewhere = kind == HellfeatherItemActionKind.ChestLift || kind == HellfeatherItemActionKind.ChestPlace || kind == HellfeatherItemActionKind.ChestStore || kind == HellfeatherItemActionKind.ChestToBag || kind == HellfeatherItemActionKind.QuickStore || (arena && shop)
         bool done = false
         if !elsewhere {
             HellfeatherSim scratch()
@@ -635,12 +636,21 @@ HellfeatherCoopRuns
                 scratch.PlayerAfflictions = mem.Afflictions
             }
             // A member's scratch simulation has no map. Copy the real station
-            // and the server's position so both recipes use the solo reach check.
+            // or merchant spots and the server's position so reach checks match.
             if kind == HellfeatherItemActionKind.RuneWeave || kind == HellfeatherItemActionKind.RuneCombine {
                 scratch.Terrain.Realm = run.Game.Terrain.Realm
                 scratch.PlayerPlace.Position = position
                 int loom = run.Game.People.FindKind(HellfeatherSpotKind.Loom, HellfeatherRealm.Thornmere)
                 if loom >= 0 { scratch.People.Spots += run.Game.People.Spots[loom] }
+            }
+            if shop {
+                scratch.Terrain.Realm = run.Game.Terrain.Realm
+                scratch.PlayerPlace.Position = position
+                for s : 0; s < run.Game.People.Spots.Len; s++ {
+                    if run.Game.People.Spots[s].Kind == HellfeatherSpotKind.Person {
+                        scratch.People.Spots += run.Game.People.Spots[s]
+                    }
+                }
             }
             bool healing = kind == HellfeatherItemActionKind.UseAction && action.A == HellfeatherAction.HealthPotion.Value
             bool drink = kind == HellfeatherItemActionKind.UseAction && (healing || action.A == HellfeatherAction.ManaPotion.Value)
@@ -2333,6 +2343,52 @@ T{
         T.AreEqual(coop.HitsConfirmed, 0)
         // It ended at the cliff, long before its range ran out.
         T.IsTrue((float)ticks * dt * 16.0 < 3.0)
+        HellfeatherCoopRuns.RemoveMemberWithServer(coop, sharedWorld, (uint32)1, ledger, server)
+    }
+
+    CoopMembersCanBuyAtMerchantsInReach()
+    {
+        HellfeatherSim shared()
+        QuaxelModelLibrary* library()
+        QuaxelWorld sharedWorld()
+        sharedWorld.Library = library
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(sharedWorld))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(sharedWorld, shared)
+
+        QuaxelLedgerService ledger
+        QuaxelNetServer server
+        HellfeatherAreaRuns areas
+        int aSlot = HellfeatherAreaRuns.Open(areas, sharedWorld, tpl, (uint32)1, (uint64)901, ledger)
+        T.AreEqual(aSlot, 0)
+        areas.Runs[aSlot].Game.Inventory.Items.Gold = 500
+        T.IsTrue(HellfeatherAreaRuns.SaveSlot(areas, aSlot, ledger))
+
+        HellfeatherCoopRuns coop
+        uint32 [] cids = {(uint32)1}
+        uint64 [] chars = {(uint64)901}
+        uint32 [] nids = {(uint32)1}
+        string [] nicks = {"Wren"}
+        int slot = HellfeatherCoopRuns.Open(coop, sharedWorld, tpl, (uint64)77, (uint32)1, (uint32)1, cids, chars, nids, nicks, ledger, 1.0)
+        T.AreEqual(slot, 0)
+        int edda = coop.Runs[slot].Game.People.FindPerson(HellfeatherPerson.Edda)
+        T.IsTrue(edda >= 0)
+        vec3 eddaPos = coop.Runs[slot].Game.People.Spots[edda].Feet
+
+        HellfeatherItemAction buy
+        buy.Seq = (uint16)1
+        buy.Kind = HellfeatherItemActionKind.ShopBuy
+        buy.A = HellfeatherMerchant.Edda.Value
+        buy.B = 0
+        // Refused far from Edda.
+        T.IsFalse(HellfeatherCoopRuns.DoItem(coop, sharedWorld, slot, (uint32)1, eddaPos + vec3(20.0, 0.0, 0.0), buy))
+        // Accepted when standing at Edda's stall.
+        int goldBefore = coop.Runs[slot].Members[0].Items.Gold
+        buy.Seq = (uint16)2
+        T.IsTrue(HellfeatherCoopRuns.DoItem(coop, sharedWorld, slot, (uint32)1, eddaPos, buy))
+        T.IsTrue(coop.Runs[slot].Members[0].Items.Gold < goldBefore)
         HellfeatherCoopRuns.RemoveMemberWithServer(coop, sharedWorld, (uint32)1, ledger, server)
     }
 }

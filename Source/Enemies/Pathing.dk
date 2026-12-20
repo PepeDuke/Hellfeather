@@ -16,32 +16,6 @@ EnemyController
     bool PathValid
 }
 
-// Scratch space for one plan at a time, reused between plans.
-HellfeatherPathScratch
-{
-    float [] Cost
-    int [] From
-    // 0 unknown, 1 open, 2 closed, 3 blocked.
-    int [] State
-    int [] Open
-    int [] Route
-}
-#{
-    // World units across a square of the grid, and squares across the grid.
-    #float Cell = 0.5
-    #int Span = 48
-    #int MaxExpanded = 700
-    #float Greed = 1.6
-    // What a scripted walk may search: 40 m each way, as it is told to cross a town.
-    #int ScriptSpan = 160
-    #int ScriptExpanded = 6000
-    // The room it likes to keep from walls, as hugging them it catches on
-    // corners, and the squares of detour it takes for that.
-    #float ScriptRoom = 0.4
-    #float ScriptRoomCost = 3.0
-    #float Replan = 0.5
-}
-
 HellfeatherSim
 {
     // Which way an enemy should step to reach target: straight at it where
@@ -95,46 +69,35 @@ HellfeatherSim
     // where a merely good one may turn her back and forth before a house.
     bool PlanStep(vec3 start, vec3 goal, float radius, float room, int span, int maxExpanded, vec3& step)
     {
+        // Grid indexes are int. Reject invalid work before multiplying span or
+        // touching scratch storage; a failed plan leaves the supplied step alone.
+        if !HellfeatherPathScratch.ValidRequest(start, goal, radius, room, span, maxExpanded) { return false }
         float cell = HellfeatherPathScratch.Cell
         int half = span / 2
         float greed = room > 0.0 ? 1.0 | HellfeatherPathScratch.Greed
         // The grid is centered on the start; a goal beyond it is pulled to its edge.
         float originX = start.X - (float)half * cell
         float originZ = start.Z - (float)half * cell
-        int goalX = Math.Clamp((int)Math.Floor((goal.X - originX) / cell), 0, span - 1)
-        int goalZ = Math.Clamp((int)Math.Floor((goal.Z - originZ) / cell), 0, span - 1)
+        // Include both the start and every sampled cell center, expanded by
+        // clearance. Goals can be arbitrarily far; only this local area is read.
+        float firstX = Math.Min(start.X, originX + 0.5 * cell)
+        float firstZ = Math.Min(start.Z, originZ + 0.5 * cell)
+        float lastX = Math.Max(start.X, originX + ((float)(span - 1) + 0.5) * cell)
+        float lastZ = Math.Max(start.Z, originZ + ((float)(span - 1) + 0.5) * cell)
+        if !HellfeatherPathScratch.FitsTerrainAxis(firstX, lastX, radius + room, QuaxelTerrain.Cell) || !HellfeatherPathScratch.FitsTerrainAxis(firstZ, lastZ, radius + room, QuaxelTerrain.Cell) { return false }
+        // Clamp while still floating point: a distant finite goal need not fit
+        // an int before it is brought back to the edge of this local search.
+        int goalX = (int)Math.Clamp(Math.Floor((goal.X - originX) / cell), 0.0, (float)(span - 1))
+        int goalZ = (int)Math.Clamp(Math.Floor((goal.Z - originZ) / cell), 0.0, (float)(span - 1))
         int startCell = half * span + half
         int goalCell = goalX * span + goalZ
-        PathScratch.Cost.Clear()
-        PathScratch.From.Clear()
-        PathScratch.State.Clear()
-        PathScratch.Open.Clear()
-        for n : 0; n < span * span; n++ {
-            PathScratch.Cost += 1.0e30
-            PathScratch.From += -1
-            PathScratch.State += 0
-        }
-        PathScratch.Cost[startCell] = 0.0
-        PathScratch.State[startCell] = 1
-        PathScratch.Open += startCell
+        PathScratch.Begin(span * span)
+        PathScratch.Offer(startCell, 0.0, -1, greed * Octile(half - goalX, half - goalZ))
         int best = startCell
         float bestLeft = Octile(half - goalX, half - goalZ)
         int expanded = 0
-        while PathScratch.Open.Len > 0 && expanded < maxExpanded {
-            // The open square with the lowest weighted score.
-            int pick = 0
-            float pickScore = 1.0e30
-            for k : 0; k < PathScratch.Open.Len; k++ {
-                int c = PathScratch.Open[k]
-                float score = PathScratch.Cost[c] + greed * Octile(c / span - goalX, c % span - goalZ)
-                if score < pickScore {
-                    pickScore = score
-                    pick = k
-                }
-            }
-            int current = PathScratch.Open[pick]
-            PathScratch.Open -= [pick]
-            PathScratch.State[current] = 2
+        while PathScratch.HasOpen() && expanded < maxExpanded {
+            int current = PathScratch.Take()
             expanded++
             int cx = current / span
             int cz = current % span
@@ -152,19 +115,16 @@ HellfeatherSim
                     if nx < 0 || nz < 0 || nx >= span || nz >= span { continue }
                     int next = nx * span + nz
                     if PathScratch.State[next] >= 2 { continue }
-                    if PathScratch.State[next] == 0 && Terrain.CircleBlocked(originX + ((float)nx + 0.5) * cell, originZ + ((float)nz + 0.5) * cell, radius) {
-                        PathScratch.State[next] = 3
+                    if PathScratch.State[next] == 0 && PathCellBlocked(next, originX + ((float)nx + 0.5) * cell, originZ + ((float)nz + 0.5) * cell, radius, false) {
+                        PathScratch.Block(next)
                         continue
                     }
                     // No cutting a corner between two blocked squares.
-                    if dx != 0 && dz != 0 && (Terrain.CircleBlocked(originX + ((float)nx + 0.5) * cell, originZ + ((float)cz + 0.5) * cell, radius) || Terrain.CircleBlocked(originX + ((float)cx + 0.5) * cell, originZ + ((float)nz + 0.5) * cell, radius)) { continue }
+                    if dx != 0 && dz != 0 && (PathCellBlocked(nx * span + cz, originX + ((float)nx + 0.5) * cell, originZ + ((float)cz + 0.5) * cell, radius, false) || PathCellBlocked(cx * span + nz, originX + ((float)cx + 0.5) * cell, originZ + ((float)nz + 0.5) * cell, radius, false)) { continue }
                     float cost = PathScratch.Cost[current] + (dx != 0 && dz != 0 ? 1.4142 | 1.0)
-                    if room > 0.0 && Terrain.CircleBlocked(originX + ((float)nx + 0.5) * cell, originZ + ((float)nz + 0.5) * cell, radius + room) { cost += HellfeatherPathScratch.ScriptRoomCost }
+                    if room > 0.0 && PathCellBlocked(next, originX + ((float)nx + 0.5) * cell, originZ + ((float)nz + 0.5) * cell, radius + room, true) { cost += HellfeatherPathScratch.ScriptRoomCost }
                     if cost >= PathScratch.Cost[next] { continue }
-                    PathScratch.Cost[next] = cost
-                    PathScratch.From[next] = current
-                    if PathScratch.State[next] == 0 { PathScratch.Open += next }
-                    PathScratch.State[next] = 1
+                    PathScratch.Offer(next, cost, current, cost + greed * Octile(nx - goalX, nz - goalZ))
                 }
             }
         }
@@ -187,6 +147,17 @@ HellfeatherSim
         return true
     }
 
+    // Terrain is unchanged during a synchronous plan. Cache only exact grid
+    // centers, leaving LineOpen's arbitrary samples and smoothing rules alone.
+    -bool PathCellBlocked(int square, float x, float z, float radius, bool clearance)
+    {
+        int known = PathScratch.Probe(square, clearance)
+        if known != 0 { return known == 2 }
+        bool blocked = Terrain.CircleBlocked(x, z, radius)
+        PathScratch.RememberProbe(square, clearance, blocked)
+        return blocked
+    }
+
     -vec3 SquareCenter(int square, int span, float originX, float originZ, float y)
     {
         float cell = HellfeatherPathScratch.Cell
@@ -206,4 +177,23 @@ HellfeatherSim
     bool PlanScriptStepForTest(vec3 start, vec3 goal, vec3& step) { return PlanStep(start, goal, PlayerRadius(), HellfeatherPathScratch.ScriptRoom, HellfeatherPathScratch.ScriptSpan, HellfeatherPathScratch.ScriptExpanded, step) }
 
     bool PlanStepForTest(vec3 start, vec3 goal, float radius, vec3& step) { return PlanStep(start, goal, radius, 0.0, HellfeatherPathScratch.Span, HellfeatherPathScratch.MaxExpanded, step) }
+}
+T{
+    InvalidPathBudgetsLeaveTheWaypointUntouched()
+    {
+        HellfeatherSim game
+        vec3 start = vec3(0.0, 0.0, 0.0)
+        vec3 goal = vec3(1.0, 0.0, 1.0)
+        vec3 step = vec3(7.0, 8.0, 9.0)
+        T.IsFalse(game.PlanStep(start, goal, 0.5, 0.0, 0, 100, step))
+        T.IsFalse(game.PlanStep(start, goal, 0.5, 0.0, -1, 100, step))
+        T.IsFalse(game.PlanStep(start, goal, 0.5, 0.0, 46341, 100, step))
+        T.IsFalse(game.PlanStep(start, goal, 0.5, 0.0, 48, 0, step))
+        T.IsFalse(game.PlanStep(start, goal, 0.5, 0.0, 48, -1, step))
+        T.IsFalse(game.PlanStep(vec3(float.Max, 0.0, 0.0), goal, 0.5, 0.0, 48, 100, step))
+        T.IsFalse(game.PlanStep(start, goal, float.Max, 0.0, 48, 100, step))
+        T.AreEqual(step.X, 7.0)
+        T.AreEqual(step.Y, 8.0)
+        T.AreEqual(step.Z, 9.0)
+    }
 }

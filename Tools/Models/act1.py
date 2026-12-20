@@ -609,13 +609,14 @@ def pack(lines):
     return out
 
 
-def write(path, palette, base, clips):
+def write(path, palette, base, clips, glow=None):
     calls = enemy_calls(path.stem, [name for name, _, _ in clips])
     w, h, d = base.shape
     lines = ['qvox 1', f'size {w} {h} {d}', '']
     for i, color in enumerate(palette):
         r, g, b = (linear(int(c)) for c in color)
-        lines.append(f'color {SYMBOLS[i]} {r:02X}{g:02X}{b:02X}')
+        suffix = ' glow' if glow and i in glow else ''
+        lines.append(f'color {SYMBOLS[i]} {r:02X}{g:02X}{b:02X}{suffix}')
 
     def grid_lines(grid):
         for y in range(h):

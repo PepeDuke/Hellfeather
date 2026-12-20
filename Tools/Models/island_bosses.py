@@ -12,18 +12,20 @@ import numpy as np
 
 from figure import build_variants, capsule, ellipsoid, where
 from island_wear import SeasonedRig, mottled
-from kit import color
+from kit import color, glow_color
 
 
-def palette(name, shades):
-    return color(name, *(tuple(bytes.fromhex(value)) for value in shades.split()))
+def palette(name, shades, glow=False):
+    return color(name, *(tuple(bytes.fromhex(value)) for value in shades.split()), glow=glow)
 
 
 METAL = palette("sundial", "272221 47372e 785d43 a08460 c6aa7c e0c896 f7e9c2")
 BRONZE = palette("verdigris", "161d21 293234 43514d 62756b 909f8e c2c7af")
 LIGHT = palette("sunlight", "874221 c77837 f3b857 ffdc8f fff5d3")
+LIGHT_GLOW = palette("sunlight glow", "f3b857 ffdc8f fff5d3", glow=True)
 BASALT = palette("slag", "161617 2d2b2c 4d4947 686462 92867a baa997")
 HEAT = palette("furnace", "482222 733026 9b4230 cd602e ee9943 ffda89")
+HEAT_GLOW = palette("furnace glow", "ffda89", glow=True)
 IVORY = palette("carved horn", "504239 846e5c b8a386 d9cbaa f1ead5")
 LEAF = palette("fen leaves", "1d2321 364032 52614a 77825e a5a775 d9d399")
 BLOOM = palette("lotus", "22181b 49292e 783c41 995458 b9756d d8a397 e5ceb8")
@@ -31,6 +33,7 @@ TAR = palette("wreck", "16191b 2d3336 4c5758 708081 9da8a8 c5cbc1")
 RUST = palette("red shell", "381e1d 643a30 87513c ac6b4d c98e67 e6ae81")
 BARK = palette("ancient yew", "221d1c 372e27 514338 705844 907456 b79f79")
 SPIRIT = palette("ghostlight", "263f3e 3d625a 6b9b83 b4d5b9 e5f4d9")
+SPIRIT_GLOW = palette("ghostlight glow", "b4d5b9 e5f4d9", glow=True)
 
 
 class Guardian(SeasonedRig):
@@ -132,9 +135,9 @@ def solwarden():
     r.orb("eye", (0, 43, 13), (11.7, 11.7, 5), BRONZE[0])
     r.ring("eye", (0, 43, 16), 9.7, 1.2, BRONZE[3])
     r.orb("eye", (0, 43, 18), (9, 5.6, 3.2), LIGHT[0])
-    r.orb("eye", (0, 43, 19.5), (7.5, 4.1, 3), LIGHT[2])
+    r.orb("eye", (0, 43, 19.5), (7.5, 4.1, 3), LIGHT_GLOW[0])
     r.orb("eye", (0, 43, 21), (2.6, 5.3, 2.1), BRONZE[0])
-    r.orb("eye", (1.5, 45, 22.8), (1.6, 1.8, 1), LIGHT[4])
+    r.orb("eye", (1.5, 45, 22.8), (1.6, 1.8, 1), LIGHT_GLOW[2])
     for s in (-1, 1):
         r.bar("eye", (0, 48, 18), (s*11, 51, 15), 2.45, gilt, 1.1)
         arm, leg = f"arm{s}", f"leg{s}"
@@ -291,7 +294,7 @@ def kilnmaw():
         r.bar("neck", (s*3, 26, 22), (s*5, 21.3, 37), 3.8, ridge, 2.65)
         r.orb("neck", (s*5, 22.8, 38), (1.3, 1.45, 2), BASALT[0])
         r.orb("neck", (s*10, 23, 30), (3.4, 3.4, 4.5), BASALT[0])
-        r.orb("neck", (s*11.2, 23.5, 31.7), (2, 2.1, 3), HEAT[5] if s == 1 else TAR[3])
+        r.orb("neck", (s*11.2, 23.5, 31.7), (2, 2.1, 3), HEAT_GLOW[0] if s == 1 else TAR[3])
         r.bar("neck", (s*8, 25.2, 34), (s*13, 27, 24), 2.1, ridge, 3.7)
         r.bar("neck", (s*10, 21, 22), (s*19, 22, 17), 3.8, scale, 0.8)
         r.bar("neck", (s*11, 18, 25), (s*17, 16, 19), 3.1, scale, 0.8)
@@ -456,7 +459,7 @@ def mirebloom():
         r.orb("cup", (x+.8, 43-length, z), (1, 1.5, 1), LEAF[4])
     for s in (-1, 1):
         r.orb("lid", (s*8.4, 50, 16), (4.4, 5.1, 3.6), BLOOM[0])
-        r.orb("lid", (s*9, 51, 17.8), (3.2, 4.2, 2.6), LIGHT[3] if s > 0 else IVORY[1])
+        r.orb("lid", (s*9, 51, 17.8), (3.2, 4.2, 2.6), LIGHT_GLOW[1] if s > 0 else IVORY[1])
         if s > 0:
             r.orb("lid", (s*9, 51, 19.9), (0.95, 3.2, 1.5), BLOOM[0])
         r.bar("lid", (s*4, 52, 19), (s*13, 55, 13), 1.82, scar, 2.7)
@@ -571,7 +574,7 @@ def brassclaw():
         r.bar(eye, (s*7, 20, 10), (s*9, 31, 14), 3.7, shell, 2.75)
         r.orb(eye, (s*9, 30, 14), (5.4, 4.75, 4.9), brass)
         r.orb(eye, (s*9, 30, 16), (4.1, 3.65, 4), TAR[0])
-        r.orb(eye, (s*9, 30, 18.5), (3, 2.72, 2.84), SPIRIT[3])
+        r.orb(eye, (s*9, 30, 18.5), (3, 2.72, 2.84), SPIRIT_GLOW[0])
         r.orb(eye, (s*9, 30, 20.5), (1.16, 2.18, 1.4), TAR[0])
         r.bar(eye, (s*5.5, 32, 18), (s*13, 34, 16), 1.95, iron, 2.55)
         r.arc("hull", [(s*9, 18, 12), (s*7, 15, 17), (s*2, 16, 20)],
@@ -736,7 +739,7 @@ def thornhart():
         r.orb("mask", (s*5.7, 54, 33), (3.9, 4, 3.6), BARK[0])
         if s < 0:
             r.orb("mask", (-6.2, 54, 34.8), (2.85, 2.62, 2.2), SPIRIT[1])
-            r.orb("mask", (-6.25, 54, 36), (1.7, 2.23, 1.5), SPIRIT[4])
+            r.orb("mask", (-6.25, 54, 36), (1.7, 2.23, 1.5), SPIRIT_GLOW[1])
         r.bar("mask", (s*3, 56, 36), (s*10, 60, 30), 1.8, horn, 1.25)
         r.bar("mask", (s*7, 50, 33), (s*3, 47, 40), 2.25, IVORY[1], 1.12)
         r.bar("mask", (s*5, 49, 37), (s*3, 47, 41), .97, BARK[0], .72)
@@ -773,7 +776,7 @@ def thornhart():
         for y in (67, 71):
             r.ring(lamp, (s*26, y, 18), 1.51, .79, METAL[3])
         r.orb(lamp, (s*26, 60, 18), (3.35, 5, 3.35), LIGHT[1])
-        r.orb(lamp, (s*26, 60, 18), (3.4, 3.4, 3.45), LIGHT[3])
+        r.orb(lamp, (s*26, 60, 18), (3.4, 3.4, 3.45), LIGHT_GLOW[1])
         for k in (-1, 1):
             r.orb(lamp, (s*26, 60+k*4, 18), (4.4, 1.5, 4.4), old_brass)
             r.bar(lamp, (s*26+k*3, 56, 19.8), (s*26+k*3, 64, 19.8), 1.01, TAR[1])

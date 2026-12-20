@@ -1,4 +1,4 @@
-# Hellfeather — Story Bible
+# Hellfeather â€” Story Bible
 
 *The Year of the Moult.* A dark-fantasy ARPG set in the world of **DSC**, roughly six centuries before Jay Carlson's case. Same magic, same Inquisition, same crystal, same two "children". This is the story of how the thing beneath Round and Sweet was first put in a box, and of the woman whose consent closed the lid.
 
@@ -8,9 +8,9 @@
 
 For nine days black feathers have fallen on the Fenmarch. The ducks of the fen have turned vicious, the ravens of Ravenford gorge themselves on the feathers and grow sick, and in the hospice on the hill a disgraced weaver named **Jessa Brune** waits to die after confessing to the slaughter of twenty-seven people at Hobb's Mill.
 
-**Wren Carrow**, thief-taker of Ravenford, coughing grey from an old mine sickness and living on borrowed months, is hired by a polite stranger named **Matthew the Journeyman** for fifty silver. He does not want to know *whether* Jessa killed them. He wants to know **why**.
+**Wren Carrow**, thief-taker of Ravenford, coughing grey from the Corvane mines where she hauled ore to pay for her younger sister's schooling, is **Jessa's older sister**. Nine days ago they had a bitter argument in Jessa's garret over black honey and parted in anger. Now the Red Cuffs bar the hospice gate—until a polite stranger named **Matthew the Journeyman** quietly slides Wren a sealed pass for nothing. He does not want to know *whether* Jessa killed them. He wants her to ask **why**.
 
-The answer runs through every parish in the realm: an **Essence Tithe** that drains the poor, the sick and the unwanted to feed a failing seal over something that lives outside intention. The founders of the Tithe skim the flow through grey rings and have not aged in forty years. And everyone who has ever offered Wren a solution has needed her hand to do the thing they cannot.
+When Jessa dies in Wren's arms, the **Tithe-mark** leaps to Wren's forearm—not a gift, but a living, involuntary inscription that begins wiring negative passives into her on its own. The answer to Jessa's death runs through every parish in the realm: an **Essence Tithe** that drains the poor, the sick and the unwanted to feed a failing seal over something that lives outside intention. The founders of the Tithe skim the flow through grey rings and have not aged in forty years. Breaking their rings is the only way Wren can cut the Mark out of herself—and everyone who has ever offered her a solution has needed her hand to do the thing they cannot.
 
 **Themes, carried over from DSC:**
 - *"Necessary"* is the word you hide bodies inside.
@@ -40,7 +40,7 @@ The answer runs through every parish in the realm: an **Essence Tithe** that dra
 | Risa's mark (eye closed by a bar) | **The Barred Eye**, sigil of the Tithe | |
 | Alex's soul-cast bullet | **The Soulcast Quarrel** | Orra's bolt, made before the box was closed. It stays lodged in the Egg; Alex later casts its head into the bullet. |
 | Corruption | **Black honey** (clerks write "Corruption") | Bubbles against gravity. Kills fear, empathy and pain. |
-| Lattice / infection | **The Tithe-mark** | Self-copying carrier inscription. It drains the carrier and kills on touch to feed itself. |
+| Lattice / infection | **The Tithe-mark** | Self-copying carrier inscription that leaps to a compatible host on death (or by a ring-keeper's hand). Drains the carrier through involuntary negative passives, hooks them to the relays, and kills on bare-skin contact when surging (established through Wren's dog, Bramble; Wren wears Marra's heavy glove afterward). |
 | Carriers, relays, ring-holders | **Tithe-bearers**, **tithe-houses**, **ring-keepers** | |
 | Local office, red cuffs | **The Chapter of the Red Cuff** | A provincial chapter of the Inquisition. |
 | Gunblades | **Bladelocks** | Crossbow-swords that fire inscribed blades. |
@@ -66,10 +66,21 @@ The final interlude reveals that Rahel is speaking to **the Egg**. Wren's will i
 
 The quest tables below show, for each quest, the **Zone**, the **Building** and the **Event** it uses. Each building's entry in turn lists the quests that use it, so the links can be read in either direction.
 
-### ACT I — The Moult
+### PROLOGUE — Nine Days Earlier
+*Ford Road, Ravenford and Jessa's Garret in clear daylight, before the Moult begins. A 3–5 minute playable opening that acts as a non-forced tutorial and establishes Wren's bond with her sister and her town.*
+
+**Story & Gameplay.** Wren, her younger sister **Jessa Brune**, and Wren's scruffy hound **Bramble** (a permanent early-game helper summon) walk back along the Ford Road toward Ravenford. **Jessa fights beside Wren using the full co-op bot AI**—weaving bolts, covering Wren's flank, and bantering mid-fight (*"You still swing like you're breaking Corvane rock"*)—while Bramble snaps at agitated marsh birds. Low-stakes encounters teach movement and basic combat organically. We see Jessa's **memory-slip** in action (ink reminders written on her wrist, a brief embarrassed lapse) and the first omen: a single black feather drifting down and one unusually vicious duck.
+
+Entering **Ravenford** in daylight shows the town alive and ordinary: **Old Hobb and his young son Tam** sit near the gate, Tam whittling a small wooden duck and waving at Wren; **Marra Senn** gives Jessa a cold, tense look outside her needlehouse (seeding their falling-out without a lore dump). Up in **Jessa's garret**, Jessa proudly shows Wren the water-repelling boots she inscribed. Then Wren spots a vial of **black honey** and fresh burns on Jessa's fingers. They have a sharp, ugly argument—Jessa is terrified of losing her mind to the memory-slip (*"At least when the grey takes you, you'll still know your own name"*), and Wren walks out angry.
+
+**Cut to: *Nine Days Later.*** Same town, now under grey sky and falling black feathers. The Ford Road is overrun, Old Hobb and Tam are trapped inside the walls, and word has just reached Ravenford that Jessa confessed to slaughtering twenty-seven people at Hobb's Mill and lies dying at Saint Orra's Hospice.
+
+---
+
+### ACT I â€” The Moult
 *Ravenford and the Fenmarch. Wet lowlands, reed rivers, one road to the world.*
 
-**Story.** Matthew hires Wren in the Crooked Raven. At Saint Orra's Hospice, Jessa grabs Wren's arm. The pain enters without breaking the skin, and Wren sees silver threads running out of every bed toward the mountains. *"Find the Grey Sister. Sever the bearers first. Then the heart. Don't break the box."* Jessa dies. The Tithe-mark lives in Wren now. In Jessa's garret Wren finds the reasons and the warnings, and on the stair she meets a grey-coated woman whose shadow leans the wrong way. Beneath Hobb's Mill the truth is plain: bearers chained to iron frames, essence pouring through a grey ring on Goodwife Mardra's hand and spilling into the millpond, where the fen ducks drink it and turn. Wren kills Mardra and performs her first Severing. Mardra's daughter watches from the mill stair. It is **Lise Hobb**, the woman Wren sent through a window two years ago.
+**Story.** The Red Cuffs bar Wren from Saint Orra's Hospice, so **Matthew the Journeyman** quietly hands her a sealed pass in the Crooked Raven—no fee, just an open door (*"Ask her why"*). At the hospice, Jessa dies holding Wren's arm; the Tithe-mark leaps into Wren, unlocking **Lattice Step**, the **Rune Board**, and the self-allocating **Mark Passive Board** as Wren sees silver threads running out of every bed toward the mountains. *"Find the Grey Sister. Sever the bearers first. Then the heart. Don't break the box."* Meanwhile, **Old Hobb and Tam** are stuck in Ravenford until Wren clears the Ford Road (I-2); once the road opens, they head home to Hobb's Mill—where Mardra and the Red Cuffs take Tam as leverage. In Jessa's garret Wren finds the boots from nine days ago standing dry on the floor, Jessa's journal, and on the stair a grey-coated woman whose shadow leans the wrong way. After fighting off the Red Cuff ambush outside (I-3), Wren collapses from the Mark's surge; **Bramble**—the last living creature still loyal to her—runs over to sniff her face and nudges her bare hand. Wren reaches out instinctively, the Mark fires, warmth floods her lungs and heals her to full, and **Bramble goes cold and still beneath her fingers** (permanently removing the dog summon for the rest of the game). From then on Wren wears a heavy leather glove stitched by Marra Senn and pulls back whenever anyone gets close. Beneath Hobb's Mill the truth is plain: bearers chained to iron frames, Tam's small wrapped body beside his carved wooden duck, and essence pouring through a grey ring on Goodwife Mardra's hand. Wren kills Mardra, breaks her ring (earning her first **Remove Point** for the Mark board), and performs her first Severing. Mardra's daughter watches from the mill stair. It is **Lise Hobb**—Tam's older sister, and the woman Wren sent through a window two years ago. Two older sisters whose younger siblings were fed into the Tithe stare across the stair.
 
 **Zones**
 | Zone | Type | Description |
@@ -85,7 +96,7 @@ The quest tables below show, for each quest, the **Zone**, the **Building** and 
 *Ravenford is a safe hub. The only fight inside the walls is the scripted Red Cuff ambush (I-3). Act I enemies have one move each (elites two), a clear wind-up, and no effects beyond damage and small knockback.*
 | Zone | Enemy | Look | Behaviour & attacks |
 |---|---|---|---|
-| **Ford Road** | **Evil Duck** | Mallard with black-tipped wing feathers, red-rimmed eyes and a chipped beak. Loose black pinfeathers trail behind it. | Flocks of 3–6 that waddle-run at the player once near. *Peck:* fast, light damage. That's all. |
+| **Ford Road** | **Evil Duck** | Mallard with black-tipped wing feathers, red-rimmed eyes and a chipped beak. Loose black pinfeathers trail behind it. | Flocks of 3â€“6 that waddle-run at the player once near. *Peck:* fast, light damage. That's all. |
 | | **Road Drake** | A duck the size of a sheepdog. Bald grey patches show where it moulted; its neck is thick with quills. | Puffs up for a full second, then a short straight *Charge*. Sidestep it and hit it while it turns around. |
 | | **Carrion Rook** | Small, scruffy crow with a white-filmed eye. Hops along fences in pairs. | *Hop Peck:* hops in, pecks once, hops back. Low health; one hit kills it. |
 | | **Tithe-Stray** | Thin bearer in wet sackcloth, grey lips, tin tithe bracelet on one wrist, walking toward the mill. | Passive. Walks the road and only fights back if hit. *Swipe:* a weak slow slap. Drops a tithe bracelet (lore). |
@@ -99,7 +110,7 @@ The quest tables below show, for each quest, the **Zone**, the **Building** and 
 | **Hobb's Mill & Millpond** | **Pond Drake** | A duck whose throat glows faint silver from drinking the pond. Silver droplets fall from its bill. | Stays at the pond edge. *Spit:* a slow glowing water bolt you can walk out of. The first ranged enemy. |
 | | **Millhand Thrall** | Flour-caked mill worker with a ring-scar on one palm. Hollow-eyed, mouthing apologies. | *Sack Swing:* a slow heavy hit. At low health they drop their weapon and run. Letting them go gives a small reputation bonus with Old Hobb. |
 | | **Cuffman** | Grey gambeson, red cloth at cuffs and collar, arming sword and kite shield. | *Sword Cut:* a plain sword hit. The shield blocks some damage from the front, so hitting from the side does more. |
-| | **Bladelock Arbalist** | Red Cuff with a crossbow-sword: a short blade nested under a crossbow stock. Bolts etched with marks. | Keeps 8–10 m away. *Bolt:* aims for a second (a visible red line), then fires straight. Reloads slowly. |
+| | **Bladelock Arbalist** | Red Cuff with a crossbow-sword: a short blade nested under a crossbow stock. Bolts etched with marks. | Keeps 8â€“10 m away. *Bolt:* aims for a second (a visible red line), then fires straight. Reloads slowly. |
 | **Millrace Undercroft** | **Hollowed Bearer** | Chained to an iron frame, silver wire bracelets on both wrists, milk-white eyes, skin like wet paper. | Chained in place. *Reach:* swipes if you stand next to it. Can be **freed** with the Severing instead of killed, for more XP and no Necessary cost. |
 | | **Brood Drake** | Oversized ducks that are always wet, with silver veins showing through thin feathers. | Climbs out of the millrace channels (the water bubbles first). *Leap Peck:* a short hop attack. |
 | | **Silver Spark** | Crackling motes of loose essence crawling along the floor wires like sparks on a fuse. | Slides along the floor wires on a fixed path. *Zap* on touch. Watch its route and step over it. |
@@ -122,27 +133,28 @@ The quest tables below show, for each quest, the **Zone**, the **Building** and 
 |---|---|---|---|---|
 | **Featherfall** | Recurs every few minutes in wild zones | Fenmarch | Black feathers rain. Ducks gain frenzy while it lasts. Feathers can be picked up for Edda. | I-2 |
 | **The Red Cuffs Come Calling** | Leaving the garret with Jessa's package | Ravenford streets | Red Cuff ambush in town. The guards look away. | I-3 |
+| **Bramble's Touch** (cutscene) | After the ambush / carrying the Mark for a few zones | Ravenford streets / Fenmarch | Wren collapses as the Mark surges. Bramble sniffs her and nudges her bare hand; Wren touches him, heals to full as her lungs open up, and Bramble dies beneath her hand (permanently losing the helper summon). | I-3 |
 | **Moth's Raid** | Mid-conversation in I-5 | Lantern & Moth | The shop is raided. Vale intervenes; the blade passes through her like smoke. | I-5 |
 | **The Pond Wakes** | Entering the undercroft | Millpond | The pond spawns a brood wave behind the player. | I-6 |
 | **The Window** (memory flash) | Seeing Lise on the stair | Hobb's Mill | Short cutscene of the inn two years ago. | I-6 |
 
 **Main boss: Goodwife Mardra Hobb, Brood-Mother of the Millpond.** A ring-keeper who drew essence from the bearers for twelve years and poured the excess into the pond. She is half woman, half moulting fowl, and her ring is fused to her hand.
-- *Wing sweep* � Mardra draws back one wing and locks her facing. Slip behind her or leave the blue fan before the wing scatters ice across the floor.
-- *Ring Pull* � Wren's Tithe-mark answers the ring. A rising chime and inward violet barbs warn of the pull. A full wing sweep follows.
-- *Brood Call* � Twelve ravens descend in three lines. Step between them as they pass. The ducklings that hatch beside Mardra grow into drakes if left alive.
-- *The Moult* � Below half health she sheds black feathers and drives ice through the floor. The eye at her feet stays clear. She closes faster and repeats the eruption between calls.
-- *Falling arches* � Wren and Mardra can smash pews, braziers and pillars. A completed Ring Pull can tear out a nearby pillar. Listen for cracking stone and step out of the amber circle. Lure Mardra under the falling arch to turn it against her.
-- *Weakness* � Hit her during Ring Pull to deal double damage, break the channel and leave her staggered for 2.5 seconds. The ring shatters when she falls.
+- *Wing sweep* — Mardra draws back one wing and locks her facing. Slip behind her or leave the blue fan before the wing scatters ice across the floor.
+- *Ring Pull* — Wren's Tithe-mark answers the ring. A rising chime and inward violet barbs warn of the pull. A full wing sweep follows.
+- *Brood Call* — Twelve ravens descend in three lines. Step between them as they pass. The ducklings that hatch beside Mardra grow into drakes if left alive.
+- *The Moult* — Below half health she sheds black feathers and drives ice through the floor. The eye at her feet stays clear. She closes faster and repeats the eruption between calls.
+- *Falling arches* — Wren and Mardra can smash pews, braziers and pillars. A completed Ring Pull can tear out a nearby pillar. Listen for cracking stone and step out of the amber circle. Lure Mardra under the falling arch to turn it against her.
+- *Weakness* — Hit her during Ring Pull to deal double damage, break the channel and leave her staggered for 2.5 seconds. The ring shatters when she falls.
 
 **Quests**
-| # | Quest | Giver | Zone · Building · Event | Summary | Reward |
+| # | Quest | Giver | Zone Â· Building Â· Event | Summary | Reward |
 |---|---|---|---|---|---|
-| I-1 | **The Dead Woman's Reason** | Matthew | Ravenford · Crooked Raven → Orra's Hill · Saint Orra's Hospice | Take the commission (half now). Meet the red-lipped Sister Carmine at the hospice gate ("ten minutes"). Jessa passes the Tithe-mark and dies. | 50 silver, **Tithe-mark** and **Lattice Step**, unlocks Ford Road |
-| I-2 | **Feathers on the Ford** | Reeve Hollan & Edda | Ford Road, Fennick Water · Reeve's Hall, Rookery Tower · *Featherfall* | Clear the ducks off the road and bring 20 black feathers to Edda. One duck wears a tin tithe bracelet. | Raven favour, **Edda's Quill Charm** |
-| I-3 | **Rooms Remember** | (self) | Ravenford · Jessa's Garret · *Red Cuffs Come Calling* | Search the garret: the boots water curves around, the journal, a vial of black honey, a Lantern & Moth token. The grey woman on the stair: *"Do not drink what you found."* | **Jessa's Waterwalkers**, Black Honey (first dose) |
-| I-4 | **The Seamstress's Grudge** | Marra Senn | Ravenford · Senn's Needlehouse | Marra drives a needle through her own thumb at Jessa's name. She tells Jessa's story: expelled from the Cloister of Looms, "instability of retention". Her warning: *the closing stroke must face the bearer, not the heart.* | **Marra's Thimble**, Severing know-how |
-| I-5 | **Things Sold in the Dark** | Moth | Ravenford undercroft · Lantern & Moth · *Moth's Raid* | Moth reads the mark ("carrier lattice") and hands over a grey ring with the Orran Eye inside. *"Mister Journeyman described you."* The raid, then the alley: two shadows. | **The Ringwright's Grey Key** |
-| I-6 | **The Millrace Door** | Old Hobb | Hobb's Mill, Millrace Undercroft · Hobb's Mill · *The Pond Wakes*, *The Window* | Old Hobb, coerced by threats against his son, opens the door. Fight down to the frames. Boss: Mardra. First Severing (release, return, close). Lise on the stair. | **Crows Rune**, Mardra's Ring Shards, Act II |
+| I-1 | **The Dead Woman's Reason** | Matthew | Ravenford Â· Crooked Raven â†’ Orra's Hill Â· Saint Orra's Hospice | Red Cuffs bar Wren from seeing her dying sister; Matthew slides her a sealed hospice pass for free. Meet Sister Carmine at the gate ("ten minutes"). Jessa passes the Tithe-mark and dies in Wren's arms. | **Tithe-mark** (unlocks **Mark Passive Board**, Rune Board & **Lattice Step**), unlocks Ford Road |
+| I-2 | **Feathers on the Ford** | Reeve Hollan & Edda | Ford Road, Fennick Water Â· Reeve's Hall, Rookery Tower Â· *Featherfall* | Clear the ducks off the road and bring black feathers to Edda. One duck wears a tin tithe bracelet. Clearing the road lets **Old Hobb and Tam** leave Ravenford and return to Hobb's Mill. | Raven favour, **Edda's Quill Charm** |
+| I-3 | **Rooms Remember** | (self) | Ravenford Â· Jessa's Garret Â· *Red Cuffs Come Calling*, *Bramble's Touch* | Return to Jessa's garret: the water-repelling boots from nine days ago standing dry, her journal, a vial of black honey, a Lantern & Moth token. The grey woman on the stair: *"Do not drink what you found."* After the Red Cuff ambush, Wren collapses and accidentally kills Bramble through the Mark's touch—healing her own lungs at his cost. | **Jessa's Waterwalkers**, Black Honey (first dose), Bramble lost |
+| I-4 | **The Seamstress's Grudge** | Marra Senn | Ravenford Â· Senn's Needlehouse | Marra drives a needle through her own thumb at the news of Jessa's death—torn by guilt for shutting her door on Jessa and terrified Wren is next. Seeing Wren's bare marked hand after Bramble, she stitches Wren a thick leather glove, gives her a **pruning tincture** to redirect a Mark node, and passes on Jessa's warning: *the closing stroke must face the bearer, not the heart.* | **Marra's Thimble**, Heavy Glove, Pruning Tincture, Severing know-how |
+| I-5 | **Things Sold in the Dark** | Moth | Ravenford undercroft Â· Lantern & Moth Â· *Moth's Raid* | Moth reads the Mark ("carrier lattice") and hands over a grey ring with the Orran Eye inside. *"Mister Journeyman described you."* The raid, then the alley: two shadows. | **The Ringwright's Grey Key** |
+| I-6 | **The Millrace Door** | Old Hobb | Hobb's Mill, Millrace Undercroft Â· Hobb's Mill Â· *The Pond Wakes*, *The Window* | Old Hobb, broken because they took Tam after he came home, opens the door. Fight down to the frames; find Tam's carved wooden duck beside the wrapped remains. Boss: Mardra. Break her ring (first **Remove Point** for the Mark board) and perform the first Severing. Lise on the stair. | **Crows Rune**, **Mark Remove Point**, Mardra's Ring Shards, Act II |
 
 **Runes in Act I**
 Wren can't carve runes yet, but she can set them. From I-1 on, the Tithe-mark on her forearm takes runes the way leather takes rivets. Marra calls it "wearing other people's handwriting".
@@ -160,10 +172,10 @@ Wren can't carve runes yet, but she can set them. From I-1 on, the Tithe-mark on
 
 ---
 
-### ACT II — Rooms Remember
+### ACT II â€” Rooms Remember
 *The Hospice Road, the weaving town of Thornwick, and the south wing of Saint Orra's.*
 
-**Story.** The threads lead to Thornwick and the **Cloister of Looms**, the school that broke Jessa. Wren learns weaving by ruining things, and learns the Laws by watching everyone break them. The Thornwick tithe-house ledgers list people as codes. Of the twenty-six names Jessa crossed out at the mill, seven were her victims; the Red Cuffs added the rest to her count. Matthew's rented rooms hold a file on Wren: *"Persistent heroic self-conception despite contradictory conduct."* The girl Wren "rescued" two years ago had agreed to the whole thing. There was no kidnapper, only a test, with Lise beneath the window. At midnight in the hospice records cellar Vale shows her **DECEASED — TRANSFERRED**, and Jessa's admission, signed by Matthew six hours before her arrest. Beside *COMPATIBLE SUCCESSOR* is Wren's name. In the locked south wing **Corvin Hale the Ringwright** is still alive, kept to repair the rings he regrets making. Wren frees him. He tells her about the Box at Mount Corvane and who opened it. Vale does not deny it: *"I opened the box."*
+**Story.** The threads lead to Thornwick and the **Cloister of Looms**, the school Wren worked herself sick in the mines to pay for—and the school that broke her sister. Wren confronts Mistress Agnet, learns weaving by ruining things, and learns the Laws by watching everyone break them. The Thornwick tithe-house ledgers list people as codes. Of the twenty-six names Jessa crossed out at the mill, seven were her victims; the Red Cuffs added the rest to her count. Matthew's rented rooms hold a file on Wren: *"Persistent heroic self-conception despite contradictory conduct."* The girl Wren "rescued" two years ago had agreed to the whole thing. There was no kidnapper, only a test, with Lise beneath the window. At midnight in the hospice records cellar Vale shows her **DECEASED â€” TRANSFERRED**, and Jessa's admission, signed by Matthew six hours before her arrest. Beside *COMPATIBLE SUCCESSOR* is Wren's name. In the locked south wing **Corvin Hale the Ringwright** is still alive, kept to repair the rings he regrets making. Wren frees him. He tells her about the Box at Mount Corvane and who opened it. Vale does not deny it: *"I opened the box."*
 
 **Zones**
 | Zone | Type | Description |
@@ -177,11 +189,11 @@ Wren can't carve runes yet, but she can set them. From I-1 on, the Tithe-mark on
 | **Saint Orra's: South Wing** | Dungeon (3 levels) | Wards, stitch-frames, the relay chapel. |
 
 **Zone enemies**
-*The Pilgrims' Encampment is a safe hub. Thornwick is safe except for the Checkpoint Shakedown event. Act II enemies get 1–2 moves and introduce soft control (short slows, roots of 2 s or less, bleed). From here on, Bladelock Arbalists fire **Curving Blades** that bend once toward the player in flight.*
+*The Pilgrims' Encampment is a safe hub. Thornwick is safe except for the Checkpoint Shakedown event. Act II enemies get 1â€“2 moves and introduce soft control (short slows, roots of 2 s or less, bleed). From here on, Bladelock Arbalists fire **Curving Blades** that bend once toward the player in flight.*
 | Zone | Enemy | Look | Behaviour & attacks |
 |---|---|---|---|
 | **Hospice Road** | **Tithe-Hanged** | Pilgrims cut down from roadside gibbets. Rope still around the neck, heads tilted, tithe bracelets on their wrists. | Rise when the player passes. *Rope Lash:* a mid-range whip with the noose that slows. They sway as they walk, which makes them hard to hit at range. |
-| | **Moulting Hound** | A wild dog that ate feathered carrion. Black quills push through its mangy fur. | Packs of 3–4 that circle and *Flank*: one baits from the front while the others bite from behind. *Quill Bite* causes bleed. |
+| | **Moulting Hound** | A wild dog that ate feathered carrion. Black quills push through its mangy fur. | Packs of 3â€“4 that circle and *Flank*: one baits from the front while the others bite from behind. *Quill Bite* causes bleed. |
 | | **Highway Cuff** | Red Cuff toll-taker in a road cloak with a coin satchel and a horn. | Stays back and *Blows Horn* to call 2 Arbalists. *Tithe Strike:* a sword hit that steals a little gold. Kill the horn first. |
 | | **Gallows Rook** | (as Act I, in larger flocks on gibbets) | Its *Dive* now causes bleed. New: *Murder*: when 4+ are perched together they all dive at once. |
 | **Thornmere Shallows** | **Featherblight Swan** | A white swan with black veins spreading through its wings and eyes like oil on water. Unbearably graceful. | Glides between attacks. *Feather Fan:* a cone of razor feathers. *Wing Gust:* knockback that can push into deep water. |
@@ -203,15 +215,15 @@ Wren can't carve runes yet, but she can set them. From I-1 on, the Tithe-mark on
 | Building | Zone | Function | Quests |
 |---|---|---|---|
 | **The Pilgrim Shrine of Orra** | Pilgrims' Encampment | The encampment's heart. The Feather Fire (waypoint) burns the offered feathers. | II-1 |
-| **Wren's Tent** | Pilgrims' Encampment | Her residence for Act II: Home fire and personal chest. | — |
+| **Wren's Tent** | Pilgrims' Encampment | Her residence for Act II: Home fire and personal chest. | â€” |
 | **Hesk's Wagon** | Pilgrims' Encampment | Pilgrim Mother Hesk. Potions, portals and charms (vendor). | II-1 |
-| **Tolly's Cart** | Pilgrims' Encampment | Tolly the Tinker. Coats, boots and armour mending (vendor). | — |
+| **Tolly's Cart** | Pilgrims' Encampment | Tolly the Tinker. Coats, boots and armour mending (vendor). | â€” |
 | **Corvin's Bench** | Pilgrims' Encampment | Packed up until II-6, then Corvin Hale's rune bench (vendor). | II-6 onward |
 | **Cloister Library** | Cloister of Looms | Mistress Agnet. *Laws of Weaving*, the inscription tutorial. | II-2 |
 | **The Inscription Loom** | Thornwick | Crafting station unlocked by II-2. Weave runes from blank stones and thread. | II-2 onward |
 | **Thornwick Tithe-House** | Thornwick | Ledgers and coded bearers. Red Cuff garrison. | II-3 |
 | **Journeyman & Vale, Factors** (rooms above the Clothiers' Guildhall) | Thornwick | Matthew's archive. The sign has hung there longer than the guild. | II-4 |
-| **Records Cellar** | Saint Orra's | DECEASED — TRANSFERRED cabinet. | II-5 |
+| **Records Cellar** | Saint Orra's | DECEASED â€” TRANSFERRED cabinet. | II-5 |
 | **The Relay Chapel** | South Wing | Sister Carmine's domain. Ring socket. | II-6 |
 
 **Events**
@@ -222,7 +234,7 @@ Wren can't carve runes yet, but she can set them. From I-1 on, the Tithe-mark on
 | **The Burning Archive** | Opening Matthew's ledger | Journeyman & Vale | Red Cuffs set fire to the rooms. Timed loot rescue. | II-4 |
 | **Ten Minutes** | Boss fight | Relay Chapel | When Carmine's timer runs out, the hospice itself wakes (see boss). | II-6 |
 | **Swan Night** | Night cycle | Thornmere Shallows | Featherblight swans roam inland. They stop at the encampment's torch ring and stand white in the dark. | II-1 |
-| **Featherfall** (encampment) | Recurs as in Act I | Pilgrims' Encampment | Feathers fall over the camp but burn up inside the torch ring before they land. | — |
+| **Featherfall** (encampment) | Recurs as in Act I | Pilgrims' Encampment | Feathers fall over the camp but burn up inside the torch ring before they land. | â€” |
 
 **Main boss: Sister Carmine, the Red Warden.** Red-lipped warden of the south wing. She clicks a steel quill pen and stitches patients to their frames.
 - *Ten Minutes:* a visible countdown starts with the fight. At zero the ward doors open and stitched patients and orderlies flood in. Players beat her fast or fight the building.
@@ -230,14 +242,14 @@ Wren can't carve runes yet, but she can set them. From I-1 on, the Tithe-mark on
 - *You Become My Problem:* below 30% health she draws on every bound patient in the chapel and heals. Severing patients mid-fight (interacting with their frames) cuts her healing.
 
 **Quests**
-| # | Quest | Giver | Zone · Building · Event | Summary | Reward |
+| # | Quest | Giver | Zone Â· Building Â· Event | Summary | Reward |
 |---|---|---|---|---|---|
-| II-1 | **The Hospice Road** | Pilgrim Mother Hesk | Hospice Road, Thornmere Shallows · Pilgrim Shrine · *Swan Night* | Clear the road, cut down hanged pilgrims (all of them tithe-marked), and kill the swan matriarch. | Waypoint, **Swanbone Buckler** |
-| II-2 | **Laws of Weaving** | Mistress Agnet | Cloister of Looms · Cloister Library | Jessa's expulsion file. Inscription tutorial (water-repel, hold; both go wrong first). Until now Wren could only set runes other people carved. Here she learns to **inscribe** them herself. Agnet gives Wren thread and blank stones. Finish a rune at the Cloister's Inscription Loom in Thornwick to complete the lesson. | **Inscription crafting**, *Laws of Weaving* tome, Blank Rune ×3, Weaving Thread ×3 |
-| II-3 | **The Barred Eye Ledgers** | (self) | Thornwick · Tithe-House · *Checkpoint Shakedown* | Steal the ledgers. Codes like C-R17 are people. Of Jessa's 26 names, 7 were her dead and 19 were inflated. | **The Tithe Ledger**, gold |
-| II-4 | **The Journeyman's Archive** | (self) | Thornwick · Journeyman & Vale · *The Burning Archive* | Wren's file. The truth about Lise and the inn. Matthew appears: Wren's crossbow quarrel stops against his coat, and he hands it back. *"Improved?"* | **The Bent Quarrel**, Lise's file |
-| II-5 | **Records of the Dead** | Vale | Saint Orra's · Records Cellar | Midnight. Jessa's admission signed by Matthew. *COMPATIBLE SUCCESSOR: Wren Carrow.* Corvin Hale is alive. Vale's boiler-room distraction gives a 4-minute timer. | Hospice key |
-| II-6 | **The South Wing** | Vale | South Wing · Relay Chapel · *The Four Notes*, *Ten Minutes* | Free the wards, find Corvin, fight Carmine, sever the hospice relay with her ring. Corvin names the Box and Abbess Ysolde. Vale: *"I opened the box."* | **Carmine's Quill**, Corvin joins the encampment as rune vendor, Act III |
+| II-1 | **The Hospice Road** | Pilgrim Mother Hesk | Hospice Road, Thornmere Shallows Â· Pilgrim Shrine Â· *Swan Night* | Clear the road, cut down hanged pilgrims (all of them tithe-marked), and kill the swan matriarch. | Waypoint, **Swanbone Buckler** |
+| II-2 | **Laws of Weaving** | Mistress Agnet | Cloister of Looms Â· Cloister Library | Jessa's expulsion file. Inscription tutorial (water-repel, hold; both go wrong first). Until now Wren could only set runes other people carved. Here she learns to **inscribe** them herself. Agnet gives Wren thread and blank stones. Finish a rune at the Cloister's Inscription Loom in Thornwick to complete the lesson. | **Inscription crafting**, *Laws of Weaving* tome, Blank Rune Ã—3, Weaving Thread Ã—3 |
+| II-3 | **The Barred Eye Ledgers** | (self) | Thornwick Â· Tithe-House Â· *Checkpoint Shakedown* | Steal the ledgers. Codes like C-R17 are people. Of Jessa's 26 names, 7 were her dead and 19 were inflated. | **The Tithe Ledger**, gold |
+| II-4 | **The Journeyman's Archive** | (self) | Thornwick Â· Journeyman & Vale Â· *The Burning Archive* | Wren's file. The truth about Lise and the inn. Matthew appears: Wren's crossbow quarrel stops against his coat, and he hands it back. *"Improved?"* | **The Bent Quarrel**, Lise's file |
+| II-5 | **Records of the Dead** | Vale | Saint Orra's Â· Records Cellar | Midnight. Jessa's admission signed by Matthew. *COMPATIBLE SUCCESSOR: Wren Carrow.* Corvin Hale is alive. Vale's boiler-room distraction gives a 4-minute timer. | Hospice key |
+| II-6 | **The South Wing** | Vale | South Wing Â· Relay Chapel Â· *The Four Notes*, *Ten Minutes* | Free the wards, find Corvin, fight Carmine, sever the hospice relay with her ring. Corvin names the Box and Abbess Ysolde. Vale: *"I opened the box."* | **Carmine's Quill**, Corvin joins the encampment as rune vendor, Act III |
 
 **Interlude II**
 > "You knew she had lied to you."
@@ -245,7 +257,7 @@ Wren can't carve runes yet, but she can set them. From I-1 on, the Tithe-mark on
 
 ---
 
-### ACT III — Eleven Wires
+### ACT III â€” Eleven Wires
 *The valley of the River Gall, the port of Gallmouth, and the scars Jessa left.*
 
 **Story.** Corvin maps the network: **eleven tithe-houses** feed the Box. Jessa broke four by force and left scars that grow silver roots and give whole streets the same dreams. The Red Cuffs closed three. Four are still active. Wren and Vale work like thieves and liars. Vale can open, guide and deceive, but she cannot sever. That takes a living hand. To get a key Wren must take it from **Emeric Venn**, the Abbess's nephew, who breaks a match-seller's fingers to improve her arithmetic. Wren puts him down and he asks for help. Here the player makes the first real choice. In the Mummers' Hall, Jessa's memory glove shows Matthew crouched beside her among the sparks: *"Caution only distributes the pain. End the source."* On the river, **Inquisitor Rahel Dar** of the Holy Seat raids a tithe-barge and nearly dies to a traitor in her own retinue. At the Saltbaths, **Gerrold the Tithe-Reeve**, the ring-keeper Jessa failed to kill, has grown into the broken relay.
@@ -311,14 +323,14 @@ Wren can't carve runes yet, but she can set them. From I-1 on, the Tithe-mark on
 - *Inversion:* if any of his ring roots are left intact at the end, the Severing reverses and drains the tenants. Players must cut every anchor before the final blow.
 
 **Quests**
-| # | Quest | Giver | Zone · Building · Event | Summary | Reward |
+| # | Quest | Giver | Zone Â· Building Â· Event | Summary | Reward |
 |---|---|---|---|---|---|
-| III-1 | **Saint Calder's Almshouse** | Vale | Gallmouth · Almshouse | Pell's ledger: *"Compliant. No known family. Unlikely to generate interest."* Sever fourteen bearers. An old man will not leave without his shoes, so find them. | **Calder's Worn Boots** |
-| III-2 | **The Key-Holder** | Vale | Gallmouth · Bathhouse Alley · *The Alley Choice* | Hunt Emeric Venn. Duel. Then choose. | **Emeric's Grey Ring**, *Necessary* +0 / +1 |
-| III-3 | **The Dyeworks of Nera** | Foreman Breck | Dyeworks Quarter · Nera Dyeworks · *Liar's Lamp*, *Seventeen Heartbeats* | Vale wears Inquisitor Cale's face. A young bearer works for a sister who died six months ago: tell him now or later. Sever twenty-three. | **Nera Crimson Mantle** |
-| III-4 | **The Glove in the Mummers' Hall** | (self) | Gallmouth · Mummers' Hall · *Shared Dreams* | Reconstruct Jessa's fight from bolt holes. The glove's memory: Matthew urging her on. *"He practised on her."* | **Jessa's Memory Glove** |
-| III-5 | **The Tithe-Barge** | Rahel Dar | Moorings · *Penitence* · *The Turncoat*, *Black Water* | Board the barge with the Holy Seat. Burn the confiscation ledger page by page while holding the Severing. Six-minute escape. | **Rahel's Seal**, **Holy Seat Bladelock** |
-| III-6 | **The Drowned Baths** | Old Sol | Drowned Saltbaths · Saltbaths · *Shared Dreams*, *Liar's Lamp* | *"Government work. Always tomorrow."* Descend and fight Gerrold without letting the Severing invert. | **Silverroot Heart** (charm), Act IV |
+| III-1 | **Saint Calder's Almshouse** | Vale | Gallmouth Â· Almshouse | Pell's ledger: *"Compliant. No known family. Unlikely to generate interest."* Sever fourteen bearers. An old man will not leave without his shoes, so find them. | **Calder's Worn Boots** |
+| III-2 | **The Key-Holder** | Vale | Gallmouth Â· Bathhouse Alley Â· *The Alley Choice* | Hunt Emeric Venn. Duel. Then choose. | **Emeric's Grey Ring**, *Necessary* +0 / +1 |
+| III-3 | **The Dyeworks of Nera** | Foreman Breck | Dyeworks Quarter Â· Nera Dyeworks Â· *Liar's Lamp*, *Seventeen Heartbeats* | Vale wears Inquisitor Cale's face. A young bearer works for a sister who died six months ago: tell him now or later. Sever twenty-three. | **Nera Crimson Mantle** |
+| III-4 | **The Glove in the Mummers' Hall** | (self) | Gallmouth Â· Mummers' Hall Â· *Shared Dreams* | Reconstruct Jessa's fight from bolt holes. The glove's memory: Matthew urging her on. *"He practised on her."* | **Jessa's Memory Glove** |
+| III-5 | **The Tithe-Barge** | Rahel Dar | Moorings Â· *Penitence* Â· *The Turncoat*, *Black Water* | Board the barge with the Holy Seat. Burn the confiscation ledger page by page while holding the Severing. Six-minute escape. | **Rahel's Seal**, **Holy Seat Bladelock** |
+| III-6 | **The Drowned Baths** | Old Sol | Drowned Saltbaths Â· Saltbaths Â· *Shared Dreams*, *Liar's Lamp* | *"Government work. Always tomorrow."* Descend and fight Gerrold without letting the Severing invert. | **Silverroot Heart** (charm), Act IV |
 
 **Interlude III**
 *(Drained)*
@@ -331,10 +343,10 @@ Wren can't carve runes yet, but she can set them. From I-1 on, the Tithe-mark on
 
 ---
 
-### ACT IV — The Box
+### ACT IV â€” The Box
 *Mount Corvane: the Orran Abbey, the Grey Cough mines, the Rookery Crags.*
 
-**Story.** Every thread converges on the mountain where **Saint Orra** sealed the thin place three hundred years ago with her own life and her own consent. Wren learns where her cough comes from. The **Grey Cough** is the Box's breath. Miners who breathe the dust become sick, and they become *compatible*. Wren hauled ore here as a girl. Forty years ago, as Sister Vale of the Orran Abbey, Vale led **Abbess Ysolde Venn** to open the reliquary and cure the plague. The miners rose healthy. Then the seal began to starve, and Ysolde learned it could be fed by the sick and skimmed by the faithful. That was the first Tithe and the first grey ring. Vale regretted it. Matthew did not. In the crypt, **the Orran Voice** (Orra's last intention, inscribed into stone) tells Wren what Vale never would: the box was never meant to be fed. It was meant to be **kept**, by a will that consents to hold it. In Orra's tomb lies the **Soulcast Quarrel**, the one object made before the box closed. It is the only thing that can break the Box. Matthew wants Wren to carry it. Vale cannot touch it. Then the reliquary chamber turns out to be empty. **Ser Cerelle** and the Red Cuffs carried the Box down to Bellhaven on the Abbess's order, and they left Cerelle behind to finish things. Corvin Hale dies on her glass dagger.
+**Story.** Every thread converges on the mountain where **Saint Orra** sealed the thin place three hundred years ago with her own life and her own consent. Wren learns where her cough comes from. The **Grey Cough** is the Box's breath. Miners who breathe the dust become sick, and they become *compatible*. Wren hauled ore here as a girl to pay for Jessa's place at the Cloister. Forty years ago, as Sister Vale of the Orran Abbey, Vale led **Abbess Ysolde Venn** to open the reliquary and cure the plague. The miners rose healthy. Then the seal began to starve, and Ysolde learned it could be fed by the sick and skimmed by the faithful. That was the first Tithe and the first grey ring. Vale regretted it. Matthew did not. In the crypt, **the Orran Voice** (Orra's last intention, inscribed into stone) tells Wren what Vale never would: the box was never meant to be fed. It was meant to be **kept**, by a will that consents to hold it. In Orra's tomb lies the **Soulcast Quarrel**, the one object made before the box closed. It is the only thing that can break the Box. Matthew wants Wren to carry it. Vale cannot touch it. Then the reliquary chamber turns out to be empty. **Ser Cerelle** and the Red Cuffs carried the Box down to Bellhaven on the Abbess's order, and they left Cerelle behind to finish things. Corvin Hale dies on her glass dagger.
 
 **Zones**
 | Zone | Type | Description |
@@ -347,7 +359,7 @@ Wren can't carve runes yet, but she can set them. From I-1 on, the Tithe-mark on
 | **The Reliquary Seal** | Boss arena | A chamber built around something no longer there. |
 
 **Zone enemies**
-*Act IV enemies get 2–3 moves. New pressures: max-health drain, knockback off ledges, position rules, summoners, and enemies that heal from others.*
+*Act IV enemies get 2â€“3 moves. New pressures: max-health drain, knockback off ledges, position rules, summoners, and enemies that heal from others.*
 | Zone | Enemy | Look | Behaviour & attacks |
 |---|---|---|---|
 | **The Corvane Switchbacks** | **Watch-Fort Cuff** | Red Cuff in a fur-trimmed cloak with frost on the beard and a bearded axe. | *Shove:* a hit that can knock the player off ledges to a lower path. Fights in pairs on narrow trails. |
@@ -398,14 +410,14 @@ Wren can't carve runes yet, but she can set them. From I-1 on, the Tithe-mark on
 - *Ending:* bringing her to 0 does not kill her. Wren holds her down while Vale presses Orra's release mark to her tongue. The leash goes dark. *"Why?"* she asks the air. Cerelle leaves to find out, and returns in Act V.
 
 **Quests**
-| # | Quest | Giver | Zone · Building · Event | Summary | Reward |
+| # | Quest | Giver | Zone Â· Building Â· Event | Summary | Reward |
 |---|---|---|---|---|---|
-| IV-1 | **The Cough Below** | Sister Hild | Corvane Deeps · Miners' Infirmary, Abbey Infirmary · *Cough Fog* | Find the source of the Grey Cough. The cured miners haven't aged; their children work the frames. Kill the Cough-King. | **Miner's Lung-Mask** |
-| IV-2 | **The Raven Mother** | Edda (by letter) | Rookery Crags · Raven Mother's Spire · *Ravenstorm* | The ravens' matriarch is choking on feathers. Clear the Gallows Rooks and purge her. | **Orran Raven Cloak**, Ravenstorm |
-| IV-3 | **Founders Receive First Draw** | (self) | Orran Abbey · Abbess's Cell | Ysolde's portrait, forty years old, with Brother Tobiah beside her. The founders' pact. | Lore, Bellhaven lead |
-| IV-4 | **The Orran Voice** | Vale | Saint's Crypt · Saint Orra's Tomb · *The Bells*, *Three Intentions* | Pass the three trials. The Voice: *the box is kept, not fed.* | **The Orran Eye** amulet |
-| IV-5 | **The Soulcast Quarrel** | Matthew | Saint's Crypt · Orra's Tomb · *The Grip of Nothing* | Matthew waits by the tomb, polite and dry in the rain. Take the Quarrel. Vale cannot follow. | **The Soulcast Quarrel** (quest item) |
-| IV-6 | **The Empty Reliquary** | Corvin Hale | Reliquary Seal · Reliquary Chamber | Ambush. Corvin dies. Fight Cerelle and break her leash. | **Cerelle's Glass Dagger**, **Corvin's Last Ring**, Act V |
+| IV-1 | **The Cough Below** | Sister Hild | Corvane Deeps Â· Miners' Infirmary, Abbey Infirmary Â· *Cough Fog* | Find the source of the Grey Cough. The cured miners haven't aged; their children work the frames. Kill the Cough-King. | **Miner's Lung-Mask** |
+| IV-2 | **The Raven Mother** | Edda (by letter) | Rookery Crags Â· Raven Mother's Spire Â· *Ravenstorm* | The ravens' matriarch is choking on feathers. Clear the Gallows Rooks and purge her. | **Orran Raven Cloak**, Ravenstorm |
+| IV-3 | **Founders Receive First Draw** | (self) | Orran Abbey Â· Abbess's Cell | Ysolde's portrait, forty years old, with Brother Tobiah beside her. The founders' pact. | Lore, Bellhaven lead |
+| IV-4 | **The Orran Voice** | Vale | Saint's Crypt Â· Saint Orra's Tomb Â· *The Bells*, *Three Intentions* | Pass the three trials. The Voice: *the box is kept, not fed.* | **The Orran Eye** amulet |
+| IV-5 | **The Soulcast Quarrel** | Matthew | Saint's Crypt Â· Orra's Tomb Â· *The Grip of Nothing* | Matthew waits by the tomb, polite and dry in the rain. Take the Quarrel. Vale cannot follow. | **The Soulcast Quarrel** (quest item) |
+| IV-6 | **The Empty Reliquary** | Corvin Hale | Reliquary Seal Â· Reliquary Chamber | Ambush. Corvin dies. Fight Cerelle and break her leash. | **Cerelle's Glass Dagger**, **Corvin's Last Ring**, Act V |
 
 **Interlude IV**
 > "You carried the only thing that could break it."
@@ -413,7 +425,7 @@ Wren can't carve runes yet, but she can set them. From I-1 on, the Tithe-mark on
 
 ---
 
-### ACT V — The Ringed Matriarch
+### ACT V â€” The Ringed Matriarch
 *Bellhaven, seat of the Holy Inquisition and the city that will one day be Jay Carlson's.*
 
 **Story.** The Box is under the **Round and Sweet Bakehouse**, whose master, **Brother Tobiah**, is a founder of the Tithe. Tobiah offers Wren a cure: transfer the Tithe-mark into a dying bearer and receive a ring of her own. He gives her the key to the flour door anyway, *because cowardice and rebellion sometimes share a coat.* Wren's body is failing, and black honey would hold her up. Rahel Dar draws the Red Cuffs to the front of the Chapterhouse while Wren and Vale slip under the icing. They free a braid of fifty-eight bearers. Ysolde floods the chamber with gas and parts the hand from the conscience: Vale stays to carry the bearers, and Wren goes on alone. In the ring chamber Tobiah takes off his ring and ages a century to open the vault. Wren breaks **Abbess Ysolde Venn** finger by finger, ring by ring, until she is dust whispering *"necessary"*.
@@ -430,7 +442,7 @@ Meanwhile Matthew has paid Lise Hobb's physician for two years, and tonight he o
 | **The Old Water Line** | Dungeon | Escape tunnel to the river, marked on Ysolde's map. |
 
 **Zone enemies**
-*Act V enemies get 3 moves and fight in squads with roles: a tank, a controller and a ranged or fire unit, chaining root → heavy hit → fire. Returning enemies gain a third move.*
+*Act V enemies get 3 moves and fight in squads with roles: a tank, a controller and a ranged or fire unit, chaining root â†’ heavy hit â†’ fire. Returning enemies gain a third move.*
 | Zone | Enemy | Look | Behaviour & attacks |
 |---|---|---|---|
 | **Bellhaven Lower Wards** (night) | **Bell Street Cutthroat** | A street knife in a patched cloak with a bell sewn into the hem for luck, silenced with wax. | *Ambush* from alleys. *Backstab* deals bonus damage from behind. *Smoke Pot:* breaks line of sight and repositions behind the player. The wax melts near fire, so the bell rings and gives it away. |
@@ -483,14 +495,14 @@ Meanwhile Matthew has paid Lise Hobb's physician for two years, and tonight he o
 - *Death:* the last ring comes off with her finger. *"Necessary. It was necessary."*
 
 **Quests**
-| # | Quest | Giver | Zone · Building · Event | Summary | Reward |
+| # | Quest | Giver | Zone Â· Building Â· Event | Summary | Reward |
 |---|---|---|---|---|---|
-| V-1 | **Three Homes for Evidence** | Rahel Dar | Lower Wards, Holy Seat · Moth of Bell Street, Archive, Dar's Tower · *Three Homes for Evidence* | Spread the ledgers so no single fire can end them. | **Rahel's Writ**, safehouse |
-| V-2 | **A Honey Heart** | Tobiah | Round and Sweet · Bakehouse | *"Customer. You look as though breakfast has disappointed you."* Tobiah, grace and threat in an apron. | **Honey Heart** (consumable), Tobiah's trust |
-| V-3 | **The Price of a Cure** | Tobiah | Round and Sweet · Bakehouse · *The Fading* | The offer: live by taking what kills someone else. Refuse (canon), or accept (*Necessary* +2, ring-keeper path, Clasp ending locked). Tobiah gives the key either way. | **Brass Flour-Door Key** |
-| V-4 | **The Chapterhouse Raid** | Rahel Dar | Chapterhouse · Red Cuff Chapterhouse, Dar's Tower · *The Raid* | Draw the Cuffs to the front. Cerelle returns, unleashed, on whichever side she chooses (Spared Emeric = she fights with you). | **Cuff-Captain's Bladelock** |
-| V-5 | **Beneath the Icing** | Vale | Beneath the Icing · Bakehouse flour room · *Honey Hearts…*, *The Gas*, *The Fading* | The flour door. Overhear Ysolde's council through a grate. Sever the braid of fifty-eight. Ysolde gasses the chamber; Vale stays. | **Braid Ring** (broken) |
-| V-6 | **The Ring Chamber** | (self) | Beneath the Icing · Ring Chamber · *Lise Says Yes* | Tobiah's sacrifice. Boss: Ysolde. Lise arrives walking. The door opens. | **Ysolde's Ringed Hand**, Act VI |
+| V-1 | **Three Homes for Evidence** | Rahel Dar | Lower Wards, Holy Seat Â· Moth of Bell Street, Archive, Dar's Tower Â· *Three Homes for Evidence* | Spread the ledgers so no single fire can end them. | **Rahel's Writ**, safehouse |
+| V-2 | **A Honey Heart** | Tobiah | Round and Sweet Â· Bakehouse | *"Customer. You look as though breakfast has disappointed you."* Tobiah, grace and threat in an apron. | **Honey Heart** (consumable), Tobiah's trust |
+| V-3 | **The Price of a Cure** | Tobiah | Round and Sweet Â· Bakehouse Â· *The Fading* | The offer: live by taking what kills someone else. Refuse (canon), or accept (*Necessary* +2, ring-keeper path, Clasp ending locked). Tobiah gives the key either way. | **Brass Flour-Door Key** |
+| V-4 | **The Chapterhouse Raid** | Rahel Dar | Chapterhouse Â· Red Cuff Chapterhouse, Dar's Tower Â· *The Raid* | Draw the Cuffs to the front. Cerelle returns, unleashed, on whichever side she chooses (Spared Emeric = she fights with you). | **Cuff-Captain's Bladelock** |
+| V-5 | **Beneath the Icing** | Vale | Beneath the Icing Â· Bakehouse flour room Â· *Honey Heartsâ€¦*, *The Gas*, *The Fading* | The flour door. Overhear Ysolde's council through a grate. Sever the braid of fifty-eight. Ysolde gasses the chamber; Vale stays. | **Braid Ring** (broken) |
+| V-6 | **The Ring Chamber** | (self) | Beneath the Icing Â· Ring Chamber Â· *Lise Says Yes* | Tobiah's sacrifice. Boss: Ysolde. Lise arrives walking. The door opens. | **Ysolde's Ringed Hand**, Act VI |
 
 **Interlude V**
 > "She said it was necessary."
@@ -498,10 +510,10 @@ Meanwhile Matthew has paid Lise Hobb's physician for two years, and tonight he o
 
 ---
 
-### ACT VI — The Hellfeather
+### ACT VI â€” The Hellfeather
 *Through the Reliquary door, into the place outside intention.*
 
-**Story.** Wren follows them down. The world past the door has no fixed shape. Lattice Step loses minutes, then hours. Matthew opens doors, and each one is a room from Wren's past: the inn window, the millpond, the alley with Emeric. He cannot touch her. He only keeps showing her what she did and asking who did it. Vale is coming apart, held to the world by a few threads. She gives Wren the last thing she knows: *"He cannot harm you. He needs permission. Whatever he offers, refuse."* At the bottom, in a cathedral made of eggshell, **the Unfledged** wears Lise Hobb like a coat. It has her voice and her new legs, and it has her reason for hating Wren.
+**Story.** Wren follows them down. The world past the door has no fixed shape. Lattice Step loses minutes, then hours. Matthew opens doors, and each one is a room from Wren's past: Jessa's garret and their last argument (with Bramble's collar on the floorboards), the inn window, the millpond and Tam's wooden duck, the alley with Emeric. He cannot touch her. He only keeps showing her what she did and asking who did it. Vale is coming apart, held to the world by a few threads. She gives Wren the last thing she knows: *"He cannot harm you. He needs permission. Whatever he offers, refuse."* At the bottom, in a cathedral made of eggshell, **the Unfledged** wears Lise Hobb like a coat. It has her voice and her new legs, and it has her grief—for her mother, for her little brother Tam, and for what Wren took from her.
 Wren holds the Soulcast Quarrel, which can break the Box forever. Matthew has spent forty years making sure she would. But the Orran Voice told her the Box is **kept**, not fed. Above, Rahel Dar holds the vault door with Orra's Chain: *hold what consents to being held.*
 
 **Zones**
@@ -564,14 +576,14 @@ It cannot harm Wren directly. Everything that hurts her in this fight is the wor
   - **The Passenger:** accept the offer. Wren stands up. She did not tell her body to. Epilogue: the Holy Seat burns, then Rahel Dar cuts her throat in a stone room.
 
 **Quests**
-| # | Quest | Giver | Zone · Structure · Event | Summary | Reward |
+| # | Quest | Giver | Zone Â· Structure Â· Event | Summary | Reward |
 |---|---|---|---|---|---|
-| VI-1 | **The Moulting Stair** | (self) | Moulting Stair · *Lost Time* | Descend. Learn the cost of stepping. | **Featherfall Greaves** |
-| VI-2 | **The Hall of Open Doors** | Matthew | Hall of Open Doors · Inn, Mill, Alley memories · *An Open Door* | Matthew cannot be struck. Defeat him by closing every door he opens. Each closed door asks Wren who made the choice. | **Matthew's Key** (opens nothing) |
-| VI-3 | **What Vale Owes** | Vale | Threadway · Vale's Loom | Gather Vale's threads. Her last instruction. She tells Wren what Ysolde never learned: Orra *chose* to be held. | **Vale's Grey Thread** |
-| VI-4 | **The Weight of Lise** | (self) | Hall of Open Doors · Inn, Mill memories | Collect three debts: the truth about the inn, the truth about her mother, and an apology with no "but" in it. Each one owned unlocks a Phase 1 dialogue option. | Lise's Ribbon |
-| VI-5 | **Orra's Chain** | Rahel Dar | Eggshell Cathedral · Vault Door | Climb the chains. Rahel holds the door from above and teaches the binding: *hold what consents to being held.* | **Orra's Chain** (skill) |
-| VI-6 | **The Hellfeather** | (self) | Eggshell Cathedral · The Egg · *The Offer*, *The Necessary Tally* | Final boss. Choose. | Ending |
+| VI-1 | **The Moulting Stair** | (self) | Moulting Stair Â· *Lost Time* | Descend. Learn the cost of stepping. | **Featherfall Greaves** |
+| VI-2 | **The Hall of Open Doors** | Matthew | Hall of Open Doors Â· Inn, Mill, Alley memories Â· *An Open Door* | Matthew cannot be struck. Defeat him by closing every door he opens. Each closed door asks Wren who made the choice. | **Matthew's Key** (opens nothing) |
+| VI-3 | **What Vale Owes** | Vale | Threadway Â· Vale's Loom | Gather Vale's threads. Her last instruction. She tells Wren what Ysolde never learned: Orra *chose* to be held. | **Vale's Grey Thread** |
+| VI-4 | **The Weight of Lise** | (self) | Hall of Open Doors Â· Inn, Mill memories | Collect three debts: the truth about the inn, the truth about her mother, and an apology with no "but" in it. Each one owned unlocks a Phase 1 dialogue option. | Lise's Ribbon |
+| VI-5 | **Orra's Chain** | Rahel Dar | Eggshell Cathedral Â· Vault Door | Climb the chains. Rahel holds the door from above and teaches the binding: *hold what consents to being held.* | **Orra's Chain** (skill) |
+| VI-6 | **The Hellfeather** | (self) | Eggshell Cathedral Â· The Egg Â· *The Offer*, *The Necessary Tally* | Final boss. Choose. | Ending |
 
 **Final Interlude (Clasp ending)**
 > "Is it still in there?"
@@ -587,32 +599,34 @@ It cannot harm Wren directly. Everything that hurts her in this fight is the wor
 
 | Character | Role | DSC echo | Notes |
 |---|---|---|---|
-| **Wren Carrow** | Protagonist. Thief-taker, ex-miner, axe-woman. | Jay Carlson | Grey Cough, borrowed months. Dry wit, a dark history of getting results. Tithe-mark from Act I. |
-| **Matthew the Journeyman** | Antagonist. The second child. | Matthew | His breath does not mist and his shadow falls toward the lamp. He opens doors and never walks through them. He cannot harm, only arrange. |
-| **Sister Vale, the Grey Sister** | Ally, ambiguous. The first child. | Luna | She opened the Box forty years ago and is just beginning to learn regret. She can deceive, guide and change what objects intend, but she cannot strike or sever. Two shadows. |
-| **Jessa Brune** | Dead weaver whose reason is the case. | Jesse Brown | Expelled for "instability of retention". Black-honey addict. Her notes, boots and glove carry her through the whole game. |
-| **Lise Hobb** | The woman Wren hurt. Final vessel. | Linda Karr | Hip broken two years ago in Matthew's staged rescue. Mardra's daughter. Says yes to the Unfledged. |
+| **Wren Carrow** | Protagonist. Thief-taker, ex-miner, axe-woman, Jessa's older sister. | Jay Carlson | Worked the Corvane mines to pay for Jessa's schooling and caught the Grey Cough doing it. Sharp, stubborn, protective, with a real spoken voice in dialogue—too quick to take the blame or walk into a fight alone. Carries Jessa's Tithe-mark from Act I. |
+| **Matthew the Journeyman** | Antagonist. The second child. | Matthew | Unsettlingly helpful, almost warm—hands Wren the hospice pass for free when the institutions bar her way. His breath does not mist and his shadow falls toward the lamp. He groomed and broke Jessa, opens doors, and never walks through them. |
+| **Sister Vale, the Grey Sister** | Ally, ambiguous. The first child. | Luna | Rawer and more defensive here than in DSC—she opened the Box forty years ago and is only beginning to learn regret. Jessa turned to her during those last nine days instead of Wren, creating immediate friction between them. Two shadows. |
+| **Jessa Brune** | Wren's younger sister. Dead weaver whose reason is the case. | Jesse Brown | Playable co-op bot ally in the Prologue (*Nine Days Earlier*). Sharp, funny, writes ink notes on her wrist to fight "instability of retention". Turned to black honey to stop losing herself. Her boots, glove, and Mark carry her through the whole game. |
+| **Lise Hobb** | The woman Wren hurt; Tam's older sister. Final vessel. | Linda Karr | Hip broken two years ago in Matthew's staged rescue. Mardra and Old Hobb's daughter, Tam's older sister—Wren's dark mirror. Says yes to the Unfledged. |
 | **Abbess Ysolde Venn** | Founder of the Tithe. Act V boss. | Risa Venn | Opened the Box to cure the plague, then kept feeding it. Ancestor of the Venn line. |
 | **Brother Tobiah** | Master of the Round and Sweet, founder, reluctant ally. | Terry | Graceful, black-bearded, honey hearts. Removes his ring in Act V. |
 | **Ser Cerelle** | Red Cuff commander. Act IV boss, Act V wildcard. | Cera | Leashed by a mark under her tongue. Once freed, she owns herself for the first time. |
 | **Inquisitor Rahel Dar** | The Holy Seat's investigator. Confessor. | Razul Dar | Holds the vault door at the end. Founds the Dar family's long watch. |
-| **Corvin Hale, the Ringwright** | Maker of the grey rings, held captive. | (Alex Matt's role, earlier) | Designed the withdrawal rings for Orra's keepers. Ysolde perverted them. Rune vendor in Act II–III. Dies in Act IV. |
+| **Corvin Hale, the Ringwright** | Maker of the grey rings, held captive. | (Alex Matt's role, earlier) | Designed the withdrawal rings for Orra's keepers. Ysolde perverted them. Rune vendor in Act IIâ€“III. Dies in Act IV. |
 | **Saint Orra** | Legendary weaver-nun. Sealed the thin place 300 years ago. | Saint Orra's Institution | Survives as the Orran Voice. Her mark is the Orran Eye. |
 | **The Unfledged / the Hellfeather** | The thing outside intention. | The father in the crystal | It cannot touch the world without a consenting host. A hatchling-shaped absence. |
-| **Marra Senn** | Ravenford tailor, Jessa's old friend. Vendor. | Mara Senn | Angry in a way she has maintained rather than discovered. Holds the key detail about the closing stroke. |
-| **Moth** | Fence at the Lantern & Moth. Gambling vendor. | Moth | "Moth" is a family title. His sister runs the Bell Street branch. |
-| **Edda the Ravenkeeper** | Ravenford's raven keeper. Feather turn-ins. | — | Old, blunt. Knows more about feathers than about people, and prefers it. |
-| **Reeve Hollan** | Ravenford's reeve. Bounties, stash. | Hollis | Wants his family alive more than he wants heroics. Keeps copies anyway. |
-| **Old Hobb** | Miller, coerced. | Hank | Mardra's husband, Lise's father. |
-| **Pilgrim Mother Hesk** | Leader of the Pilgrims' Encampment. II-1 giver, vendor. | — | Feeds the Feather Fire with her own sooty hands. Sure of the hospice until Wren tells her. |
-| **Tolly the Tinker** | Encampment vendor. Coats, boots, mending. | — | Sells things he can't quite explain how he got. |
-| **Mistress Agnet** | Head of the Cloister of Looms. | — | Expelled Jessa "compassionately". |
+| **Marra Senn** | Ravenford tailor, Jessa's old Cloister friend. Vendor. | Mara Senn | Drowning in guilt for locking her door on Jessa when the black honey got bad, and snapping at Wren out of terror she'll bury both sisters. Gives Wren her first pruning tincture and the key detail about the closing stroke. |
+| **Moth** | Fence at the Lantern & Moth. Gambling vendor. | Moth | "Moth" is a family title. His sister runs the Bell Street branch. Sells the dirty fixes—black honey and unstable Mark-rerolling tinctures. |
+| **Edda the Ravenkeeper** | Ravenford's raven keeper. Feather turn-ins. | â€” | Old, blunt. Knows more about feathers than about people, and prefers it. Trades raven favour for clean pruning herbs/tinctures. |
+| **Reeve Hollan** | Ravenford's reeve. Bounties, stash. | Hollis | Kind in small things (looks out for Old Hobb's boy, pays Wren fairly), cowardly in big ones—quietly signs Red Cuff transfers because he tells himself it keeps Ravenford safe. Keeps copies anyway. |
+| **Old Hobb** | Miller, coerced. | Hank | Mardra's husband, Lise and Tam's father. Met alive and warm in Ravenford with Tam during the Prologue and early Act I before returning to the mill once Ford Road clears. |
+| **Tam Hobb** | Old Hobb's young son, Lise's little brother. | â€” | Met alive in Ravenford (Prologue & early Act I), whittling a wooden duck by the gate. Returns to Hobb's Mill once Wren clears Ford Road, is taken as leverage, and is found wrapped beside his carved wooden duck in the Undercroft. |
+| **Bramble** | Wren's hound (early-game helper summon). | (replaces the DSC grocer scene) | Fights beside Wren from the Prologue through early Act I. Dies in the *Bramble's Touch* cutscene when Wren collapses from the Mark and instinctively touches him, healing Wren's lungs and permanently removing the summon so the player feels the loss and understands the Mark's touch without exposition. |
+| **Pilgrim Mother Hesk** | Leader of the Pilgrims' Encampment. II-1 giver, vendor. | â€” | Feeds the Feather Fire with her own sooty hands. Sure of the hospice until Wren tells her. |
+| **Tolly the Tinker** | Encampment vendor. Coats, boots, mending. | â€” | Sells things he can't quite explain how he got. |
+| **Mistress Agnet** | Head of the Cloister of Looms. | â€” | Expelled Jessa "compassionately". |
 | **Sister Carmine** | Red Warden of Saint Orra's. Act II boss. | The red-lipped nurse | Clicks a steel pen. "You become my problem." |
 | **Emeric Venn** | Ysolde's nephew, key-holder. | Emil Venn | Act III choice. |
 | **Brother Pell** | Almshouse keeper. | Pavel | Writes eligibility criteria for disappearance. |
 | **Foreman Breck** | Dyeworks foreman. | Breck | Only makes the schedules. |
 | **Old Sol** | Saltbaths attendant. | Sol | "Government work. Always tomorrow." |
-| **Sister Hild** | Last healer of the Orran Abbey. Vendor. | — | Stayed when the others left. Won't say why. |
+| **Sister Hild** | Last healer of the Orran Abbey. Vendor. | â€” | Stayed when the others left. Won't say why. |
 | **Gerrold the Tithe-Reeve** | Ring-keeper Jessa failed to kill. Act III boss. | Gerret | |
 
 ---
@@ -652,7 +666,7 @@ It cannot harm Wren directly. Everything that hurts her in this fight is the wor
 
 ---
 
-## 7. Enemies — difficulty curve and family index
+## 7. Enemies â€” difficulty curve and family index
 
 ### Difficulty curve
 Enemies get more complicated act by act. A returning enemy keeps its old moves and gains the next act's tools; its entry says what it adds.
@@ -660,10 +674,10 @@ Enemies get more complicated act by act. A returning enemy keeps its old moves a
 | Act | Moves per enemy | Effects on the player | New ideas introduced |
 |---|---|---|---|
 | **I** | **1** (elites 2) | Damage and small knockback only. No roots, blinds, theft, DoT or control loss. | Chase and hit, a clear wind-up, simple ranged, enemies that are passive until hit, freeing bearers instead of killing them. |
-| **II** | 1–2 | Soft control: short slow, short root (≤2 s), simple DoT, bleed. | Support enemies (call help, mark you), packs that flank, stealth light cones, gold theft. |
+| **II** | 1â€“2 | Soft control: short slow, short root (â‰¤2 s), simple DoT, bleed. | Support enemies (call help, mark you), packs that flank, stealth light cones, gold theft. |
 | **III** | 2 | Brief hard control tied to a condition (inverted controls inside dreams, wrap). | Environment interplay: water, fire patches, tendrils, conditional visibility, auras. |
-| **IV** | 2–3 | Max-health drain, knockback off ledges, lift-and-drop. | Position rules (look-at, light-only damage), summoners, enemies healed by others. |
-| **V** | 3 | Mixed squads that chain control (root → heavy hit → fire). | Roles in groups (tank, binder, ranged), disguised enemies, shared-health groups, merging swarms. |
+| **IV** | 2â€“3 | Max-health drain, knockback off ledges, lift-and-drop. | Position rules (look-at, light-only damage), summoners, enemies healed by others. |
+| **V** | 3 | Mixed squads that chain control (root â†’ heavy hit â†’ fire). | Roles in groups (tank, binder, ranged), disguised enemies, shared-health groups, merging swarms. |
 | **VI** | 3+ | Rule-breaking: time, shadow and environment. | Enemies that repeat your past, attack from your shadow, mimic, or can only be beaten by a non-combat action. |
 
 ### Family index
@@ -671,15 +685,15 @@ Each act's **Zone enemies** table has the looks and attacks for every zone. This
 
 | Family | Enemies (zones) |
 |---|---|
-| **Fowl of the Moult**: birds turned by the feathers | Evil Duck (Ford Road) · Road Drake (Ford Road) · Reed Duck, Duckling Swarm, Moulted Gander (Fennick Water) · Pond Drake, Brood Drake (Millpond, Undercroft) · Carrion Rook (Ford Road) · Gallows Rook (Orra's Hill, Hospice Road, Crags) · Featherblight Swan, Cygnet Brood (Thornmere) · Black Heron (Gall Valley, Moorings) · Snow Rook (Switchbacks) · Rook Matron, Feather-Choked Raven (Crags) · Sewer Drake (Old Water Line) · Upfall Rook (Moulting Stair) |
-| **Beasts of the Moult**: animals that ate the touched | Black-Honey Leech (Fennick Water) · Moulting Hound (Hospice Road) · Crag Hound (Crags) · Quill-Horn Goat (Switchbacks) · Quill Eel (Moorings) · Archive / Gutter Rat Swarm (Records Cellar, Lower Wards) |
-| **The Tithe**: people the network used up | Tithe-Stray (Ford Road) · Hollowed Bearer (Undercroft, Deeps) · Pilgrim Penitent (Orra's Hill) · Millhand Thrall (Mill) · Tithe-Hanged (Hospice Road) · Reed Drowner (Thornmere) · Stitched Patient, Ward Screamer, Lattice Host (South Wing) · Root-Bound Farmer (Gall Valley) · Vat Bearer (Dyeworks) · Drowned Hollow (Moorings, Old Water Line) · Sleepwalker (Scarlands) · Salt-Crusted Hollow, Root-Hung Corpse (Saltbaths) · Cough-Wight, Cured Miner, Cart Brute (Deeps) · Silent Sister (Abbey) · Braid-Linked Bearer (Beneath the Icing) |
-| **Addicts and the street** | Black-Honey Fiend (Orra's Hill, Gallmouth, Lower Wards) · Bell Street Cutthroat (Lower Wards) |
-| **The Chapter of the Red Cuff** | Cuffman (Mill, Ravenford) · Bladelock Arbalist (Mill, Moorings, Precinct) · Ring-Keeper / Ring-Keeper Warden (Undercroft, Beneath the Icing) · Highway Cuff (Hospice Road) · Cellar Watchman (Records Cellar) · Hospice Orderly (South Wing) · Novice Weaver (Cloister) · Weight-Caster (Gall Valley, Chapterhouse) · Binder, Flame-Projector (Dyeworks, Chapterhouse, Precinct) · Bargeman Cuff (Moorings) · Watch-Fort Cuff (Switchbacks) · Abbey Garrison Cuff (Abbey) · Leash-Hound, Cuff Veteran (Reliquary Seal, Chapterhouse) · Cuff Patrol (Lower Wards) · Cuff Halberdier (Precinct) · Chapter Knight (Chapterhouse) · Baker-Guard, Oven-Caster, Kitchen Porter (Round and Sweet) · Gas Warden (Beneath the Icing) |
-| **Failed and stray weaving** | Silver Spark (Undercroft) · Loom-Wight, Animated Shuttle, Ink Blot (Cloister) · Clerk-Shade (Records Cellar) · Dye-Wraith (Dyeworks) · Bell Wraith (Abbey) · Reliquary Hand, Orran Statue, Ossuary Swarm, Bound Penitent (Crypt) |
-| **Things of the Scars** | Silverroot Tendril (Gall Valley, Scarlands) · Dream-Shade (Scarlands, Saltbaths) · Lamp Moth (Scarlands) · Tile Crawler (Saltbaths) · Dust Haunt (Deeps) |
-| **Things from Outside Intention** | Hellfeather Wisp (Switchbacks, Moulting Stair) · Unhatched (Beneath the Icing, Old Water Line, Moulting Stair) · Lost-Time Echo (Moulting Stair) · Memory-Guardian, Quill Shade, Door-Hinge (Hall of Open Doors) · Thread-Eater, The Unravelled, Half-Made (Threadway, Hatchery) · Egg Sentinel, Hatchling Swarm, Unborn Sibling (Hatchery) · Feather Choir (Eggshell Cathedral) |
-| **Allies** | Holy Seat Officer (Precinct) · Orran ravens (after IV-2) · Leash-Hounds (if Cerelle sides with you) |
+| **Fowl of the Moult**: birds turned by the feathers | Evil Duck (Ford Road) Â· Road Drake (Ford Road) Â· Reed Duck, Duckling Swarm, Moulted Gander (Fennick Water) Â· Pond Drake, Brood Drake (Millpond, Undercroft) Â· Carrion Rook (Ford Road) Â· Gallows Rook (Orra's Hill, Hospice Road, Crags) Â· Featherblight Swan, Cygnet Brood (Thornmere) Â· Black Heron (Gall Valley, Moorings) Â· Snow Rook (Switchbacks) Â· Rook Matron, Feather-Choked Raven (Crags) Â· Sewer Drake (Old Water Line) Â· Upfall Rook (Moulting Stair) |
+| **Beasts of the Moult**: animals that ate the touched | Black-Honey Leech (Fennick Water) Â· Moulting Hound (Hospice Road) Â· Crag Hound (Crags) Â· Quill-Horn Goat (Switchbacks) Â· Quill Eel (Moorings) Â· Archive / Gutter Rat Swarm (Records Cellar, Lower Wards) |
+| **The Tithe**: people the network used up | Tithe-Stray (Ford Road) Â· Hollowed Bearer (Undercroft, Deeps) Â· Pilgrim Penitent (Orra's Hill) Â· Millhand Thrall (Mill) Â· Tithe-Hanged (Hospice Road) Â· Reed Drowner (Thornmere) Â· Stitched Patient, Ward Screamer, Lattice Host (South Wing) Â· Root-Bound Farmer (Gall Valley) Â· Vat Bearer (Dyeworks) Â· Drowned Hollow (Moorings, Old Water Line) Â· Sleepwalker (Scarlands) Â· Salt-Crusted Hollow, Root-Hung Corpse (Saltbaths) Â· Cough-Wight, Cured Miner, Cart Brute (Deeps) Â· Silent Sister (Abbey) Â· Braid-Linked Bearer (Beneath the Icing) |
+| **Addicts and the street** | Black-Honey Fiend (Orra's Hill, Gallmouth, Lower Wards) Â· Bell Street Cutthroat (Lower Wards) |
+| **The Chapter of the Red Cuff** | Cuffman (Mill, Ravenford) Â· Bladelock Arbalist (Mill, Moorings, Precinct) Â· Ring-Keeper / Ring-Keeper Warden (Undercroft, Beneath the Icing) Â· Highway Cuff (Hospice Road) Â· Cellar Watchman (Records Cellar) Â· Hospice Orderly (South Wing) Â· Novice Weaver (Cloister) Â· Weight-Caster (Gall Valley, Chapterhouse) Â· Binder, Flame-Projector (Dyeworks, Chapterhouse, Precinct) Â· Bargeman Cuff (Moorings) Â· Watch-Fort Cuff (Switchbacks) Â· Abbey Garrison Cuff (Abbey) Â· Leash-Hound, Cuff Veteran (Reliquary Seal, Chapterhouse) Â· Cuff Patrol (Lower Wards) Â· Cuff Halberdier (Precinct) Â· Chapter Knight (Chapterhouse) Â· Baker-Guard, Oven-Caster, Kitchen Porter (Round and Sweet) Â· Gas Warden (Beneath the Icing) |
+| **Failed and stray weaving** | Silver Spark (Undercroft) Â· Loom-Wight, Animated Shuttle, Ink Blot (Cloister) Â· Clerk-Shade (Records Cellar) Â· Dye-Wraith (Dyeworks) Â· Bell Wraith (Abbey) Â· Reliquary Hand, Orran Statue, Ossuary Swarm, Bound Penitent (Crypt) |
+| **Things of the Scars** | Silverroot Tendril (Gall Valley, Scarlands) Â· Dream-Shade (Scarlands, Saltbaths) Â· Lamp Moth (Scarlands) Â· Tile Crawler (Saltbaths) Â· Dust Haunt (Deeps) |
+| **Things from Outside Intention** | Hellfeather Wisp (Switchbacks, Moulting Stair) Â· Unhatched (Beneath the Icing, Old Water Line, Moulting Stair) Â· Lost-Time Echo (Moulting Stair) Â· Memory-Guardian, Quill Shade, Door-Hinge (Hall of Open Doors) Â· Thread-Eater, The Unravelled, Half-Made (Threadway, Hatchery) Â· Egg Sentinel, Hatchling Swarm, Unborn Sibling (Hatchery) Â· Feather Choir (Eggshell Cathedral) |
+| **Allies** | Holy Seat Officer (Precinct) Â· Orran ravens (after IV-2) Â· Leash-Hounds (if Cerelle sides with you) |
 
 ---
 
@@ -688,7 +702,7 @@ Each act's **Zone enemies** table has the looks and attacks for every zone. This
 **Quest and story items**
 | Item | Source | Effect / Purpose |
 |---|---|---|
-| **The Tithe-mark** | I-1 (Jessa) | Story state. Powers *Tithe Touch* (drain on hit vs marked enemies) and *Lattice Step*. |
+| **The Tithe-mark** | I-1 (Jessa) | Story state. Unlocks the **Mark Passive Board** (auto-allocating negative passives), Rune Board, and *Lattice Step*. |
 | **The Ringwright's Grey Key** | I-5 (Moth) | A withdrawal ring with the Orran Eye inside. Opens relay sockets. |
 | **The Tithe Ledger** | II-3 | Evidence. Feeds V-1. |
 | **The Bent Quarrel** | II-4 | The bolt that stopped in Matthew's coat. Trinket. *"Improved?"* |
@@ -726,7 +740,8 @@ Each act's **Zone enemies** table has the looks and attacks for every zone. This
 **Consumables**
 | Item | Effect |
 |---|---|
-| **Black Honey** | Large damage and pain immunity for one fight. Removes fear (no flinch). +1 *Necessary* per use. Withdrawal lowers max health for a while. |
+| **Black Honey** | Temporarily mutes/silences active Mark Passive Board penalties and grants pain/flinch immunity for one fight. +1 *Necessary* per use and accelerates Mark growth afterward. |
+| **Pruning Tincture** | Un-specs one negative node on the **Mark Passive Board**, forcing it to re-allocate randomly to a *different* negative node (never the same one). Sold/crafted via Marra, Edda, and Moth. |
 | **Honey Heart** | Full heal over time. Tobiah's bakehouse only. *"Rum hearts are for those dearest to us"* survives here as the honey version. |
 | **Black Feather** | Currency for Edda's raven favour. |
 | **Orran Chalk** | Draws a one-use Severing circle that frees bearers mid-dungeon (bonus XP and loot). |
@@ -736,10 +751,14 @@ Each act's **Zone enemies** table has the looks and attacks for every zone. This
 
 ## 9. Systems this story implies
 
-- **Necessary tally:** a hidden counter, raised by draining people, drinking black honey, leaving bearers in the gas, accepting Tobiah's cure, or equipping Ysolde's hand. It decides which endings Act VI offers.
+- **The Mark Passive Board (second passive tree tab):** Unlocked in I-1 when Jessa passes the Tithe-mark. Unlike the player's normal passive tree, the Mark board **auto-allocates negative (or double-edged) passives without the player's consent** as the curse spreads—making the involuntary inscription mechanically legible and giving the player a visceral reason to tear down the Tithe. Players manage it in three ways:
+  - **Pruning Tinctures / currency:** un-spec an intolerable negative node, forcing the Mark to jump to a *different* random negative node (never the same one) so you can push penalties onto stats your build can survive.
+  - **Remove Points:** earned by **breaking a Ring or defeating a meaningful boss**, allowing the player to permanently remove one allocated node from the Mark board.
+  - **Black Honey:** temporarily silences the Mark board's penalties for a fight, at the cost of *Necessary* and faster Mark growth.
+- **Necessary tally:** a hidden counter, raised by drinking black honey, leaving bearers in the gas, accepting Tobiah's cure, or equipping Ysolde's hand. It decides which endings Act VI offers.
 - **Severing interactions:** release, return, close at relay sockets. A short hold-to-channel interaction while enemies press in. The closing stroke must face the bearer, and doing it wrong causes an *Inversion* event.
 - **Runes in Act I and crafting in Act II.** Enemies drop runes, Moth sells them at the Lantern & Moth, and the first Severing awards the Crows Rune. Act II-2 unlocks **inscription crafting**, letting Wren carve Blank Runes and inscribe items. The board in `Runes.dk` and `RuneScreen.dk` is the Tithe-mark on Wren's skin. Each level opens another cell as the mark spreads. The War and Wind themes read as Orran marks of *Strike* and *Step*. See "Runes in Act I" above.
-- **Action bar mapping.** *Dash* is **Lattice Step**. Jessa's Tithe-mark grants it in I-1. Shift activates it for no mana. A small ⇧ keycap under the left raven shows its three-second cooldown. *War Cry* fits as **Thief-Taker's Shout**. *Cleave* stays Cleave. *Tithe Touch* and *Orra's Chain* are new late-game actions.
+- **Action bar mapping.** *Dash* is **Lattice Step**. Jessa's Tithe-mark grants it in I-1. Shift activates it for no mana. A small â‡§ keycap under the left raven shows its three-second cooldown. *War Cry* fits as **Thief-Taker's Shout**. *Cleave* stays Cleave. *Orra's Chain* is a new late-game action.
 - **Feather economy:** black feathers drop everywhere and turn in at Edda in Ravenford, the hub's in-world reason to keep coming home. In Act II, Edda's raven waits in a cage at the Pilgrims' Encampment and carries feathers back, so turn-ins continue away from Ravenford.
 
 ---

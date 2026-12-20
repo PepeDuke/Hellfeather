@@ -24,7 +24,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from figure import Rig, build, capsule, column, ellipsoid, fit, minus, union, where  # noqa: E402
-from kit import (BALD, BILL, BILL_DARK, BLOOD, BRASS, BURLAP, CLOTH_PALE, CLOTH_RED, EYE_WHITE, FACE_DARK,  # noqa: E402
+from kit import (BALD, BILL, BILL_DARK, BLOOD, BRASS, BURLAP, CLOTH_PALE, CLOTH_RED, EYE_AMBER, EYE_PALE, EYE_RED, EYE_WHITE, FACE_DARK,  # noqa: E402
                  FEATHER_BROWN, FEATHER_GREY, FEATHER_PALE, FEET, MALLARD, CHESTNUT, FLOUR, GLOW, HABIT, HAIR_DARK, HAIR_GREY,
                  GAMBESON, HONEY, IRON, LEATHER, LEECH_MOUTH, MUD, RAVEN, ROPE, SCARF, SHIELD, SILVER, SKIN,
                  SKIN_PALE, SMOCK, STRAW, TROUSERS, WIMPLE, WOOD, WOOD_DARK, WOOL, TIN, hash2, pick)
@@ -86,8 +86,10 @@ def pilgrim_penitent():
     b.arm(-1, (-9.4, 53, 0), (-11.2, 42, 0.5), (-11.0, 32.5, 2.4), robe, robe, SKIN[1], r=3.0, flare=1.4)
     b.arm(1, (9.4, 53, 0), (11.6, 43, 1.0), (12.4, 40, 6.2), robe, robe, SKIN[1], r=3.0, flare=1.2)
     # The face, gaunt and weathered, with long grey hair and a long beard.
-    b.head(SKIN, beard=HAIR_GREY[:2])
+    b.head(SKIN, beard=HAIR_GREY[:2], eyes=EYE_AMBER[0])
     b.hair([HAIR_GREY[1], HAIR_GREY[0], WOOL[0]], 'wavy')
+    for side in (-1, 1):
+        b.part('head', ellipsoid((side * 1.9, 63.0, 5.0), (0.9, 0.8, 0.8)), EYE_AMBER[0])
     b.part('head', ellipsoid((0, 55.0, 3.6), (3.8, 4.8, 2.6)), speckled(HAIR_GREY[:2], 128, 1, 1))
     for k, (x, y, z, dx) in enumerate(((-4.4, 61, 1.0, -0.6), (4.6, 61.5, 0.5, 0.6), (-5.0, 59, -2, -0.3), (1.2, 52.5, 5.0, 0.4), (-1.6, 52.0, 5.0, -0.3), (5.2, 58.5, -2.0, 0.4))):
         b.part('head', capsule((x, y, z), (x + dx, y - 6 - k % 2 * 2, z + 0.3), 0.6, 0.3), RAVEN[k % 2])
@@ -298,7 +300,7 @@ def tithe_stray():
     for side, sx in ((-1, -8.6), (1, 8.6)):
         b.arm(side, (sx, 53, 0), (sx * 1.1, 42, 1.0), (sx * 1.05, 31.5, 3.0), sack, SKIN_PALE, SKIN_PALE[2], r=2.5)
     b.part('l_elbow', capsule((9.0, 34.5, 2.6), (9.0, 33.0, 2.8), 2.2), SILVER[1])
-    b.head(SKIN_PALE, lips=HABIT[1])
+    b.head(SKIN_PALE, lips=HABIT[1], eyes=EYE_PALE[0])
     b.hair(HAIR_DARK, 'wavy')
     base = {'chest': (14, 0, 0), 'head': (-10, 0, 0), 'r_shoulder': (-6, 0, 0), 'l_shoulder': (-6, 0, 0)}
     attack = ({'r_shoulder': (-30, 0, -20), 'chest': (-4, -10, 0)}, {'r_shoulder': (-55, 0, -30), 'r_elbow': (-30, 0, 0), 'chest': (-6, -18, 0)},
@@ -326,7 +328,7 @@ def black_honey_fiend():
     b.arm(1, (8.8, 53, 0), (10.4, 42, 1.0), (10.4, 32.5, 3.0), rag, SKIN, BLOOD[1], r=2.5)
     b.part('r_elbow', capsule((-10.4, 29.5, 6.0), (-10.4, 29.0, 9.0), 0.8), WOOD[2])
     b.part('r_elbow', capsule((-10.4, 29.0, 9.0), (-10.2, 27.5, 17.0), 1.2, 0.3), SILVER[1])
-    b.head(SKIN, lips=HONEY[0], eyes=GLOW[0], beard=[HONEY[0], HONEY[1]])
+    b.head(SKIN, lips=HONEY[0], eyes=EYE_AMBER[0], beard=[HONEY[0], HONEY[1]])
     b.hair(HAIR_DARK, 'wavy')
     crouch = {'chest': (18, 0, 0), 'head': (-16, 0, 0), 'r_hip': (-24, 0, 0), 'l_hip': (-16, 0, 0), 'r_knee': (34, 0, 0), 'l_knee': (28, 0, 0),
               'offset': (0, -4, 0), 'r_shoulder': (-30, 0, -6), 'r_elbow': (-30, 0, 0)}
@@ -357,7 +359,7 @@ def millhand_thrall():
     b.rig.bone('sack', (0, 28, 9.0), 'l_elbow')
     b.part('sack', ellipsoid((0, 23, 9.5), (7.0, 7.4, 4.8)), dusted(speckled([CLOTH_PALE[1], BURLAP[0]], 176, 2, 2), FLOUR, 0.2, 177))
     b.part('sack', capsule((-2.5, 29.5, 9.5), (2.5, 29.5, 9.5), 1.6), BURLAP[1])
-    b.head(SKIN, beard=HAIR_GREY[:2], eyes=EYE_WHITE[0])
+    b.head(SKIN, beard=HAIR_GREY[:2], eyes=EYE_PALE[0])
     b.hair(HAIR_GREY, 'short')
     b.part('head', where(ellipsoid((0, 64.5, 0.8), (5.8, 5.6, 6.0)), lambda x, y, z: (y > 64.6) & (y < 67)), CLOTH_PALE[1])
     stance = {'chest': (14, 0, 0), 'head': (-12, 0, 0), 'r_hip': (-8, 0, -8), 'l_hip': (-8, 0, 8), 'r_knee': (14, 0, 0), 'l_knee': (14, 0, 0), 'offset': (0, -2, 0)}
@@ -406,11 +408,13 @@ def red_cuff(sergeant=False, arbalist=False):
         b.part('chest', ellipsoid((6.8, 52, 6.8), (1.7, 1.7, 0.7)), BRASS[0])
         b.part('chest', capsule((-8, 58, -7.4), (7, 40, -7.6), 1.2), WOOD[1])
         b.part('chest', capsule((-9, 57, -8.0), (-5, 59, -8.4), 0.8), IRON[0])
-        b.head(SKIN, beard=HAIR_GREY[:2])
+        b.head(SKIN, beard=HAIR_GREY[:2], eyes=EYE_RED[0])
         b.hair([HAIR_GREY[1], HAIR_DARK[1], HABIT[1]], 'wavy')
     else:
-        b.head(SKIN, beard=HAIR_DARK[:2])
+        b.head(SKIN, beard=HAIR_DARK[:2], eyes=EYE_RED[0])
         kettle_helmet(b, CLOTH_RED[0] if arbalist else None)
+        for side in (-1, 1):
+            b.part('head', ellipsoid((side * 2.0, 62.5, 5.0), (0.9, 0.8, 0.8)), EYE_RED[0])
     fit(b.rig, 72)
     if arbalist:
         aim = {'r_shoulder': (-70, 0, 10), 'r_elbow': (-20, 0, 0), 'l_shoulder': (-60, 0, -14), 'chest': (-2, 0, 0), 'head': (6, 0, 0)}
@@ -446,7 +450,7 @@ def hollowed_bearer():
         b.arm(side, (sx, 53, 0), (sx * 1.3, 46, 1.0), (sx * 1.25, 55, 2.4), shift, SKIN_PALE, SKIN_PALE[1], r=2.5)
         for k in range(3):
             b.part(f'{"r" if side < 0 else "l"}_elbow', capsule((sx * 1.25, 52 + k * 0.9, 2.2), (sx * 1.25, 52.4 + k * 0.9, 2.2), 2.0), SILVER[k % 2])
-    b.head(SKIN_PALE, eyes=EYE_WHITE[0], lips=FACE_DARK[0])
+    b.head(SKIN_PALE, eyes=EYE_PALE[0], lips=FACE_DARK[0])
     b.hair(HAIR_DARK, 'wavy')
     # The frame: four posts, cross bars, an arched top with a ring.
     frame = speckled([IRON[0], LEATHER[2], IRON[1]], 193, 1, 2)
@@ -500,7 +504,7 @@ def ring_keeper_warden():
     b.part('r_elbow', capsule((-13.2, 28, 6), (-13.2, 26, 9), 0.9), WOOD[2])
     b.part('r_elbow', where(ellipsoid((-13.2, 20.5, 11), (0.7, 7, 4.2)), lambda x, y, z: (np.abs(z - 11) < 3.6) & (y < 26)),
            lambda x, y, z, pose: np.where(hash2(np.floor(y).astype(int), np.floor(z).astype(int), 205) < 0.3, BLOOD[0], SILVER[1]))
-    b.head(SKIN, beard=HAIR_DARK[:2])
+    b.head(SKIN, beard=HAIR_DARK[:2], eyes=EYE_RED[0])
     b.hair(HAIR_DARK, 'wavy')
     b.part('head', ellipsoid((0, 59, -4.2), (4.2, 5.6, 2.4)), speckled(HAIR_DARK, 206, 1, 2))
     both = lambda p, e=0: {'r_shoulder': (p, 0, 8), 'l_shoulder': (p, 0, -8), 'r_elbow': (e, 0, 0), 'l_elbow': (e, 0, 0)}  # noqa: E731
@@ -519,7 +523,7 @@ class Bird:
     neck, head, jaw, l_leg, r_leg."""
 
     def __init__(self, feathers, wings, leg=28, body=(16, 15, 24), neck=((0, 56, 14), (0, 80, 18)), neck_r=(7.0, 5.0),
-                 head=(7.0, 7.4, 8.6), bill=('duck', 15), bill_color=BILL, feet=FEET, gap=7, webbed=True, eye=FACE_DARK[0], eye_r=1.2, seed=210):
+                 head=(7.0, 7.4, 8.6), bill=('duck', 15), bill_color=BILL, feet=FEET, gap=7, webbed=True, eye=EYE_RED[0], eye_r=1.2, seed=210):
         self.rig = Rig()
         r = self.rig
         bx, by, bz = body
@@ -668,7 +672,7 @@ def evil_duck():
         return np.where(y < 59.5, CLOTH_PALE[0], out)
     b = Bird(body, feathered([FEATHER_BROWN[0], FEATHER_GREY[1], FEATHER_BROWN[1]], 333), leg=22,
              body=(16, 15, 24), neck=((0, 50, 15), (0, 66, 18)), neck_r=(7.5, 6.5), head=(7.6, 7.8, 8.8),
-             bill=('duck', 14), eye=BLOOD[0], eye_r=1.9)
+             bill=('duck', 14), eye=EYE_RED[0], eye_r=1.9)
     # The head and neck in mallard green over a white ring; the body's colour
     # stays on the neck below the ring.
     hx, hy, hz = b.head_at
@@ -677,6 +681,7 @@ def evil_duck():
     b.part('neck', where(capsule((0, 50, 15), (0, 66, 18), 7.6, 6.6), lambda x, y, z: y >= 59), MALLARD[1])
     for side in (-1, 1):
         b.part('head', ellipsoid((side * 6.4, hy + 1.2, hz + 2.8), (1.6, 2.2, 2.2)), BLOOD[0])
+        b.part('head', ellipsoid((side * 6.6, hy + 1.2, hz + 3.2), (1.1, 1.3, 1.3)), EYE_RED[0])
         b.part('head', ellipsoid((side * 7.0, hy + 1.2, hz + 3.0), (1.1, 1.2, 1.2)), FACE_DARK[0])
     # The chipped bill: a notch out of its tip.
     b.part('head', ellipsoid((2.6, hy - 1.0, hz + 19.5), (1.6, 2.4, 1.8)), FACE_DARK[1])
@@ -707,9 +712,9 @@ def carrion_rook():
     eye filmed white. Hops in, pecks once, hops back."""
     b = Bird(feathered([RAVEN[0], RAVEN[1], FEATHER_BROWN[1]], 230), feathered([RAVEN[1], RAVEN[0], FEATHER_BROWN[2]], 231), leg=26,
              body=(13, 14, 24), neck=((0, 58, 14), (0, 72, 17)), neck_r=(8.5, 7.0), head=(7.4, 7.6, 8.4), bill=('crow', 11),
-             bill_color=BILL_DARK, feet=[RAVEN[0], RAVEN[1]], gap=5, webbed=False, eye=FACE_DARK[1], eye_r=1.8)
+             bill_color=BILL_DARK, feet=[RAVEN[0], RAVEN[1]], gap=5, webbed=False, eye=EYE_RED[0], eye_r=1.8)
     hx, hy, hz = b.head_at
-    b.part('head', ellipsoid((6.2, hy + 1, hz + 2.6), (1.8, 2.2, 2.2)), EYE_WHITE[0])
+    b.part('head', ellipsoid((6.2, hy + 1, hz + 2.6), (1.8, 2.2, 2.2)), EYE_PALE[0])
     fit(b.rig, 40)
     return b.rig, bird_clips('hop')
 
@@ -772,7 +777,7 @@ def pond_drake():
     """The Pond Drake: a dark wet duck whose throat glows silver, silver drops
     falling from its bill. Rears back and spits a glowing water bolt."""
     b = Bird(feathered([FEATHER_BROWN[1], MUD[1], FEATHER_BROWN[0]], 280), feathered([FEATHER_BROWN[0], RAVEN[1], MUD[0]], 281), leg=26,
-             body=(15, 14, 25), neck=((0, 54, 15), (0, 80, 19)), neck_r=(7.0, 5.4), bill_color=[BILL_DARK[0], BILL_DARK[1]])
+             body=(15, 14, 25), neck=((0, 54, 15), (0, 80, 19)), neck_r=(7.0, 5.4), bill_color=[BILL_DARK[0], BILL_DARK[1]], eye=EYE_PALE[0])
     b.part('neck', where(capsule((0, 54, 15.4), (0, 78, 19.4), 7.1, 5.5), lambda x, y, z: (z > 15 + (y - 54) * 0.16 + 3.6) & (np.abs(x) < 3.6)), SILVER[1])
     hx, hy, hz = b.head_at
     for k in range(3):
@@ -792,7 +797,7 @@ def brood_drake():
         drip = hash2(np.floor(x / 2).astype(int) * 3 + np.floor(z / 2).astype(int), np.floor(y / 6).astype(int), 291) < 0.015
         return np.where(vein | drip, SILVER[0], out)
     b = Bird(wet, feathered([FEATHER_GREY[1], FEATHER_GREY[0], FEATHER_BROWN[2]], 292), leg=30,
-             body=(15, 15, 25), neck=((0, 56, 14), (0, 84, 19)), neck_r=(7.0, 5.0), bill_color=[BILL_DARK[0], BILL_DARK[1]], eye=EYE_WHITE[0])
+             body=(15, 15, 25), neck=((0, 56, 14), (0, 84, 19)), neck_r=(7.0, 5.0), bill_color=[BILL_DARK[0], BILL_DARK[1]], eye=EYE_PALE[0])
     fit(b.rig, 72)
     return b.rig, bird_clips('hop')
 
@@ -826,6 +831,9 @@ def black_honey_leech():
         r.part(f's{k}', ellipsoid((0, 8.5, z), (width, width * 0.9, step * 0.8)), skin)
     r.part('s0', minus(ellipsoid((0, 9, 25), (4.4, 4.4, 1.8)), ellipsoid((0, 9, 26), (2.2, 2.2, 2.4))), LEECH_MOUTH[0])
     r.part('s0', ellipsoid((0, 9, 24.6), (2.4, 2.4, 1.2)), LEECH_MOUTH[1])
+    # Small glowing amber honey-gland core visible from above and front.
+    r.part('s0', ellipsoid((0, 9, 25.4), (1.6, 1.6, 1.2)), EYE_AMBER[0])
+    r.part('s1', ellipsoid((0, 14.5, 14.5), (1.8, 1.4, 2.2)), EYE_AMBER[0])
     r.part('root', where(ellipsoid((0, 8.5, 0), (20, 2, 22)), lambda x, y, z: hash2(np.floor(x / 2).astype(int), np.floor(z / 2).astype(int), 300) < 0.7),
            HONEY[0], when=lambda pose: pose.get('splash'))
     fit(r, 14)
@@ -869,12 +877,14 @@ def tithe_hanged():
     for side, sx in ((-1, -8.4), (1, 8.4)):
         b.arm(side, (sx, 53, 0), (sx * 1.08, 42, 0.5), (sx * 1.02, 31.5, 2.0), wool, skin, SKIN_PALE[2], r=2.5, flare=0.8)
         b.part('r_elbow' if side < 0 else 'l_elbow', ellipsoid((sx * 1.02, 33.5, 2.0), (2.4, 1.1, 2.4)), TIN[0])
-    b.head(SKIN_PALE, lips=HABIT[1], eyes_down=True)
+    b.head(SKIN_PALE, lips=HABIT[1], eyes_down=True, eyes=EYE_PALE[0])
     # Long grey hair: a cap and a curtain falling over the face and shoulders.
     b.hair(HAIR_GREY, 'wavy')
     curtain = minus(column(44, 67, lambda y: 5.8 + np.clip(60 - y, 0, None) * 0.15, lambda y: 5.6 + np.clip(60 - y, 0, None) * 0.1, flat(0.0)),
                     column(43, 68, flat(4.6), flat(4.6), flat(0.6)))
     b.part('head', minus(curtain, lambda x, y, z: (z > 2.0) & (np.abs(x) < 1.6) & (y > 58)), speckled(HAIR_GREY[:2] + [HABIT[2]], 705, 1, 3))
+    for side in (-1, 1):
+        b.part('head', ellipsoid((side * 1.8, 62.6, 5.2), (0.9, 0.8, 0.8)), EYE_PALE[0])
     # The rope: a loop round her neck, its end over her shoulder to her right
     # hand, and the noose hanging from her fist.
     b.part('chest', minus(column(54.5, 57, flat(3.6), flat(3.6)), column(54, 58, flat(2.4), flat(2.4))), ROPE[1])
@@ -933,7 +943,7 @@ class Beast:
         r.part('head', ellipsoid((0, tip[1] + 0.4, tip[2] + 0.8), (1.4, 1.1, 1.0)), FACE_DARK[0])
         for side in (-1, 1):
             r.part('head', capsule((side * 2.6, hc[1] + 3.0, hc[2] - 1.0), (side * 3.8, hc[1] + 8.0, hc[2] - 2.6), 1.6, 0.6), fur)
-            r.part('head', ellipsoid((side * 2.4, hc[1] + 1.2, hc[2] + 4.0), (0.9, 0.7, 0.6)), GLOW[2])
+            r.part('head', ellipsoid((side * 2.4, hc[1] + 1.2, hc[2] + 4.0), (0.9, 0.7, 0.6)), EYE_AMBER[0])
         r.bone('jaw', (0, hc[1] - 2.6, hc[2] + 2.0), 'head')
         jaw_tip = (0, tip[1] - 2.2, tip[2] - 0.6)
         r.part('jaw', capsule((0, hc[1] - 2.8, hc[2] + 2.0), jaw_tip, 2.0, 1.2), fur)
@@ -1074,7 +1084,7 @@ def featherblight_swan():
             return np.broadcast_to(out, np.shape(x))
         return material
     b = Bird(feathered(white, 743, 1.2), feathered(white, 740, 1.2), leg=16, body=(18, 15, 28), neck=((0, 46, 22), (0, 78.5, 20)), neck_r=(6.4, 4.2),
-             head=(4.6, 5.2, 7.6), bill=('duck', 12), bill_color=[BILL[1], BILL_DARK[0]], feet=[RAVEN[0], RAVEN[1]], gap=7, eye=FACE_DARK[0], eye_r=0.9)
+             head=(4.6, 5.2, 7.6), bill=('duck', 12), bill_color=[BILL[1], BILL_DARK[0]], feet=[RAVEN[0], RAVEN[1]], gap=7, eye=EYE_RED[0], eye_r=1.2)
     # The S of the neck in place of Bird's straight one: forward out of the
     # breast, bowed back through the middle, forward again under the head.
     b.rig.parts = [part for part in b.rig.parts if part[0] != 'neck']

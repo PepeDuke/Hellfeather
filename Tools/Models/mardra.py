@@ -8,7 +8,7 @@ import math
 import numpy as np
 
 from figure import capsule, column, ellipsoid, where
-from kit import color, hash2, pick
+from kit import EYE_PALE, color, hash2, pick
 from people import Body, flat, speckled
 
 
@@ -94,7 +94,7 @@ def grey_ring(r):
         for v in (-1, 1):
             r.part('ring', capsule((-16+4*s, 32+4*v, 13), (-16+5.4*s, 32+5.4*v, 13), 1.75, 0.85),
                    lambda x,y,z,p: RIME[1+p.get('ringlight', 0)], live)
-    r.part('ring', ellipsoid((-16,32,13),(1.65,2.7,1.4)), RIME[3],
+    r.part('ring', ellipsoid((-16,32,13),(1.65,2.7,1.4)), EYE_PALE[0],
            lambda p: p.get('ringlight') == 2 and live(p))
 
 
@@ -148,7 +148,7 @@ def mardra():
         for i in range(3):
             quill(r, 'skull', (s*4, 68+i*2, 4), (s*(14-i*3), 73+i*4.4, -5), 2.6, i, i == 2)
         b.part('skull', capsule((s*5, 69, 7), (s*2, 68, 11), 2.6, 2.3), PLUME[0])
-        b.part('skull', capsule((s*5, 69.5, 9), (s*2, 68, 12), 1.45, 1.25), RIME[2])
+        b.part('skull', capsule((s*5, 69.5, 9), (s*2, 68, 12), 1.45, 1.25), EYE_PALE[0])
         b.part('skull', capsule((s*5, 72, 9), (s, 70, 11), 1.65, 1.3), BONE[2])
         b.part('skull', capsule((s*5, 66, 8), (s*4, 61, 7), 1.6, 0.5), BONE[2])
     b.part('skull', capsule((0,72,10),(0,78,6),1.6,0.65), GILT[1])

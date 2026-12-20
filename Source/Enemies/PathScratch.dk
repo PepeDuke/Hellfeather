@@ -1,0 +1,302 @@
+// Search storage belongs to the simulation and is reused by every kind of walker.
+// Only visited cells are reset between plans; changing grid sizes retains storage.
+// The first/largest grid still allocates span squared cells, retained by this sim.
+HellfeatherPathScratch
+{
+    float [] Cost
+    int [] From
+    // 0 unknown, 1 open, 2 closed, 3 blocked.
+    uint8 [] State
+    int [] Route
+    -int [] Touched
+    -int [] Open
+    -int [] Position
+    -int [] Order
+    -float [] Score
+    // Two 2-bit answers: 0 unknown, 1 clear, 2 blocked, for the walker radius
+    // and its optional clearance. They never survive the current plan.
+    -uint8 [] Probes
+    -int NextOrder
+
+    Begin(int cells)
+    {
+        for cell : Touched {
+            Cost[cell] = 1.0e30
+            From[cell] = -1
+            State[cell] = 0
+            Position[cell] = -1
+            Probes[cell] = (uint8)0
+        }
+        Touched.Clear()
+        Open.Clear()
+        Route.Clear()
+        NextOrder = 0
+        while Cost.Len < cells {
+            Cost += 1.0e30
+            From += -1
+            State += (uint8)0
+            Position += -1
+            Order += 0
+            Score += 0.0
+            Probes += (uint8)0
+        }
+    }
+
+    bool HasOpen() { return Open.Len > 0 }
+
+    Block(int cell)
+    {
+        if State[cell] != 0 { return }
+        Touch(cell)
+        State[cell] = 3
+    }
+
+    int Probe(int cell, bool clearance)
+    {
+        int flags = (int)Probes[cell]
+        return clearance ? ((flags >> 2) & 3) | (flags & 3)
+    }
+
+    RememberProbe(int cell, bool clearance, bool blocked)
+    {
+        Touch(cell)
+        int answer = blocked ? 2 | 1
+        int flags = (int)Probes[cell]
+        Probes[cell] = (uint8)(clearance ? ((flags & 3) | (answer << 2)) | ((flags & 12) | answer))
+    }
+
+    -Touch(int cell)
+    {
+        if State[cell] == 0 && Probes[cell] == (uint8)0 { Touched += cell }
+    }
+
+    // A lower score moves an existing open cell upward without duplicating it.
+    // Equal scores retain first-discovery order, matching the original scan.
+    Offer(int cell, float cost, int from, float score)
+    {
+        if State[cell] >= 2 || cost >= Cost[cell] { return }
+        Cost[cell] = cost
+        From[cell] = from
+        Score[cell] = score
+        int at = Position[cell]
+        if State[cell] == 0 {
+            Touch(cell)
+            State[cell] = 1
+            Order[cell] = NextOrder
+            NextOrder++
+            at = (int)Open.Len
+            Open += cell
+        }
+        while at > 0 {
+            int parent = (at - 1) / 2
+            int above = Open[parent]
+            if !Before(cell, above) { break }
+            Open[at] = above
+            Position[above] = at
+            at = parent
+        }
+        Open[at] = cell
+        Position[cell] = at
+    }
+
+    int Take()
+    {
+        if Open.Len == 0 { return -1 }
+        int cell = Open[0]
+        int last = (Open--)
+        if Open.Len > 0 {
+            int at = 0
+            while at * 2 + 1 < Open.Len {
+                int child = at * 2 + 1
+                if child + 1 < Open.Len && Before(Open[child + 1], Open[child]) { child++ }
+                int below = Open[child]
+                if !Before(below, last) { break }
+                Open[at] = below
+                Position[below] = at
+                at = child
+            }
+            Open[at] = last
+            Position[last] = at
+        }
+        Position[cell] = -1
+        State[cell] = 2
+        return cell
+    }
+
+    -bool Before(int a, int b)
+    {
+        // Float equality is normally tolerant in Duck. Strict comparisons here
+        // keep even very close scores ordered exactly as the old minimum scan.
+        if Score[a] < Score[b] { return true }
+        if Score[b] < Score[a] { return false }
+        return Order[a] < Order[b]
+    }
+}
+#{
+    // World units across a square of the grid, and squares across the grid.
+    #float Cell = 0.5
+    #int Span = 48
+    #int MaxExpanded = 700
+    #float Greed = 1.6
+    // What a scripted walk may search: 40 m each way, as it crosses a town.
+    #int ScriptSpan = 160
+    #int ScriptExpanded = 6000
+    #float ScriptRoom = 0.4
+    #float ScriptRoomCost = 3.0
+    #float Replan = 0.5
+
+    bool ValidRequest(vec3 start, vec3 goal, float radius, float room, int span, int maxExpanded)
+    {
+        // This is an index-overflow guard, not a memory budget for huge grids.
+        return span > 0 && span <= 46340 && maxExpanded > 0 && FinitePoint(start) && FinitePoint(goal) && radius >= 0.0 && radius <= float.Max && room >= 0.0 && room <= float.Max && radius + room <= float.Max
+    }
+
+    bool FitsTerrainAxis(float minimum, float maximum, float clearance, float terrainCell)
+    {
+        // CircleBlocked converts (position +/- radius) / terrainCell to int.
+        // float(int.Max) rounds UP to 2^31, so the upper comparison is strict.
+        float first = (minimum - clearance) / terrainCell
+        float last = (maximum + clearance) / terrainCell
+        return first >= (float)int.Min && last < (float)int.Max
+    }
+
+    -bool FinitePoint(vec3 point)
+    {
+        // Comparisons also reject NaN, for which both comparisons are false.
+        return point.X >= -float.Max && point.X <= float.Max && point.Y >= -float.Max && point.Y <= float.Max && point.Z >= -float.Max && point.Z <= float.Max
+    }
+}
+T{
+    EqualScoresKeepDiscoveryOrderAfterDecrease()
+    {
+        HellfeatherPathScratch scratch
+        scratch.Begin(8)
+        scratch.Offer(5, 10.0, -1, 10.0)
+        scratch.Offer(2, 4.0, -1, 4.0)
+        scratch.Offer(7, 4.0, -1, 4.0)
+        scratch.Offer(5, 4.0, 2, 4.0)
+        T.AreEqual(scratch.Take(), 5)
+        T.AreEqual(scratch.Take(), 2)
+        T.AreEqual(scratch.Take(), 7)
+        T.IsFalse(scratch.HasOpen())
+        T.AreEqual(scratch.Take(), -1)
+        T.AreEqual(scratch.From[5], 2)
+    }
+
+    CloseScoresDoNotUseTolerantEquality()
+    {
+        HellfeatherPathScratch scratch
+        scratch.Begin(2)
+        scratch.Offer(0, 1.00001, -1, 1.00001)
+        scratch.Offer(1, 1.0, -1, 1.0)
+        T.AreEqual(scratch.Take(), 1)
+        T.AreEqual(scratch.Take(), 0)
+    }
+
+    ReplanningClearsOpenClosedAndBlockedCellsAcrossGridSizes()
+    {
+        HellfeatherPathScratch scratch
+        scratch.Begin(12)
+        scratch.Offer(11, 1.0, -1, 1.0)
+        scratch.Offer(3, 5.0, 11, 5.0)
+        scratch.Block(9)
+        T.AreEqual(scratch.Take(), 11)
+        scratch.Route += 11
+        scratch.Begin(4)
+        T.IsFalse(scratch.HasOpen())
+        T.AreEqual(scratch.Route.Len, (long)0)
+        scratch.Begin(16)
+        for cell : 0; cell < 16; cell++ {
+            T.AreEqual(scratch.State[cell], 0)
+            T.AreEqual(scratch.From[cell], -1)
+            T.IsTrue(scratch.Cost[cell] > 1.0e29)
+        }
+        scratch.Offer(9, 2.0, -1, 2.0)
+        scratch.Offer(11, 1.0, 9, 1.0)
+        T.AreEqual(scratch.Take(), 11)
+        T.AreEqual(scratch.Take(), 9)
+    }
+
+    ManyOffersAndDecreasesStaySortedWithoutDuplicates()
+    {
+        HellfeatherPathScratch scratch
+        scratch.Begin(4096)
+        for cell : 0; cell < 4096; cell++ {
+            float cost = (float)((cell * 7919) % 4096) + 10.0
+            scratch.Offer(cell, cost, -1, cost)
+        }
+        for cell : 0; cell < 4096; cell += 3 {
+            float cost = (float)(cell % 31)
+            scratch.Offer(cell, cost, -1, cost)
+        }
+        bool [4096] seen
+        float previous = -1.0
+        int count = 0
+        while scratch.HasOpen() {
+            int cell = scratch.Take()
+            T.IsFalse(seen[cell])
+            seen[cell] = true
+            T.IsTrue(scratch.Cost[cell] >= previous)
+            previous = scratch.Cost[cell]
+            count++
+        }
+        T.AreEqual(count, 4096)
+    }
+
+    RequestsRejectNonfiniteCoordinatesAndNegativeClearance()
+    {
+        vec3 start = vec3(0.0, 0.0, 0.0)
+        vec3 goal = vec3(1.0, 0.0, 1.0)
+        T.IsTrue(ValidRequest(start, goal, 0.5, 0.0, 48, 700))
+        T.IsFalse(ValidRequest(start, goal, -0.5, 0.0, 48, 700))
+        T.IsFalse(ValidRequest(start, goal, 0.5, -0.1, 48, 700))
+        float infinity = float.Max
+        infinity *= 2.0
+        float invalid = infinity - infinity
+        T.IsFalse(ValidRequest(vec3(infinity, 0.0, 0.0), goal, 0.5, 0.0, 48, 700))
+        T.IsFalse(ValidRequest(start, vec3(0.0, 0.0, invalid), 0.5, 0.0, 48, 700))
+        T.IsFalse(ValidRequest(start, goal, invalid, 0.0, 48, 700))
+        T.IsFalse(ValidRequest(start, goal, 0.5, infinity, 48, 700))
+        T.IsFalse(ValidRequest(start, goal, float.Max, float.Max, 48, 700))
+    }
+
+    RadiusAndClearanceProbesResetTogetherWithoutChangingSearchState()
+    {
+        HellfeatherPathScratch scratch
+        scratch.Begin(8)
+        scratch.RememberProbe(3, false, false)
+        scratch.RememberProbe(3, true, true)
+        T.AreEqual(scratch.Probe(3, false), 1)
+        T.AreEqual(scratch.Probe(3, true), 2)
+        T.AreEqual(scratch.State[3], 0)
+        scratch.RememberProbe(7, false, true)
+        scratch.Block(7)
+        scratch.Offer(3, 1.0, -1, 1.0)
+        T.AreEqual(scratch.Touched.Len, (long)2)
+        scratch.Begin(4)
+        scratch.Begin(8)
+        T.AreEqual(scratch.Probe(3, false), 0)
+        T.AreEqual(scratch.Probe(3, true), 0)
+        T.AreEqual(scratch.Probe(7, false), 0)
+        T.AreEqual(scratch.State[3], 0)
+        T.AreEqual(scratch.State[7], 0)
+        // A cell sampled only as a diagonal corner must also be forgotten.
+        scratch.RememberProbe(6, false, true)
+        scratch.Begin(8)
+        T.AreEqual(scratch.Probe(6, false), 0)
+    }
+
+    TerrainEnvelopeUsesConversionLimitsIncludingTheRoundedUpperBound()
+    {
+        float cell = 0.125
+        float lower = (float)int.Min * cell
+        float upper = (float)int.Max * cell
+        T.IsTrue(FitsTerrainAxis(lower, lower, 0.0, cell))
+        T.IsFalse(FitsTerrainAxis(lower, lower, 32.0, cell))
+        T.IsTrue(FitsTerrainAxis(upper - 32.0, upper - 32.0, 0.0, cell))
+        T.IsFalse(FitsTerrainAxis(upper, upper, 0.0, cell))
+        T.IsFalse(FitsTerrainAxis(upper - 32.0, upper - 32.0, 32.0, cell))
+        T.IsFalse(FitsTerrainAxis(0.0, 1.0, float.Max, cell))
+        T.IsTrue(FitsTerrainAxis(-64.0, 64.0, 0.9, cell))
+    }
+}

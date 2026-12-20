@@ -1,7 +1,150 @@
+// One active waypoint light-up ritual: glowing ground runes that channel
+// arcane-fire streams into the hearth, burst, and then slowly fade away.
+HellfeatherWaypointRitual
+{
+    int Node
+    HellfeatherRealm Realm
+    vec3 Hearth
+    bool Feathers
+    bool Bursted
+    float Age
+}
+
 HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 {
     // The hum's clip, 0 for silence.
     int WaypointHum
+    -int WaypointRuneBlue = -1
+    -int WaypointRuneFeather = -1
+    -HellfeatherWaypointRitual [] WaypointRituals
+
+    -int BuildWaypointRuneVolume(QuaxelWorld& world, bool feathers)
+    {
+        int size = 72
+        int vol = world.CreateVolume(size, 2, size)
+        if vol < 0 { return -1 }
+        world.SetVolumeCover(vol, QuaxelCover.None)
+        int core = 0x04000000 | (feathers ? 0xffe8ff | 0xd8faff)
+        int rim = 0x04000000 | (feathers ? 0xa848ff | 0x2ca8ff)
+        float mid = 35.5
+        // Concentric glowing arcane rings + 6 inward channels.
+        for z : 0; z < size; z++ {
+            for x : 0; x < size; x++ {
+                float dx = (float)x - mid
+                float dz = (float)z - mid
+                float r = Math.Hypot(dx, dz)
+                bool outerRing = r >= 29.5 && r <= 31.8
+                bool innerRing = r >= 14.2 && r <= 16.0
+                bool channel = false
+                if r >= 15.5 && r <= 29.8 {
+                    for k : 0; k < 6; k++ {
+                        float a = (float)k * 1.0471976
+                        float ca = Math.Cos(a)
+                        float sa = Math.Sin(a)
+                        float along = dx * ca + dz * sa
+                        float across = Math.Abs(-dx * sa + dz * ca)
+                        if along > 0.0 && across <= 0.95 { channel = true }
+                    }
+                }
+                if outerRing || innerRing || channel {
+                    bool bright = (r >= 30.2 && r <= 31.1) || (r >= 14.8 && r <= 15.4) || channel
+                    world.SetVoxel(vol, x, 0, z, bright ? core | rim)
+                }
+            }
+        }
+        // Six distinct carved rune glyphs spaced around the ring at r = 23.
+        for k : 0; k < 6; k++ {
+            float a = (float)k * 1.0471976 + 0.5235988
+            float cx = mid + Math.Cos(a) * 23.0
+            float cz = mid + Math.Sin(a) * 23.0
+            for lz : -3; lz <= 3; lz++ {
+                for lx : -3; lx <= 3; lx++ {
+                    int ax = Math.Abs(lx)
+                    int az = Math.Abs(lz)
+                    bool glyph = false
+                    if k % 3 == 0 {
+                        glyph = (lx == 0) || (ax + az == 3)
+                    } else if k % 3 == 1 {
+                        glyph = (az == 0) || (ax == 2 && az <= 2) || (lx == 0 && az <= 2)
+                    } else {
+                        glyph = (ax == az && ax <= 3) || (az == 3 && ax <= 2)
+                    }
+                    if glyph {
+                        int gx = (int)Math.Round(cx) + lx
+                        int gz = (int)Math.Round(cz) + lz
+                        if gx >= 0 && gx < size && gz >= 0 && gz < size {
+                            world.SetVoxel(vol, gx, 0, gz, core)
+                            world.SetVoxel(vol, gx, 1, gz, rim)
+                        }
+                    }
+                }
+            }
+        }
+        return vol
+    }
+
+    -StartWaypointRitual(QuaxelWorld& world, int i)
+    {
+        bool feathers = IsFeatherFire(i)
+        int vol = feathers ? WaypointRuneFeather | WaypointRuneBlue
+        if vol < 0 {
+            vol = BuildWaypointRuneVolume(world, feathers)
+            if feathers { WaypointRuneFeather = vol } else { WaypointRuneBlue = vol }
+        }
+        if vol < 0 { return }
+        int node = world.CreateNode()
+        if node == 0 { return }
+        vec3 feet = Waypoints[i].Feet
+        float cell = 0.055
+        world.AttachTransform(node, QuaxelTransform.Make(feet + vec3(0.0, 0.04, 0.0), vec3(cell, cell, cell)))
+        world.AttachVoxels(node, vol)
+        world.SetCover(node, QuaxelCover.None)
+        world.SetNodeFade(node, 0.0)
+
+        float rise = IsCrossingHearth(i) ? 21.0 * HellfeatherArt.FineVoxel | (feathers ? (float)ActTwoPieces.Tall[HellfeatherActTwoPiece.FeatherFire] * 2.0 * HellfeatherArt.FineVoxel * 0.8 | 3.0 * HellfeatherArt.FineVoxel)
+        vec3 hearth = feet + vec3(0.0, rise + 0.15, 0.0)
+        // Shoot 6 glowing power streams from the outer runes into the waypoint hearth.
+        QuaxelEffectStyle stream = HellfeatherWaypoints.RuneStream(feathers)
+        for k : 0; k < 6; k++ {
+            float a = (float)k * 1.0471976 + 0.5235988
+            vec3 from = feet + vec3(Math.Cos(a) * 1.35, 0.12, Math.Sin(a) * 1.35)
+            vec3 delta = hearth - from
+            float dist = delta.Length()
+            vec3 dir = dist > 0.001 ? delta * (1.0 / dist) | vec3(0.0, 1.0, 0.0)
+            ShowEffect(world, stream, from, dir)
+        }
+        HellfeatherWaypointRitual ritual
+        ritual.Node = node
+        ritual.Realm = Waypoints[i].Realm
+        ritual.Hearth = hearth
+        ritual.Feathers = feathers
+        WaypointRituals += ritual
+    }
+
+    -StepWaypointRituals(QuaxelWorld& world)
+    {
+        float dt = (float)Quaxel.FixedDeltaSeconds()
+        for i : (int)WaypointRituals.Len - 1; i >= 0; i-- {
+            WaypointRituals[i].Age += dt
+            if WaypointRituals[i].Realm != Terrain.Realm || !world.Exists(WaypointRituals[i].Node) {
+                if world.Exists(WaypointRituals[i].Node) { world.DestroyNode(WaypointRituals[i].Node) }
+                WaypointRituals -= [i]
+                continue
+            }
+            if !WaypointRituals[i].Bursted && WaypointRituals[i].Age >= 0.32 {
+                WaypointRituals[i].Bursted = true
+                ShowEffect(world, HellfeatherWaypoints.IgnitionBurst(WaypointRituals[i].Feathers), WaypointRituals[i].Hearth, vec3(0.0, 1.0, 0.0))
+            }
+            if WaypointRituals[i].Age >= 1.0 {
+                float fade = Math.Clamp((WaypointRituals[i].Age - 1.0) / 2.2, 0.0, 1.0)
+                world.SetNodeFade(WaypointRituals[i].Node, fade)
+            }
+            if WaypointRituals[i].Age >= 3.25 {
+                world.DestroyNode(WaypointRituals[i].Node)
+                WaypointRituals -= [i]
+            }
+        }
+    }
 
     // Starts whatever of the blue fire is not playing on its standing
     // fireplace; slots may have been busy, as for the town's fires.

@@ -18,16 +18,26 @@ import numpy as np
 # The shared palette, in sRGB. act1.write converts it to linear light.
 COLORS = {}
 PALETTE = []
+GLOWING = set()
+LAST_GLOW = set()
 
 
-def color(name, *shades):
+def color(name, *shades, glow=False):
     """Registers a material's shades. Returns their palette indexes."""
     if name not in COLORS:
         COLORS[name] = []
         for rgb in shades:
-            COLORS[name].append(len(PALETTE))
+            idx = len(PALETTE)
+            COLORS[name].append(idx)
             PALETTE.append(rgb)
+            if glow:
+                GLOWING.add(idx)
     return COLORS[name]
+
+
+def glow_color(name, *shades):
+    """Registers emissive (glowing) material shades."""
+    return color(name, *shades, glow=True)
 
 
 STONE = color('stone', (104, 97, 87), (90, 84, 76), (78, 74, 68), (116, 108, 96), (86, 83, 78), (70, 66, 60))
@@ -118,14 +128,24 @@ SPIRIT = color('spirit', (190, 236, 255), (104, 186, 236), (44, 104, 168))
 CHERRY = color('cherry', (255, 214, 232), (250, 186, 214), (240, 160, 196), (222, 132, 174), (192, 100, 146))
 CHERRY_BARK = color('cherry bark', (72, 46, 52), (56, 35, 42), (88, 60, 62), (42, 26, 32))
 
+# Per-voxel emissive accents for enemy eyes and focal marks.
+EYE_RED = glow_color('eye red', (255, 42, 32))
+EYE_AMBER = glow_color('eye amber', (255, 172, 44))
+EYE_GOLD = glow_color('eye gold', (255, 214, 72))
+EYE_PALE = glow_color('eye pale', (196, 244, 255))
+EYE_CYAN = glow_color('eye cyan', (110, 232, 255))
+EYE_MINT = glow_color('eye mint', (118, 244, 194))
+
 
 def compact(grids):
     """Renumbers palette indexes so a model's file lists only the colors it
     uses: the qvox writer has 92 one-character symbols, the kit more colors.
     Returns the new grids and their palette."""
+    global LAST_GLOW
     used = np.unique(np.concatenate([g[g >= 0] for g in grids]))
     remap = np.full(len(PALETTE), -1, dtype=np.int32)
     remap[used] = np.arange(len(used))
+    LAST_GLOW = {int(remap[i]) for i in used if int(i) in GLOWING}
     out = [np.where(g >= 0, remap[np.maximum(g, 0)], -1) for g in grids]
     return out, np.array([PALETTE[i] for i in used])
 
