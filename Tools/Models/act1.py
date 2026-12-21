@@ -96,7 +96,7 @@ MODELS = [
     dict(name='FeatherShrine', sheet='Ptačí svatyni', front=(100, 0, 620, 870), side=(1360, 0, 1650, 870), height=64, kind='static', round=6.0, recipe=True),
     dict(name='Gibbet', sheet='šibenicová', front=(40, 0, 540, 870), side=(1290, 0, 1600, 870), height=64, kind='static', round=6.0, recipe=True),
     dict(name='IronFrame', sheet='železný rám', front=(40, 20, 650, 870), side=(1370, 20, 1640, 870), height=48, kind='static', round=8.0),
-    dict(name='RingPedestal', sheet='kamenný podstavec', front=(40, 20, 620, 740), side=(40, 20, 620, 740), height=28, kind='static', round=3.0),
+    dict(name='RingPedestal', sheet='kamenný podstavec', front=(40, 20, 620, 740), side=(40, 20, 620, 740), height=38, kind='static', round=3.0, recipe=True),
     # Loose is for shapes two outlines cannot hold, such as sparse blades or a
     # thin hanging sign. tools/inspect_models.py expects less of them.
     dict(name='WetlandReeds', sheet='rákosový mokřad', front=(30, 20, 640, 830), side=(1370, 20, 1720, 830), height=40, kind='static', round=2.0, loose=True),

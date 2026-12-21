@@ -17,8 +17,8 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import buildings  # noqa: E402
 from camp import canvas_colors, cloth_drape, feather, hooped_cover, iron_lantern, plank_box, ribbon, staved_barrel, studs, wheel  # noqa: E402
-from kit import (CANDLE, CLOTH_GREY, CLOTH_PALE, DYE_BLUE, DYE_RED, DYE_YELLOW, FEATHER_GREY, FEATHER_PALE, FELT, IRON, MOSS, MUD, RAVEN,  # noqa: E402
-                 ROPE, SHINGLE, SOOT, STONE, WATER, WOOD, WOOD_DARK, CANVAS, CANVAS_OILED, Model, hash2, perch, pick,
+from kit import (BRASS, CANDLE, CLOTH_GREY, CLOTH_PALE, DYE_BLUE, DYE_RED, DYE_YELLOW, FEATHER_GREY, FEATHER_PALE, FELT, IRON, MOSS, MUD, RAVEN,  # noqa: E402
+                 ROPE, SHINGLE, SOOT, STONE, WATER, WOOD, WOOD_DARK, CANVAS, CANVAS_OILED, Model, color, glow_color, hash2, perch, pick,
                  shingles)
 from house import stone_block  # noqa: E402
 
@@ -456,6 +456,181 @@ def pilgrim_camp_roadside():
     return m
 
 
+def ring_pedestal():
+    """Mardra's ornate octagonal Gothic ring pedestal in the deepest Undercroft:
+    stepped plinth with bronze conduit clamps and gleaming silver wires running
+    out into the floor, fluted octagonal shaft with recessed pointed-arch panels
+    and silver-inlaid eye-and-needle sigils, corbelled bronze-trimmed capital,
+    notched stone ring-cradle, and Mardra's cracked glowing silver ring."""
+    stone_dark = color('pedestal stone dark', (54, 52, 50), (46, 44, 43), (62, 59, 55))
+    stone_mid = color('pedestal stone mid', (82, 78, 72), (72, 69, 64), (92, 87, 80))
+    stone_hi = color('pedestal stone hi', (114, 108, 98), (102, 97, 88))
+    bronze = color('pedestal bronze', (158, 122, 62), (126, 94, 46), (186, 148, 82))
+    silver = color('pedestal silver', (152, 162, 174), (118, 128, 140), (206, 218, 232))
+    ring_glow = glow_color('pedestal ring glow', (242, 250, 255), (168, 226, 255), (108, 192, 246))
+
+    m = Model(37, 38, 37)
+    cx, cz = 18.0, 18.0
+    dx = m.x - cx
+    dz = m.z - cz
+    ax = np.abs(dx)
+    az = np.abs(dz)
+    oct_d = np.maximum(np.maximum(ax, az), (ax + az) * 0.72)
+    rad = np.hypot(dx, dz)
+
+    noise = hash2(m.x + m.y * 13, m.z + m.y * 7, 1701)
+    course_seam = (m.y % 4 == 0) & (hash2(m.x, m.z, 1702) < 0.55)
+    base_stone = pick(stone_mid, noise)
+    dark_stone = pick(stone_dark, hash2(m.x, m.z + m.y * 5, 1703))
+    hi_stone = pick(stone_hi, hash2(m.x * 3, m.z + m.y, 1704))
+
+    # 1. Stepped octagonal Gothic plinth (y = 0..8)
+    for y0, y1, r in ((0, 3, 12.2), (3, 6, 10.6), (6, 8, 9.2), (8, 9, 8.2)):
+        tier = (m.y >= y0) & (m.y < y1) & (oct_d <= r)
+        m.fill(tier, base_stone)
+        # Bevel highlight on each step's top lip, dark shadow underneath
+        m.fill(tier & (m.y == y1 - 1) & (oct_d >= r - 1.1), hi_stone)
+        m.fill(tier & (m.y == y0) & (oct_d >= r - 0.9), dark_stone)
+    # Recessed bronze trim bands on plinth steps
+    m.fill((m.y == 5) & (oct_d >= 9.7) & (oct_d <= 10.7), bronze[0])
+    m.fill((m.y == 8) & (oct_d >= 7.5) & (oct_d <= 8.4), bronze[1])
+
+    # 2. Fluted octagonal shaft (y = 9..26)
+    shaft = (m.y >= 9) & (m.y <= 26) & (oct_d <= 7.6)
+    m.fill(shaft, base_stone)
+    m.fill(shaft & course_seam, dark_stone)
+
+    # 8 carved vertical corner buttress ribs (at octagonal corners)
+    ang = np.arctan2(dz, dx)
+    corner_wave = np.abs(np.cos(4.0 * ang - math.pi / 4.0))
+    ribs = (m.y >= 9) & (m.y <= 26) & (oct_d > 7.1) & (oct_d <= 8.3) & (corner_wave > 0.78)
+    m.fill(ribs, hi_stone)
+    m.fill(ribs & (oct_d <= 7.6), base_stone)
+
+    # Recessed Gothic pointed-arch panels on all 4 cardinal faces (y = 11..24)
+    for axis in ('z', 'x'):
+        for sign in (-1, 1):
+            if axis == 'z':
+                u = dx
+                depth = dz * sign
+            else:
+                u = dz
+                depth = dx * sign
+            au = np.abs(u)
+            # Pointed Gothic arch roof: width 4.2 up to y=19, tapering to a point at y=24.5
+            arch_half = np.where(m.y <= 19, 4.1, np.maximum(0.0, 4.1 * (24.8 - m.y) / 5.8))
+            in_niche = (m.y >= 11) & (m.y <= 24) & (au <= arch_half)
+            # Carve out outer 1.4 voxels to recess the Gothic niche
+            m.clear(in_niche & (depth > 6.2) & (depth <= 8.5))
+            # Dark shadowed back of the niche
+            m.fill(in_niche & (depth >= 5.3) & (depth <= 6.3), dark_stone)
+            # Carved arch frame border
+            frame = (m.y >= 10) & (m.y <= 25) & (au > arch_half) & (au <= arch_half + 1.2) & (depth >= 6.4) & (depth <= 7.8)
+            m.fill(frame, hi_stone)
+
+            # Carved Eye-and-Needle sigil inlaid in silver inside the recessed arch
+            ey = m.y - 18.0
+            # Almond eye outline: (u/3.0)^2 + (ey/1.9)^2 ~= 1
+            eye_r = np.hypot(au / 3.0, ey / 1.9)
+            eye_ring = (np.abs(eye_r - 1.0) < 0.24) & (au <= 3.1) & (np.abs(ey) <= 2.1)
+            # Vertical needle bar through the eye
+            needle = (au <= 0.65) & (m.y >= 13) & (m.y <= 22)
+            # Glowing pupil at the center of the eye
+            pupil = (au <= 0.65) & (np.abs(ey) <= 0.7)
+            sigil_depth = (depth >= 5.8) & (depth <= 6.8)
+            m.fill((eye_ring | needle) & sigil_depth, silver[0])
+            m.fill(pupil & sigil_depth, ring_glow[2])
+
+    # Ornate bronze collar below the capital (y = 25..26)
+    collar = (m.y == 25) & (oct_d >= 7.1) & (oct_d <= 8.2)
+    m.fill(collar, bronze[0])
+    m.fill(collar & ((m.x + m.z) % 2 == 0), bronze[2])
+
+    # 3. Corbelled Gothic capital & altar crown (y = 27..31)
+    for y, r in ((27, 8.6), (28, 9.5), (29, 10.3), (30, 10.5), (31, 10.1)):
+        cap = (m.y == y) & (oct_d <= r)
+        m.fill(cap, base_stone)
+        m.fill(cap & (oct_d >= r - 1.1), hi_stone)
+    # Carved dentil corbels on y=27..28
+    dentils = (m.y == 27) & (oct_d >= 8.2) & (oct_d <= 9.2) & (((m.x + m.z) % 2) == 0)
+    m.fill(dentils, bronze[1])
+    # Bronze frieze around the capital edge at y=29
+    m.fill((m.y == 29) & (oct_d >= 9.6) & (oct_d <= 10.6), bronze[0])
+    m.fill((m.y == 29) & (oct_d >= 9.8) & (oct_d <= 10.6) & (((m.x + m.z) % 3) == 0), bronze[2])
+
+    # Recessed dark stone basin on top (y = 30..31)
+    m.clear((m.y == 31) & (rad <= 5.8))
+    m.fill((m.y == 30) & (rad <= 6.0), dark_stone)
+    # Subtle glowing rune circle etched into the basin floor
+    m.fill((m.y == 30) & (np.abs(rad - 3.6) < 0.65), ring_glow[2])
+
+    # 4-prong notched stone & bronze ring-cradle (y = 31..33)
+    cradle_ring = (m.y >= 31) & (m.y <= 33) & (rad >= 5.4) & (rad <= 7.2)
+    # 4 cardinal notches so it forms 4 curved Gothic clasps around the ring
+    notched = cradle_ring & ~((ax <= 1.3) | (az <= 1.3))
+    m.fill(notched, hi_stone)
+    m.fill(notched & (m.y == 33), bronze[2])
+    m.fill(notched & (m.y == 31), dark_stone)
+
+    # 4. Bronze conduit clamps & curved silver wires running into the floor (y = 0..7)
+    for axis in ('z', 'x'):
+        for sign in (-1, 1):
+            if axis == 'z':
+                clamp = m.box(int(cx - 2), 4, int(cz + sign * 9) - 1, int(cx + 3), 8, int(cz + sign * 9) + 2)
+                # Clamp plate sitting proud on the plinth face
+                clamp = (m.y >= 4) & (m.y <= 7) & (ax <= 2.3) & (dz * sign >= 8.5) & (dz * sign <= 10.4)
+                rivets = clamp & ((m.y == 5) | (m.y == 7)) & (ax >= 1.5)
+            else:
+                clamp = (m.y >= 4) & (m.y <= 7) & (az <= 2.3) & (dx * sign >= 8.5) & (dx * sign <= 10.4)
+                rivets = clamp & ((m.y == 5) | (m.y == 7)) & (az >= 1.5)
+            m.fill(clamp, bronze[1])
+            m.fill(rivets, bronze[2])
+
+            # 3 curved silver wires arching out from each clamp down to the floor
+            for strand in (-1.4, 0.0, 1.4):
+                pts = []
+                for step in range(9):
+                    t = step / 8.0
+                    dist = 9.6 + t * 5.6
+                    spread = strand * (1.0 + t * 1.15)
+                    wy = max(0.0, 6.2 * (1.0 - t * t))
+                    if axis == 'z':
+                        pts.append((cx + spread, wy, cz + sign * dist))
+                    else:
+                        pts.append((cx + sign * dist, wy, cz + spread))
+                for p0, p1 in zip(pts, pts[1:]):
+                    m.beam(p0, p1, 1, [silver[0], silver[1]])
+
+    # Diagonal silver cables sweeping from the 4 octagonal corners to the floor
+    for sx in (-1, 1):
+        for sz in (-1, 1):
+            pts = []
+            for step in range(8):
+                t = step / 7.0
+                dist = 6.8 + t * 4.4
+                wy = max(0.0, 5.2 * (1.0 - t * t))
+                pts.append((cx + sx * dist, wy, cz + sz * dist))
+            for p0, p1 in zip(pts, pts[1:]):
+                m.beam(p0, p1, 1, [silver[1], silver[2]])
+
+    # 5. Mardra's Cracked Silver Ring & Radiant Core (y = 32..36)
+    # Tilted slightly toward +Z (toward the camera) so the hollow ring silhouette reads clearly
+    ring_y = 33.6 + (dz * 0.18)
+    ring_band = (np.abs(rad - 4.4) <= 0.95) & (np.abs(m.y - ring_y) <= 0.95)
+    # Visible jagged crack on the front-right of the ring
+    crack = (dx > 1.8) & (dz > 1.2) & (np.abs(dx - dz * 1.2) < 1.15)
+    m.fill(ring_band & ~crack, silver[2])
+    # Glowing inner edge & top gleam on the silver ring
+    m.fill(ring_band & ~crack & ((rad <= 4.0) | (m.y >= ring_y + 0.25)), ring_glow[0])
+    m.fill(ring_band & ~crack & (rad > 4.7), ring_glow[1])
+    # Bright cyan-white arcane fracture spark right inside the crack
+    m.fill(ring_band & crack & (np.abs(rad - 4.4) <= 0.55), ring_glow[1])
+    # Tiny glowing gem/pinpoint glint at the top crest of the ring
+    m.fill((ax <= 0.6) & (np.abs(dz + 4.4) <= 0.8) & (m.y == 34), ring_glow[0])
+
+    return m
+
+
 RECIPES = {
     'PilgrimCampRoadside': pilgrim_camp_roadside,
     'StakePalisade': stake_palisade,
@@ -467,6 +642,7 @@ RECIPES = {
     'RoadGibbet': road_gibbet,
     'RoadGibbetEmpty': road_gibbet_empty,
     'DrownedCart': drowned_cart,
+    'RingPedestal': ring_pedestal,
 }
 
 

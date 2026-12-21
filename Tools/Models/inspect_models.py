@@ -78,7 +78,8 @@ def read_qvox(path):
         if not line or line.startswith('#'):
             continue
         if line.startswith('color '):
-            _, symbol, value = line.split()
+            parts = line.split()
+            symbol, value = parts[1], parts[2]
             symbol_width = len(symbol)
             palette[symbol] = len(palette)
             continue

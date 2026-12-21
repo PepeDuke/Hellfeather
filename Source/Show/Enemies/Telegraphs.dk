@@ -1,0 +1,243 @@
+// Common data-driven in-world boss telegraph system.
+// Every boss and floor hazard emits QuaxelGroundMark descriptors that project
+// onto visible upward-facing floor pixels using the voxel depth/normal buffer,
+// so pillars, walls, bosses, and players naturally occlude them.
+
+HellfeatherTelegraphPalette
+{
+    uint FillRgb
+    uint EdgeRgb
+    uint GlintRgb
+    int MinAlpha = 26
+    int MaxAlpha = 72
+}
+
+HellfeatherTelegraphs
+#{
+    -HellfeatherTelegraphPalette Palette(uint fillRgb, uint edgeRgb, uint glintRgb, int minAlpha, int maxAlpha)
+    {
+        HellfeatherTelegraphPalette p
+        p.FillRgb = fillRgb
+        p.EdgeRgb = edgeRgb
+        p.GlintRgb = glintRgb
+        p.MinAlpha = minAlpha
+        p.MaxAlpha = maxAlpha
+        return p
+    }
+
+    -uint WithAlpha(int alpha, uint rgb)
+    {
+        return ((uint)Math.Clamp(alpha, 0, 255) << 24) | (rgb & (uint)0x00FFFFFF)
+    }
+
+    -Submit(QuaxelGroundMark mark, HellfeatherTelegraphPalette pal, float heat, bool next)
+    {
+        int fillAlpha = next ? pal.MinAlpha + (int)((float)(pal.MaxAlpha - pal.MinAlpha) * heat) | Math.Max(14, pal.MinAlpha / 2)
+        int edgeAlpha = next ? 228 | 120
+        int glintAlpha = heat > 0.72 ? 255 | 220
+        mark.FillColor = WithAlpha(fillAlpha, pal.FillRgb)
+        mark.EdgeColor = WithAlpha(edgeAlpha, pal.EdgeRgb)
+        mark.GlintColor = WithAlpha(glintAlpha, heat > 0.78 ? (uint)0xFFF8D8 | pal.GlintRgb)
+        if next { mark.Flags = mark.Flags | QuaxelGroundMarkFlags.NextHit }
+        QuaxelGroundMarks.Submit(mark)
+    }
+
+    // Impact ring: Mardra's falling vault and Battle Island magma strikes.
+    EmitImpact(vec3 center, float radius, float charge)
+    {
+        if charge >= 1.0 { return }
+        float c = Math.Clamp(charge, 0.0, 1.0)
+        QuaxelGroundMark mark
+        mark.Shape = QuaxelGroundMarkShape.Circle
+        mark.Flags = QuaxelGroundMarkFlags.Pull
+        mark.Origin = center
+        mark.Radius = radius
+        mark.Charge = c
+        mark.HeightTolerance = 1.6
+        pal : Palette((uint)0xFC5C18, (uint)0xFFC45B, (uint)0xFFF1BC, 44, 98)
+        Submit(mark, pal, c * c, true)
+    }
+
+    // Act I boss: Mardra, Brood-Mother of the Millpond.
+    EmitMardra(vec3 feet, int phase, float seconds, vec3 aim)
+    {
+        bool pull = phase == HellfeatherMardra.Ring
+        bool sweep = phase == HellfeatherMardra.Sweep
+        bool moult = phase == HellfeatherMardra.Moult
+        bool flying = phase == HellfeatherMardra.Flock
+        bool brood = phase == HellfeatherMardra.Brood
+        if !pull && !sweep && !moult && !flying && !brood { return }
+        float duration = HellfeatherMardra.BroodTime
+        if pull { duration = HellfeatherMardra.RingTime }
+        if sweep { duration = HellfeatherMardra.SweepTime }
+        if moult { duration = HellfeatherMardra.MoultTime }
+        if flying { duration = HellfeatherMardra.FlockTime }
+        if seconds >= duration { return }
+        float charge = Math.Clamp(seconds / duration, 0.0, 1.0)
+        float heat = flying ? 0.5 | charge * charge
+        pal : pull ? Palette((uint)0x9762F2, (uint)0xC597FF, (uint)0xFFF9FF, 28, 76) | Palette((uint)0x198CE6, (uint)0x47CFFF, (uint)0xB7F5FF, 28, 76)
+
+        if sweep {
+            QuaxelGroundMark mark
+            mark.Shape = QuaxelGroundMarkShape.Fan
+            mark.Flags = QuaxelGroundMarkFlags.Outward
+            mark.Origin = feet
+            mark.End = aim
+            mark.Radius = HellfeatherMardra.SweepRadius
+            mark.HalfAngle = HellfeatherMardra.SweepAngle
+            mark.Charge = charge
+            mark.HeightTolerance = 1.35
+            Submit(mark, pal, heat, true)
+            return
+        }
+        if moult {
+            QuaxelGroundMark mark
+            mark.Shape = QuaxelGroundMarkShape.Ring
+            mark.Flags = QuaxelGroundMarkFlags.Outward
+            mark.Origin = feet
+            mark.Radius = HellfeatherMardra.OuterRadius
+            mark.InnerRadius = HellfeatherMardra.InnerRadius
+            mark.Charge = charge
+            mark.HeightTolerance = 1.35
+            Submit(mark, pal, heat, true)
+            return
+        }
+        if pull {
+            QuaxelGroundMark mark
+            mark.Shape = QuaxelGroundMarkShape.Circle
+            mark.Flags = QuaxelGroundMarkFlags.Pull
+            mark.Origin = feet
+            mark.Radius = HellfeatherMardra.RingRadius
+            mark.Charge = charge
+            mark.HeightTolerance = 1.35
+            Submit(mark, pal, heat, true)
+            return
+        }
+        // Brood / Flock: three arrowed lanes.
+        float start = flying ? HellfeatherMardra.Flight(charge * HellfeatherMardra.FlockTime) | 0.0
+        float end = HellfeatherMardra.LaneLength
+        for lane : -1; lane <= 1; lane++ {
+            vec3 along = HellfeatherMardra.Lane(aim, lane)
+            QuaxelGroundMark mark
+            mark.Shape = QuaxelGroundMarkShape.Lane
+            mark.Flags = QuaxelGroundMarkFlags.RectLane | QuaxelGroundMarkFlags.Arrows
+            mark.Origin = feet + along * start
+            mark.End = feet + along * end
+            mark.Radius = HellfeatherMardra.LaneWidth
+            mark.Charge = charge
+            mark.HeightTolerance = 1.35
+            Submit(mark, pal, heat, true)
+        }
+    }
+
+    // Battle Island guardians: Solwarden, Kilnmaw, Mirebloom, Brassclaw, Thornhart.
+    EmitIslandBoss(HellfeatherMove move, vec3 pos, float enemyRadius, int phase, float elapsed, vec3 aim)
+    {
+        uint tone = (uint)HellfeatherIslandCast.Tone(move)
+        pal : Palette(tone, tone, (uint)0xFFFFFF, 26, 76)
+        float soonest = 0.0
+        for n : 0; n < HellfeatherIslandBoss.Count(phase); n++ {
+            bossMark : HellfeatherIslandBoss.Mark(phase, pos, aim, n)
+            if elapsed >= bossMark.Strike { continue }
+            if soonest == 0.0 { soonest = bossMark.Strike }
+            bool next = bossMark.Strike == soonest
+            float charge = Math.Clamp(elapsed / bossMark.Strike, 0.0, 1.0)
+            QuaxelGroundMark mark
+            mark.Radius = bossMark.Radius
+            mark.InnerRadius = bossMark.Inner
+            mark.Charge = charge
+            mark.HeightTolerance = 2.0
+            if bossMark.Line {
+                mark.Shape = QuaxelGroundMarkShape.Lane
+                mark.Flags = QuaxelGroundMarkFlags.Arrows
+                mark.Origin = bossMark.From - vec3(0.0, enemyRadius - 0.05, 0.0)
+                mark.End = bossMark.To - vec3(0.0, enemyRadius - 0.05, 0.0)
+            } else if bossMark.Inner > 0.0 {
+                mark.Shape = QuaxelGroundMarkShape.Ring
+                mark.Flags = QuaxelGroundMarkFlags.Pull
+                mark.Origin = bossMark.To - vec3(0.0, enemyRadius - 0.05, 0.0)
+            } else {
+                mark.Shape = QuaxelGroundMarkShape.Circle
+                mark.Flags = QuaxelGroundMarkFlags.Pull
+                mark.Origin = bossMark.To - vec3(0.0, enemyRadius - 0.05, 0.0)
+            }
+            Submit(mark, pal, charge * charge, next)
+        }
+    }
+
+    // Act II bosses: Swan Matriarch, Failed Loom, Sister Carmine (Warden).
+    EmitActTwoBoss(HellfeatherMove move, vec3 feet, int phase, float elapsed, int strikes, vec3 aim)
+    {
+        if phase != 1 { return }
+        if move == HellfeatherMove.Matriarch {
+            if elapsed >= 0.6 { return }
+            float charge = Math.Clamp(elapsed / 0.6, 0.0, 1.0)
+            pal : Palette((uint)0x5EC8F2, (uint)0x9BE4FF, (uint)0xFFFFFF, 28, 74)
+            QuaxelGroundMark mark
+            mark.Shape = QuaxelGroundMarkShape.Fan
+            mark.Flags = QuaxelGroundMarkFlags.Outward
+            mark.Origin = feet
+            mark.End = aim
+            mark.Radius = 6.5
+            mark.HalfAngle = 0.42
+            mark.Charge = charge
+            mark.HeightTolerance = 1.4
+            Submit(mark, pal, charge * charge, true)
+            return
+        }
+        if move == HellfeatherMove.Weave {
+            if elapsed >= 0.9 { return }
+            float charge = Math.Clamp(elapsed / 0.9, 0.0, 1.0)
+            pal : Palette((uint)0xE04E2A, (uint)0xFF8B58, (uint)0xFFF0C8, 30, 80)
+            QuaxelGroundMark mark
+            mark.Shape = QuaxelGroundMarkShape.Lane
+            mark.Flags = QuaxelGroundMarkFlags.Arrows
+            mark.Origin = feet
+            mark.End = feet + aim * 3.6
+            mark.Radius = 0.85
+            mark.Charge = charge
+            mark.HeightTolerance = 1.4
+            Submit(mark, pal, charge * charge, true)
+            return
+        }
+        if move == HellfeatherMove.Warden {
+            if elapsed >= 0.6 { return }
+            float charge = Math.Clamp(elapsed / 0.6, 0.0, 1.0)
+            pal : Palette((uint)0xD8263C, (uint)0xFF6B7E, (uint)0xFFE8EC, 30, 80)
+            bool bind = strikes % 3 == 2
+            QuaxelGroundMark mark
+            mark.Origin = feet
+            mark.Charge = charge
+            mark.HeightTolerance = 1.4
+            if bind {
+                mark.Shape = QuaxelGroundMarkShape.Lane
+                mark.Flags = QuaxelGroundMarkFlags.Arrows
+                mark.End = feet + aim * 7.0
+                mark.Radius = 0.36
+            } else {
+                mark.Shape = QuaxelGroundMarkShape.Fan
+                mark.Flags = QuaxelGroundMarkFlags.Outward
+                mark.End = aim
+                mark.Radius = 7.0
+                mark.HalfAngle = 0.38
+            }
+            Submit(mark, pal, charge * charge, true)
+        }
+    }
+
+    // Crossbow / Bolt aim line projected on the ground.
+    EmitBoltLine(vec3 feet, vec3 aim, float elapsed)
+    {
+        float charge = Math.Clamp(elapsed / 0.7, 0.0, 1.0)
+        pal : Palette((uint)0xE02018, (uint)0xFF5A4E, (uint)0xFFD6D0, 38, 86)
+        QuaxelGroundMark mark
+        mark.Shape = QuaxelGroundMarkShape.Lane
+        mark.Flags = QuaxelGroundMarkFlags.Arrows
+        mark.Origin = feet
+        mark.End = feet + aim * 12.0
+        mark.Radius = 0.14
+        mark.Charge = charge
+        mark.HeightTolerance = 1.4
+        Submit(mark, pal, charge, true)
+    }
+}

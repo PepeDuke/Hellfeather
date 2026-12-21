@@ -20,6 +20,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import act1  # noqa: E402
+import kit  # noqa: E402
 from kit import (BRASS, BURLAP, CANDLE, CLOTH_GREY, CLOTH_PALE, CLOTH_RED, FRAME, GLOW, GUANO, IRON, IVY,  # noqa: E402
                  MOSS, PAPER, PLASTER, RAVEN, SOOT, STONE, WATER, WOOD, WOOD_DARK, WOOD_LIT, Model, hash2,
                  compact, octagon_corners, octagon_distance, perch, pick, planks, shingles, stone_courses)
@@ -609,7 +610,7 @@ def build(name, preview, recipes=None):
     model = (recipes or RECIPES)[name]()
     xs, _, zs = np.nonzero(model.grid >= 0)
     (grid,), palette = compact([model.trimmed()])
-    act1.write(act1.ASSETS / f'{name}.qvox', palette, grid, [])
+    act1.write(act1.ASSETS / f'{name}.qvox', palette, grid, [], glow=kit.LAST_GLOW)
     # Building models carry only perch sockets; Ravens.dk lands its birds on
     # every socket a building has.
     sockets = perch_sockets(model, grid, int(xs.min()), int(zs.min()))
