@@ -421,7 +421,8 @@ HellfeatherSim
 }
 
 
-// Four stores along the road, each in plain rope, silver or gilt bindings.
+// Four stores along the road, each in plain rope, silver or gilt bindings,
+// and now and then a tithe strongbox somebody hid off the path.
 // The wraps and visible contents are built at the terrain pitch.
 HellfeatherSupplies
 #{
@@ -429,6 +430,8 @@ HellfeatherSupplies
     #int Offering = 1
     #int CableDrum = 2
     #int Bobbins = 3
+    // One model, with no tiers. It fits every zone the tithe is taken in.
+    #int Strongbox = 4
 
     int Theme(int zone)
     {
@@ -449,10 +452,25 @@ HellfeatherSupplies
         return 1 + random.Below(3)
     }
 
-    int Chance(int tier) { return tier == 2 ? 80 | (tier == 1 ? 45 | 18) }
+    // The share of stores that hold anything, and of those, gear.
+    int Chance(int tier) { return tier == 2 ? 100 | (tier == 1 ? 70 | 35) }
+    int GearChance(int tier) { return tier == 2 ? 50 | (tier == 1 ? 24 | 10) }
+
+    // The loot table of what a kind holds besides coins and gear.
+    string Stock(int kind)
+    {
+        if kind == Creel { return "Fen creel" }
+        if kind == Offering { return "Alms coffer" }
+        if kind == CableDrum { return "Mill drum" }
+        return "Loom tray"
+    }
+
+    // The share of clearings with a strongbox hidden in them.
+    #int StrongboxChance = 6
 
     #int Width = 14
-    #int Variants = 12
+    // Three tiers of the four stores, then the strongbox.
+    #int Variants = 13
 
     // The shafts sweep outwards from under the folded scarf. Two offset rows
     // of barbs leave a slit on the trailing edge instead of a solid spike.
@@ -535,6 +553,7 @@ HellfeatherSupplies
         if kind == Creel { WeaveCreel(world, volume, tier, binding) }
         else if kind == Offering { AlmsCoffer(world, volume, tier) }
         else if kind == CableDrum { MillReel(world, volume, tier, binding) }
+        else if kind == Strongbox { TitheStrongbox(world, volume) }
         else { LoomTray(world, volume, tier, binding) }
         return volume
     }
@@ -614,6 +633,34 @@ HellfeatherTerrain : QuaxelTerrain
             int placed = PlaceOffers(site.Index, offers)
             if offering && placed > 0 { coffers += PlacementPosition((int)Placements.Len - 1) }
         }
+        PlaceStrongboxes()
+    }
+
+    // After every store, on rolls of its own, so none of them moves. It lies
+    // towards the edge of a clearing, off the road.
+    -PlaceStrongboxes()
+    {
+        for site : Layout.Sites {
+            if HellfeatherSupplies.Theme(site.Module) < 0 || site.Index == SpawnSiteIndex || IsThroneSite(site) { continue }
+            if Realm == HellfeatherRealm.Undercroft && site.Index == DeepestSite() { continue }
+            QuaxelRandom random
+            random.Begin(site.Seed ^ (uint)0x1B7E4D29)
+            if random.Below(100) >= HellfeatherSupplies.StrongboxChance { continue }
+            int turn = random.Below(2)
+            int model = Valley.Props.Supplies[turn * HellfeatherSupplies.Variants + HellfeatherSupplies.Strongbox * 3]
+            if model < 0 { continue }
+            QuaxelTerrainPlacer offers()
+            for n : 0...23 {
+                float angle = random.Range(0.0, 6.2831853)
+                float distance = random.Range(site.Radius * 0.6, site.Radius - 1.0)
+                float x = Math.Cos(angle) * distance
+                float z = Math.Sin(angle) * distance
+                if !ModuleGroundOpen(site, x, z, 1.1) { continue }
+                int width = HellfeatherSupplies.Width
+                offers.OfferProp(0, model, x, z, width / 4, width / 2, HellfeatherArt.FineVoxel)
+            }
+            PlaceOffers(site.Index, offers)
+        }
     }
 }
 
@@ -631,23 +678,25 @@ HellfeatherSim
             if index < 0 { continue }
             int tier = index % 3
             int kind = index / 3
+            int level = HellfeatherZoneNames.Level(Terrain.Layout.Sites[Terrain.Placements[p].Site].Module)
             QuaxelRandom rolls = Authority.LendRolls()
-            bool found = rolls.Below(100) < HellfeatherSupplies.Chance(tier)
-            int reward = rolls.Below(100)
-            int amount = 2 + tier * 4 + rolls.Below(4 + tier * 3)
+            loot : Spawner.Table.RollSupplies(kind, tier, DropTable(), level, rolls)
             Authority.KeepRolls(rolls)
-            if !found { continue }
-            vec3 spot = DropSpotAround(Terrain.PlacementPosition(p))
+            vec3 center = Terrain.PlacementPosition(p)
             long before = Ground.Entries.Len
-            if reward < 45 { Ground.PlaceGold(world, amount, spot) }
-            else if kind == HellfeatherSupplies.Creel { Ground.PlaceFeathers(world, tier + 1, spot) }
-            else {
-                HellfeatherItems item = kind == HellfeatherSupplies.Offering ? HellfeatherItems.HealthPotion | HellfeatherItems.ManaPotion
-                if kind == HellfeatherSupplies.CableDrum { item = HellfeatherItems.BarbedArrows }
-                HellfeatherItemMods empty
-                Ground.PlaceWith(world, item, Authority.Seal(item, empty), spot)
+            for drop : loot.Drops {
+                vec3 spot = DropSpotAround(center)
+                if drop.Item == HellfeatherItems.Gold { Ground.PlaceGold(world, drop.Amount, spot) }
+                else if drop.Item == HellfeatherItems.BlackFeather { Ground.PlaceFeathers(world, drop.Amount, spot) }
+                else {
+                    // A party's find is sealed for whoever claims it.
+                    mods : InCoopInstance ? drop.Mods | Authority.Seal(drop.Item, drop.Mods)
+                    Ground.PlaceWith(world, drop.Item, mods, spot)
+                }
             }
-            if InCoopInstance && Ground.Entries.Len > before { Ground.Entries[before].IsPublicDrop = true }
+            if InCoopInstance {
+                for i : before; i < Ground.Entries.Len; i++ { Ground.Entries[i].IsPublicDrop = true }
+            }
         }
     }
 }

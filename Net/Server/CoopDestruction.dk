@@ -54,16 +54,15 @@ HellfeatherCoopRuns
         for i : (int)run.Game.Ground.Entries.Len - 1; i >= 0; i-- {
             HellfeatherGroundItem found = run.Game.Ground.Entries[i]
             if !found.IsPublicDrop { continue }
-            HellfeatherCoopDrop drop
-            drop.Active = true
-            drop.DropId = run.NextDropId
-            run.NextDropId++
+            // Gear keeps its rarity, with mods from a seed the clients share.
+            HellfeatherLootDrop rolled
+            rolled.Item = found.Item
+            rolled.Mods = found.Mods
+            rolled.Amount = Math.Max(found.Amount, found.Mods.Amount())
+            rolled.Plain = HellfeatherItemMods.GroupOf(found.Item) == HellfeatherModGroup.None
+            HellfeatherCoopDrop drop = run.RolledGroundDrop(rolled)
             drop.IsPublic = true
-            drop.Item = found.Item
-            drop.Mods = found.Mods
-            drop.Amount = Math.Max(found.Amount, found.Mods.Amount())
             if found.Item == HellfeatherItems.BlackFeather { drop.Mods.Stack = drop.Amount }
-            drop.Plain = true
             drop.Position = found.Position
             drop.SpawnSeconds = nowSec
             // The grant belongs to the instance until a member claims it.
@@ -109,9 +108,16 @@ T{
         T.IsTrue(slot >= 0)
         run :: runs.Runs[slot]
         int supply = -1
+        int kind = 0
         for p : 0; p < run.Game.Terrain.Placements.Len && supply < 0; p++ {
             for i : 0; i < run.Game.Terrain.Valley.Props.Supplies.Len; i++ {
-                if run.Game.Terrain.Placements[p].Volume == run.Game.Terrain.Valley.Props.Supplies[i] { supply = p }
+                // A plain store: at most one find, whatever it holds.
+                int index = i % HellfeatherSupplies.Variants
+                if index % 3 != 0 || index / 3 == HellfeatherSupplies.Strongbox { continue }
+                if run.Game.Terrain.Placements[p].Volume == run.Game.Terrain.Valley.Props.Supplies[i] {
+                    supply = p
+                    kind = index / 3
+                }
             }
         }
         T.IsTrue(supply >= 0)
@@ -129,12 +135,16 @@ T{
         int cz = run.Game.Terrain.ChunkCoordOf(at.Z)
         uint8 [] whole
         T.IsTrue(run.Game.Terrain.ExportChunkDelta(world, cx, cz, whole))
-        // Choose a stream known to yield an item at any tier.
-        for seed : 1; seed < 1000; seed++ {
+        // Choose a stream known to yield one enchanted piece, still sealed.
+        int level = HellfeatherZoneNames.Level(run.Game.Terrain.Layout.Sites[run.Game.Terrain.Placements[supply].Site].Module)
+        HellfeatherItems promised = HellfeatherItems.None
+        for seed : 1; seed < 20000 && promised == HellfeatherItems.None; seed++ {
             run.Game.Authority.SeedRolls((uint)seed)
             roll : run.Game.Authority.LendRolls()
-            if roll.Below(100) < 18 && roll.Below(100) >= 45 { break }
+            loot : run.Game.Spawner.Table.RollSupplies(kind, 0, run.Game.DropTable(), level, roll)
+            if loot.Drops.Len == 1 && loot.Drops[0].Mods.Rarity == HellfeatherRarity.Rare { promised = loot.Drops[0].Item }
         }
+        T.AreNotEqual(promised, HellfeatherItems.None)
         run.Game.CasterNetId = nets[0]
         QuaxelBreakRequest req
         req.Shape = QuaxelBreakShape.Sphere
@@ -150,6 +160,10 @@ T{
         HellfeatherCoopRuns.SendPartyBreaks(runs, run, world, server, ledger, 1.1)
         T.AreEqual(run.Drops.Len, (long)1)
         T.IsTrue(run.Drops[0].IsPublic)
+        T.AreEqual(run.Drops[0].Item, promised)
+        T.IsFalse(run.Drops[0].Plain)
+        T.AreEqual(run.Drops[0].Mods.Rarity, HellfeatherRarity.Rare)
+        T.IsTrue(run.Drops[0].Mods.Count >= 3 && run.Drops[0].Mods.Unidentified && run.Drops[0].Mods.Sealed == (uint)0)
         T.IsTrue(run.Drops[0].LedgerItemId.Hi != (uint64)0 || run.Drops[0].LedgerItemId.Lo != (uint64)0)
         T.AreEqual(run.Game.Ground.Entries.Len, (long)0)
         run.Members[0].Position = run.Drops[0].Position
@@ -190,6 +204,12 @@ T{
         T.AreEqual(drops, 2)
         T.IsTrue(HellfeatherCoopRuns.HandlePickup(runs, slot, clients[1], id, server, ledger, 1.4))
         T.IsFalse(HellfeatherCoopRuns.HandlePickup(runs, slot, clients[0], id, server, ledger, 1.5))
+        bool kept = false
+        bag : runs.Runs[slot].Members[1].Items.Snapshot()
+        for held : bag.Bag {
+            if held.Item == promised && held.Mods.Rarity == HellfeatherRarity.Rare && held.Mods.Sealed != (uint)0 { kept = true }
+        }
+        T.IsTrue(kept)
         // Restore the test fixture, then take the real melee and arrow paths.
         replay :: runs.Runs[slot]
         T.IsTrue(replay.Game.Terrain.ImportChunkDelta(world, cx, cz, whole))

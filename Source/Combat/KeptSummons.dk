@@ -1,0 +1,249 @@
+// Her summons between places. A trip, a save, and the way into and out of a
+// party's instance all take a living summon's body away and keep it as one of
+// these; it rises again beside her once she has ground to stand on.
+
+HellfeatherKeptSummon
+{
+    bool Crow
+    int Health
+    int MaxHealth
+    int SupportLife
+    int Damage
+    // A skeleton's own: what its corpse gave it.
+    int BonusFire
+    int BonusCold
+    int BonusLightning
+    int Look
+    float Speed
+    string SourceName = ""
+    string BuffTag = ""
+    // A crow's own: how often it was driven off, and the time left until it
+    // is back if it is away now.
+    int Flees
+    float ReturnTimer
+}
+
+HellfeatherKeptSummons
+#{
+    // More than any rune board can raise: what a broken save may bring.
+    #int Limit = 32
+
+    Copy(HellfeatherKeptSummon []& to, HellfeatherKeptSummon []& from)
+    {
+        to.Clear()
+        for each : from { to += each }
+    }
+
+    Write(QuaxelJsonWriter& out, HellfeatherKeptSummon kept)
+    {
+        out.BeginObject("")
+        out.Text("kind", (name)(kept.Crow ? "Crow" | "Skeleton"))
+        out.Int("health", kept.Health)
+        out.Int("maxHealth", kept.MaxHealth)
+        out.Int("supportLife", kept.SupportLife)
+        out.Int("damage", kept.Damage)
+        if kept.Crow {
+            out.Int("flees", kept.Flees)
+            out.Int("returnMs", (int)(kept.ReturnTimer * 1000.0))
+        } else {
+            out.Int("fire", kept.BonusFire)
+            out.Int("cold", kept.BonusCold)
+            out.Int("lightning", kept.BonusLightning)
+            out.Int("look", kept.Look)
+            out.Int("speedMm", (int)Math.Round(kept.Speed * 1000.0))
+            out.Text("source", (name)kept.SourceName)
+            out.Text("buff", (name)kept.BuffTag)
+        }
+        out.EndObject()
+    }
+
+    // False for an entry that is no living summon.
+    bool Read(QuaxelJson& json, int node, HellfeatherKeptSummon& kept)
+    {
+        if !json.IsObject(node) { return false }
+        string kind = (string)json.Text(node, "kind")
+        kept.Crow = kind == "Crow"
+        if !kept.Crow && kind != "Skeleton" { return false }
+        kept.MaxHealth = Math.Max(1, json.Int(node, "maxHealth", 1))
+        kept.Health = Math.Min(kept.MaxHealth, json.Int(node, "health", 0))
+        kept.SupportLife = Math.Clamp(json.Int(node, "supportLife", 0), 0, kept.MaxHealth)
+        kept.Damage = Math.Max(1, json.Int(node, "damage", 1))
+        kept.Flees = Math.Max(0, json.Int(node, "flees", 0))
+        kept.ReturnTimer = (float)Math.Max(0, json.Int(node, "returnMs", 0)) / 1000.0
+        kept.BonusFire = Math.Max(0, json.Int(node, "fire", 0))
+        kept.BonusCold = Math.Max(0, json.Int(node, "cold", 0))
+        kept.BonusLightning = Math.Max(0, json.Int(node, "lightning", 0))
+        kept.Look = Math.Clamp(json.Int(node, "look", 0), 0, 7)
+        kept.Speed = (float)Math.Clamp(json.Int(node, "speedMm", 3000), 1000, 8000) / 1000.0
+        kept.SourceName = (string)json.Text(node, "source")
+        kept.BuffTag = (string)json.Text(node, "buff")
+        return kept.Health > 0 || (kept.Crow && kept.ReturnTimer > 0.0)
+    }
+}
+
+HellfeatherSim
+{
+    // Her summons on their way: loaded or travelling, not yet beside her.
+    // Offline and in her own area only; a party's members keep their own.
+    HellfeatherKeptSummon [] SavedSummons
+
+    // Adds one caster's living summons to a list, leaving them where they are.
+    NoteSummons(uint32 ownerNetId, HellfeatherKeptSummon []& list)
+    {
+        for skel : Skeletons {
+            if skel.OwnerNetId != ownerNetId || skel.Health <= 0 { continue }
+            HellfeatherKeptSummon kept
+            kept.Health = skel.Health
+            kept.MaxHealth = skel.MaxHealth
+            kept.SupportLife = skel.SupportLife
+            kept.Damage = skel.Damage
+            kept.BonusFire = skel.BonusFire
+            kept.BonusCold = skel.BonusCold
+            kept.BonusLightning = skel.BonusLightning
+            kept.Look = skel.Look
+            kept.Speed = skel.Speed
+            kept.SourceName = skel.SourceName
+            kept.BuffTag = skel.BuffTag
+            list += kept
+        }
+        for crow : Crows {
+            if crow.OwnerNetId != ownerNetId || (crow.Health <= 0 && !crow.Retreating) { continue }
+            HellfeatherKeptSummon kept
+            kept.Crow = true
+            kept.Health = Math.Max(0, crow.Health)
+            kept.MaxHealth = crow.MaxHealth
+            kept.SupportLife = crow.SupportLife
+            kept.Damage = crow.Damage
+            kept.Flees = crow.Flees
+            // Never nothing while it is away, or it would be read as dead.
+            if crow.Retreating { kept.ReturnTimer = Math.Max(0.01, crow.ReturnTimer) }
+            list += kept
+        }
+    }
+
+    // Before a trip lets every body of the old level go: hers come along.
+    // Her client keeps none, as the server's frames show them on arrival.
+    -PackSummons()
+    {
+        if MirrorsEnemies() || PlayerHealth <= 0 { return }
+        HellfeatherKeptSummon [] list
+        for each : SavedSummons { list += each }
+        NoteSummons(CasterNetId, list)
+        SavedSummons.Clear()
+        for each : list { SavedSummons += each }
+    }
+
+    // Once she stands somewhere: the ones that came along rise beside her.
+    -SettleSummons(QuaxelWorld& world)
+    {
+        if SavedSummons.Len == 0 || TripPending || PlayerHealth <= 0 { return }
+        HellfeatherKeptSummon [] list
+        for each : SavedSummons { list += each }
+        SavedSummons.Clear()
+        if !MirrorsEnemies() { RaiseKept(world, list) }
+    }
+
+    // Raises kept summons around her for the current caster, as they were.
+    RaiseKept(QuaxelWorld& world, HellfeatherKeptSummon []& list)
+    {
+        int skeletons = 0
+        int crows = 0
+        for kept : list {
+            if kept.Crow {
+                RaiseKeptCrow(world, kept, (float)crows * 2.0943951)
+                crows++
+            } else {
+                // The spot it follows her at (StepSkeletons).
+                RaiseKeptSkeleton(world, kept, (float)skeletons * 1.4 + 0.8)
+                skeletons++
+            }
+        }
+    }
+
+    -RaiseKeptSkeleton(QuaxelWorld& world, HellfeatherKeptSummon kept, float angle)
+    {
+        vec3 player = PlayerPlace.Position
+        float radius = HellfeatherSkeletonLooks.Radius(kept.Look)
+        vec3 at = player + vec3(Math.Cos(angle) * 2.1, 0.0, Math.Sin(angle) * 2.1)
+        // Against a wall, or in a small room, it starts where she stands.
+        if Terrain.CircleBlocked(at.X, at.Z, radius) { at = player }
+        HellfeatherSkeleton skel
+        int node = 0
+        int visual = 0
+        skel.Body = MakeSkeletonBody(world, StandingAt(at.X, at.Z, radius), kept.Look, node, visual)
+        skel.Node = node
+        skel.VisualNode = visual
+        skel.Health = kept.Health
+        skel.MaxHealth = kept.MaxHealth
+        skel.SupportLife = kept.SupportLife
+        skel.Damage = kept.Damage
+        skel.BonusFire = kept.BonusFire
+        skel.BonusCold = kept.BonusCold
+        skel.BonusLightning = kept.BonusLightning
+        skel.Speed = kept.Speed
+        skel.Radius = radius
+        skel.SourceName = kept.SourceName
+        skel.BuffTag = kept.BuffTag
+        skel.Look = kept.Look
+        skel.IsUnique = HellfeatherSkeletonLooks.Unique(kept.Look)
+        skel.IsBird = HellfeatherSkeletonLooks.Bird(kept.Look)
+        skel.IsBeast = HellfeatherSkeletonLooks.Beast(kept.Look)
+        skel.Reach = HellfeatherSkeletonLooks.Reach(kept.Look)
+        skel.OwnerNetId = CasterNetId
+        skel.NetId = NextBodyNetId
+        NextBodyNetId++
+        Skeletons += skel
+    }
+
+    -RaiseKeptCrow(QuaxelWorld& world, HellfeatherKeptSummon kept, float angle)
+    {
+        vec3 player = PlayerPlace.Position
+        bool away = kept.ReturnTimer > 0.0
+        // One that was driven off is still high up, on its way back.
+        float height = away ? 9.0 | 1.85
+        vec3 at = vec3(player.X + Math.Cos(angle) * 1.4, Terrain.GroundY(player.X, player.Z) + height, player.Z + Math.Sin(angle) * 1.4)
+        HellfeatherCrow crow
+        int node = 0
+        int visual = 0
+        crow.Body = MakeCrowBody(world, at, angle, node, visual)
+        crow.Node = node
+        crow.VisualNode = visual
+        crow.Position = at
+        crow.Health = kept.Health
+        crow.MaxHealth = kept.MaxHealth
+        crow.SupportLife = kept.SupportLife
+        crow.Damage = kept.Damage
+        crow.Flees = kept.Flees
+        crow.Retreating = away
+        crow.ReturnTimer = kept.ReturnTimer
+        crow.OrbitAngle = angle
+        crow.AttackCooldown = 0.6
+        crow.Target = -1
+        crow.ExitDir = vec3(Math.Cos(angle), 0.0, Math.Sin(angle))
+        crow.OwnerNetId = CasterNetId
+        crow.NetId = NextBodyNetId
+        NextBodyNetId++
+        Crows += crow
+    }
+
+    -WriteSummons(QuaxelJsonWriter& out)
+    {
+        HellfeatherKeptSummon [] list
+        for each : SavedSummons { list += each }
+        // The fallen lose theirs as they rise, so none are saved.
+        if PlayerHealth > 0 && !MirrorsEnemies() { NoteSummons(CasterNetId, list) }
+        out.BeginArray("summons")
+        for each : list { HellfeatherKeptSummons.Write(out, each) }
+        out.EndArray()
+    }
+
+    // An old save has none.
+    -LoadSummons(QuaxelJson& json)
+    {
+        SavedSummons.Clear()
+        for entry : json.First(json.Find(0, "summons")); entry >= 0; entry = json.Next(entry) {
+            HellfeatherKeptSummon kept
+            if SavedSummons.Len < HellfeatherKeptSummons.Limit && HellfeatherKeptSummons.Read(json, entry, kept) { SavedSummons += kept }
+        }
+    }
+}

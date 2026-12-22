@@ -170,4 +170,111 @@ T{
         T.AreEqual(runs.ScheduledEffectsSent, 1)
         HellfeatherCoopRuns.RemoveMemberWithServer(runs, world, clients[1], ledger, server)
     }
+
+    // Alone online, over a trip, into a party's instance and back, and after
+    // leaving the game: always the same skeleton and crow, never twice.
+    SummonsFollowHerOnlineIntoAPartyAndHome()
+    {
+        QuaxelWorld world()
+        QuaxelModelLibrary* library()
+        world.Library = library
+        HellfeatherSim shared()
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(world))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(world, shared)
+        QuaxelLedgerService ledger
+        HellfeatherQuestService quests
+        T.IsTrue(quests.Start(shared, ledger))
+        QuaxelNetServer server
+        QuaxelPacketOutbox outbox
+        HellfeatherAreaRuns areas
+        HellfeatherCoopRuns runs
+        uint32 [] clients = {(uint32)61, (uint32)62}
+        uint64 [] chars = {(uint64)961, (uint64)962}
+        uint32 [] nets = {(uint32)76011, (uint32)76022}
+        string [] nicks = {"Keeper", "Hunter"}
+        for i : 0; i < 2; i++ { T.AreEqual(HellfeatherAreaRuns.OpenAs(areas, world, tpl, clients[i], chars[i], nicks[i], ledger), i) }
+        EnemyController corpse
+        corpse.Awake = true
+        corpse.Health = 0
+        corpse.Place.Position = areas.Runs[0].Game.PlayerPlace.Position
+        int dead = (int)areas.Runs[0].Game.Enemies.Len
+        areas.Runs[0].Game.Enemies += ::corpse
+        areas.Runs[0].Game.RaiseForTest(world, dead)
+        areas.Runs[0].Game.SummonCrowForTest(world)
+        T.AreEqual(areas.Runs[0].Game.Skeletons.Len, (long)1)
+        areas.Runs[0].Game.Skeletons[0].Health = 19
+        areas.Runs[0].Game.Crows[0].Health = 11
+
+        // A trip whose ground is built over steps, saved halfway.
+        areas.Runs[0].Game.DeferTripGround = true
+        T.IsTrue(areas.Runs[0].Game.TravelTo(world, HellfeatherRealm.OrrasCrossing, HellfeatherRealm.CrossingCenter(), false))
+        areas.Runs[0].Game.DeferTripGround = false
+        T.IsTrue(areas.Runs[0].Game.TripPending)
+        T.AreEqual(areas.Runs[0].Game.Skeletons.Len, (long)0)
+        T.IsTrue(HellfeatherAreaRuns.SaveSlot(areas, 0, ledger))
+        int realm = -1
+        vec3 landed
+        int ticks = 0
+        int result = HellfeatherAreaRuns.Travelling
+        while result == HellfeatherAreaRuns.Travelling && ticks < 100000 {
+            result = HellfeatherAreaRuns.StepTravel(areas, world, 0, realm, landed)
+            ticks++
+        }
+        T.AreEqual(result, HellfeatherAreaRuns.Arrived)
+        QuaxelPlayerCommand still
+        HellfeatherAreaRuns.Step(areas, world, 0, landed, still, ledger)
+        T.AreEqual(areas.Runs[0].Game.Skeletons.Len, (long)1)
+        T.AreEqual(areas.Runs[0].Game.Skeletons[0].Health, 19)
+        T.AreEqual(areas.Runs[0].Game.Crows.Len, (long)1)
+        T.AreEqual(areas.Runs[0].Game.Crows[0].Health, 11)
+
+        // Her client's copy of the record has none: the frames show them.
+        uint8 [] toClient
+        T.IsTrue(areas.Runs[0].Game.WriteRecordForClient(toClient))
+        HellfeatherSim client()
+        T.IsTrue(client.LoadRecord(toClient))
+        T.AreEqual(client.SavedSummons.Len, (long)0)
+
+        QuaxelHubParty party
+        party.MemberCount = 2
+        party.ActNumber = (uint32)1
+        QuaxelInstanceHandoff handoff
+        handoff.InstanceId = (uint64)961
+        handoff.PartyId = (uint32)1
+        handoff.AreaId = (uint32)1
+        int slot = HellfeatherCoopRuns.OpenFromAreas(runs, areas, world, tpl, handoff, party, clients, chars, nets, nicks, ledger, 1.0)
+        T.AreEqual(slot, 0)
+        // Saved before the first step, they wait in her record.
+        HellfeatherCoopRuns.SaveAll(runs, ledger)
+        for i : 0; i < 2; i++ {
+            server.BeginTick()
+            HellfeatherCoopRuns.StepTick(runs, slot, world, (float)Quaxel.FixedDeltaSeconds(), false, server, ledger, 1.1, outbox)
+        }
+        T.AreEqual(runs.Runs[slot].Game.Skeletons.Len, (long)1)
+        T.AreEqual(runs.Runs[slot].Game.Crows.Len, (long)1)
+        T.AreEqual(runs.Runs[slot].Game.Skeletons[0].OwnerNetId, nets[0])
+        T.AreEqual(runs.Runs[slot].Game.Crows[0].OwnerNetId, nets[0])
+        T.AreEqual(runs.Runs[slot].Game.Skeletons[0].Health, 19)
+        runs.Runs[slot].Game.Skeletons[0].Health = 17
+
+        int area = HellfeatherCoopRuns.ResumeSolo(runs, areas, world, tpl, clients[0], ledger, server)
+        T.IsTrue(area >= 0)
+        T.AreEqual(runs.Runs[slot].Game.Skeletons.Len + runs.Runs[slot].Game.Crows.Len, (long)0)
+        HellfeatherAreaRuns.Step(areas, world, area, areas.Runs[area].Game.PlayerPlace.Position, still, ledger)
+        T.AreEqual(areas.Runs[area].Game.Skeletons.Len, (long)1)
+        T.AreEqual(areas.Runs[area].Game.Skeletons[0].Health, 17)
+        T.AreEqual(areas.Runs[area].Game.Skeletons[0].OwnerNetId, (uint32)0)
+        T.AreEqual(areas.Runs[area].Game.Crows.Len, (long)1)
+        T.IsTrue(HellfeatherAreaRuns.SaveSlot(areas, area, ledger))
+        uint8 [] record
+        uint64 version = (uint64)0
+        T.IsTrue(ledger.ReadRecord(chars[0], record, version))
+        HellfeatherSim after()
+        T.IsTrue(after.LoadRecord(record))
+        T.AreEqual(after.SavedSummons.Len, (long)2)
+        HellfeatherCoopRuns.RemoveMemberWithServer(runs, world, clients[1], ledger, server)
+    }
 }

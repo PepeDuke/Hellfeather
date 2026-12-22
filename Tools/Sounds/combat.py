@@ -1,8 +1,10 @@
 """Generate Wren's attacks (mono PCM, deterministic 44.1 kHz).
 Run python Tools/Sounds/combat.py. Reuses Hellfeather's own sound library.
 """
+import numpy as np
+
 from mardra import Cue, ROOT, sample
-from swing import slice_burst, swish, thump, write
+from swing import RATE, slice_burst, swish, thump, write
 
 
 def bake(filename, cue):
@@ -71,17 +73,33 @@ def missiles():
             c.put(0, sample('bow_shot', 1.08, .35), .94)
             accent(c, kind, .018)
             bake(kind + '_arrow_loose', c)
-    for i, kind in enumerate(('fire', 'bone')):
-        c = Cue(.43, 1112 + i)
-        c.put(0, swish(c.rng, .34, .18, 296, 1316 if i else 864, 178, 2, .062), .86)
-        c.bell(.015, 455 if i else 669, .26, .08)
-        accent(c, kind, .022)
-        bake(kind + '_wand', c)
-        c = Cue(.34, 1143 + i)
-        c.put(0, thump(c.rng, .29, 206, 75, .052), .73)
-        accent(c, kind, .007)
-        c.splinters(.015, .18, 12, .14)
-        bake(kind + '_wand_hit', c)
+
+
+def ice(name, speed, seconds, decay):
+    """A generated take of cracking ice, from its first transient, dying off fast."""
+    x = sample('../../Tools/Sounds/IceSources/' + name, speed, seconds + .1)
+    start = np.argmax(abs(x) > .1 * abs(x).max())
+    x = x[start:start + round(seconds * RATE)]
+    return x * np.exp(-np.arange(len(x)) / RATE / decay)
+
+
+def ice_wand():
+    # The bone wands' Bone Shard. The fire wands' two sounds are finished
+    # takes in Assets/Sounds, not baked here.
+    # Cast: a glassy crack on the first sample, then a thin cold rush.
+    c = Cue(.42, 1113)
+    c.put(0, ice('cast_1', .72, .36, .1), 1, .0004, .06)
+    c.put(.012, ice('cast_2', .6, .34, .07), .5, .0004, .06)
+    c.put(0, swish(c.rng, .24, .035, 1500, 4200, 1300, 1.6, .045), .34, .001, .05)
+    c.bell(.004, 2646, .13, .04)
+    bake('bone_wand', c)
+    # Hit: the shard bursts, a small knock gives it weight, chips scatter.
+    c = Cue(.46, 1144)
+    c.put(0, ice('hit_1', .74, .4, .16), 1, .0003, .06)
+    c.put(.02, ice('hit_2', .62, .4, .12), .5, .0003, .06)
+    c.put(0, thump(c.rng, .12, 420, 150, .022), .3, .0005)
+    c.splinters(.03, .22, 14, .22)
+    bake('bone_wand_hit', c)
 
 
 def finishers():
@@ -139,5 +157,6 @@ def waypoint():
 if __name__ == '__main__':
     swings()
     missiles()
+    ice_wand()
     finishers()
     waypoint()

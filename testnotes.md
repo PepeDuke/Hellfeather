@@ -20,14 +20,14 @@ as
 [x] in BR when you open shoot aka wings you should fall slower
 [x] bug: i play BR i assume this aldo true if i dies the attached light source to the player character is gone
 [x] pick up item flit does not happen on online solo mode
-[] the ice want basic attack sound also bad needs to be more sharp and icye
-[] online solo bug: cuffmen crosbowman has massibe arrow like wtf
-[] moth should physicly give you the ring as reward - qust item.
-[] summons should be saved with you character sand should travel with you
-[] why the breakable objects with reward in the online play/solo drop only arrows thay should have better loot table and drop unilty and sometimes items as well, we can aslo more rare destortibles that spawn better loot.
+[x] the ice want basic attack sound also bad needs to be more sharp and icye
+[x] online solo bug: cuffmen crosbowman has massibe arrow like wtf
+[x] moth should physicly give you the ring as reward - qust item.
+[x] summons should be saved with you character sand should travel with you
+[x] why the breakable objects with reward in the online play/solo drop only arrows thay should have better loot table and drop unilty and sometimes items as well, we can aslo more rare destortibles that spawn better loot.
 [x] bug? alt + A or D makes the windows error sounds
-[] make the base music and sound slider start at 50%
-[] online solor play teleport to act 2 does not work i'm in fuckin void, also when i want to main manu after that i got crash rendering failed in console, it is not live server so there should be log
+[x] make the base music and sound slider start at 50%
+[x] online solor play teleport to act 2 does not work i'm in fuckin void, also when i want to main manu after that i got crash rendering failed in console, it is not live server so there should be log
 
 maybe add to engine inspection tool for assets maybe website based inspection tool, for now no edit, just inspect, like models inpection and sound effect inspection, animation inspection. we want to be able to start it from CLI and it should hook direclty to Quaxel engine loading in so no indirect loading so the way engine loades it in and we get it from the engine to no have any disparity, this will force us also to keep track of the assets we are using witch it aslo good.
 
