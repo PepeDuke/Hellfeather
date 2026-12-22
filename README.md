@@ -241,6 +241,54 @@ Cyan spheres mark fine probe centers and orange spheres mark coarse probe center
 | `--ddgi-uniform` | Enables DDGI and selects update candidates uniformly across resident probes. Both schedulers trace up to 4,096 rays per frame and skip duplicate probe selections. |
 | `--no-ddgi` | Explicitly selects the default ambient lighting. |
 
+## Rendering and two-player benchmarks
+
+Build the release targets from the Hellfeather root. The web build needs the Emscripten environment.
+Run one workload at a time on an otherwise idle machine.
+
+```powershell
+./build.ps1 -Platform windows -Profile release
+./build.ps1 -Platform web -Profile release
+../Duck/duck.cmd build Hellfeather.Server.dkp --profile release
+python Tests/render_benchmark.py --repeat 3 --logs .duck/baseline
+python Tests/coop_udp.py --benchmark
+python Tests/pair_latency.py
+```
+
+The rendering runner uses a hidden Windows window and a fresh local Chrome profile in turn.
+Use `--platform windows` or `--platform web` and `--scenes dense combat` to narrow a run.
+Each JSON line gives frame count, FPS, displacement, mean and P95 wall and GPU milliseconds,
+and mean GPU time per pass. Compare repeated runs of the same backend and scene at 1920x1080.
+Vulkan measures the command buffer. WebGPU sums timestamped passes, excluding gaps and copies.
+Without timestamp queries the browser still reports wall times and returns null for GPU time.
+The browser has no Windows thread-time counter. The runner requests uncapped presentation.
+On localhost a single scene also works with `?uncapped&arg=--benchmark-scene&arg=dense`.
+
+| --benchmark-scene | Workload after warmup |
+| --- | --- |
+| walk | Original Ravenford walk |
+| dense | Same walk through 80 additional render-only trees |
+| lights | Same walk with the existing 12 shadow-casting test lights |
+| combat | Four RoadDrakes and stationary fireball casts requested at steps 1, 41 and 81 |
+| landscape | Walk with 2.5 times the camera extent, keeping normal terrain streaming |
+
+The co-op benchmark reuses the 300-step encrypted UDP test with two real clients, enemies,
+hits and shared loot. The isolated server uses temporary accounts and a fresh ledger.
+`--benchmark-pair` on the server buffers up to 36,000 tick durations in microseconds
+and prints them at shutdown. Only ticks ending with two connected peers count. This includes
+login and world entry, and excludes time sleeping between ticks. The JSON reports mean, P95,
+maximum, number over the 60 Hz budget, actor frames and client counters. A failing smoke
+check still exits nonzero. Use `--profile debug` to diagnose a debug build.
+
+The local latency test also reports server tick times for the waypoint round trip.
+The latency test sends two clients to Orra's Crossing, moves them apart, then checks ten
+one-second samples against each other's positions. It reports client-observed RTT and loss
+(rounded to whole milliseconds and percent), plus correction deltas. For staging use
+`python Tests/pair_latency.py --staging testuser.env second-test-user.env` with two different
+existing staging accounts whose first characters are in Ravenford. This uses the configured
+online host on UDP 7778 and returns both characters to Ravenford. It neither restarts the
+service nor measures its internal tick time. Use the isolated co-op run for server timing.
+
 ## Ravenford walking benchmark
 
 From the repository root, build and run the Windows release executable.

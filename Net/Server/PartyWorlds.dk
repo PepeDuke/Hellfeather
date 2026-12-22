@@ -1,0 +1,522 @@
+// Groupmates in the same place share one world, in any act, without a launch.
+// The world one of them (the host) already stands in becomes the group's: a
+// co-op instance is built around them over some ticks, takes over the level's
+// enemies as they are, and then the host and whoever is there too step into
+// it. After that a member who arrives, or asks to join a groupmate from
+// anywhere, is added to the running instance. A trip out of an instance goes
+// through the member's own area again, so every waypoint, door and road works
+// as it does alone, and the group meets again wherever two of them arrive.
+//
+// Homes and other rooms, Orra's Crossing (shared by everyone already) and
+// Battle Royale are left as they are.
+
+HellfeatherCoopRun
+{
+    // Being built around HostClient for OpeningParty; not Active before.
+    bool Opening
+    uint32 HostClient
+    double OpeningUntil
+}
+
+HellfeatherCoopMember
+{
+    // Seconds left in which nothing hurts someone still looking at the
+    // loading screen of the world they just stepped into.
+    float Safe
+}
+
+HellfeatherAreaRuns
+#{
+    // A trip the server chose for her, built and answered like her own.
+    bool BeginTravelTo(HellfeatherAreaRuns& areas, QuaxelWorld& sharedWorld, int slot, HellfeatherRealm realm, vec3 arrival, bool down)
+    {
+        if !IsActive(areas, slot) { return false }
+        run :: areas.Runs[slot]
+        bool begun = run.Game.PuppetTravelTo(sharedWorld, realm, arrival, down)
+        if begun {
+            run.CrossingWaypoint = realm == HellfeatherRealm.OrrasCrossing
+            run.Pushes.Reset()
+            run.Game.PuppetPushes.Clear()
+        }
+        areas.Runs[slot] :: run
+        return begun
+    }
+}
+
+HellfeatherCoopRuns
+#{
+    #float SafeSeconds = 4.0
+    #double OpeningSeconds = 20.0
+
+    // Starts building a shared world around a player in their own area. Its
+    // slot, or -1.
+    int BeginOpening(HellfeatherCoopRuns& runs, HellfeatherAreaRuns& areas, QuaxelWorld& world, HellfeatherServerTemplate& tpl, int area, uint32 party, uint64 instanceId, QuaxelLedgerService& ledger, double nowSec)
+    {
+        if !HellfeatherAreaRuns.IsActive(areas, area) { return -1 }
+        HellfeatherRealm realm = areas.Runs[area].Game.Terrain.Realm
+        vec3 at = areas.Runs[area].Game.PlayerPlace.Position
+        HellfeatherCoopRun run
+        if !PrepareInstance(run, world, tpl, instanceId, party, (uint32)0, nowSec) { return -1 }
+        HellfeatherQuestBook.ApplyLedgerToSim(ledger, areas.Runs[area].CharacterId, run.Game)
+        run.Active = false
+        if !run.Game.PuppetTravelTo(world, realm, at, false) { return -1 }
+        run.Realm = realm.Value
+        run.ActNumber = HellfeatherRealm.IsActTwo(realm) ? (uint32)2 | (uint32)1
+        run.Opening = true
+        run.HostClient = areas.Runs[area].ClientId
+        run.OpeningUntil = nowSec + OpeningSeconds
+        int slot = ClaimSlot(runs)
+        runs.Runs[slot] :: run
+        return slot
+    }
+
+    // One tick of building it. True once the host stands in it.
+    bool StepOpening(HellfeatherCoopRuns& runs, HellfeatherAreaRuns& areas, QuaxelWorld& world, int slot, uint32 netId, bool hostFree, QuaxelLedgerService& ledger, double nowSec)
+    {
+        run :: runs.Runs[slot]
+        int area = HellfeatherAreaRuns.Find(areas, run.HostClient)
+        bool ok = hostFree && nowSec < run.OpeningUntil && CanShare(areas, area) && HellfeatherAreaRuns.RealmAt(areas, area) == run.Realm
+        if ok && run.Game.TripPending { ok = run.Game.StepTripFor(world, HellfeatherTravelCodec.StepSeconds) }
+        if ok && run.Game.TripPending {
+            runs.Runs[slot] :: run
+            return false
+        }
+        HellfeatherCoopMember host
+        if ok { ok = TakeFromArea(host, areas, world, area, netId, ledger) }
+        if !ok {
+            HellfeatherCoopRun empty
+            runs.Runs[slot] :: empty
+            return false
+        }
+        prior :: areas.Runs[area]
+        host.Position = prior.Game.PlayerPlace.Position
+        prior.Game.HandOverLevel(world, run.Game)
+        // What lay on the ground is still the host's to pick up.
+        for entry : prior.Game.Ground.Entries {
+            HellfeatherCoopDrop drop
+            drop.Active = true
+            drop.DropId = run.NextDropId
+            run.NextDropId++
+            drop.OwnerCharacterId = host.CharacterId
+            drop.Item = entry.Item
+            drop.Mods = entry.Mods
+            drop.Amount = Math.Max(1, entry.Amount)
+            drop.Position = entry.Position
+            drop.SpawnSeconds = nowSec
+            // The wire rolls mods from a seed; this item's came another way.
+            if drop.Mods.Rarity == HellfeatherRarity.Common { drop.Plain = true }
+            run.Drops += drop
+        }
+        areas.Runs[area] :: prior
+        HellfeatherAreaRuns.ReleaseSavedSlot(areas, area)
+        run.Members += ::host
+        run.Game.QuestSignals.Clear()
+        run.Opening = false
+        run.Active = true
+        run.StartSeconds = nowSec
+        InitEnemyTracking(run)
+        runs.Runs[slot] :: run
+        return true
+    }
+
+    // Adds a player from their own area to a running instance, at a place.
+    bool AddMember(HellfeatherCoopRuns& runs, HellfeatherAreaRuns& areas, QuaxelWorld& world, int slot, uint32 clientId, uint32 netId, vec3 at, QuaxelLedgerService& ledger)
+    {
+        if !HasRoom(runs, slot) || FindSlotByClient(runs, clientId) >= 0 { return false }
+        int area = HellfeatherAreaRuns.Find(areas, clientId)
+        HellfeatherCoopMember m
+        if !CanLeaveArea(areas, area) || !TakeFromArea(m, areas, world, area, netId, ledger) { return false }
+        HellfeatherAreaRuns.ReleaseSavedSlot(areas, area)
+        run :: runs.Runs[slot]
+        m.Position = at
+        int seat = -1
+        for i : 0; i < run.Members.Len; i++ { if !run.Members[i].Active && seat < 0 { seat = (int)i } }
+        if seat >= 0 { run.Members[seat] :: m }
+        else { run.Members += ::m }
+        RescaleEnemies(run)
+        runs.Runs[slot] :: run
+        return true
+    }
+
+    bool HasRoom(HellfeatherCoopRuns& runs, int slot)
+    {
+        return IsActive(runs, slot) && !runs.Runs[slot].Game.Royale.Active && MemberCountAt(runs, slot) < MaxPartyMembers
+    }
+
+    // A place beside a member, on open ground.
+    vec3 Beside(HellfeatherCoopRuns& runs, int slot, uint32 clientId)
+    {
+        vec3 there = MemberLandingPosition(runs, slot, clientId)
+        float radius = runs.Runs[slot].Game.PlayerRadius()
+        for turn : 0; turn < 8; turn++ {
+            float angle = (float)turn * 0.78539816
+            float x = there.X + Math.Cos(angle) * 1.3
+            float z = there.Z + Math.Sin(angle) * 1.3
+            if runs.Runs[slot].Game.Terrain.CircleBlocked(x, z, radius + 0.1) { continue }
+            float ground = runs.Runs[slot].Game.Terrain.GroundY(x, z)
+            if Math.Abs(ground + radius - there.Y) > 0.8 { continue }
+            return vec3(x, ground + radius, z)
+        }
+        return there
+    }
+
+    // Whether someone can go from their own area into a shared world now: not
+    // fallen, on a trip, or watching a scene.
+    bool CanLeaveArea(HellfeatherAreaRuns& areas, int area)
+    {
+        if !HellfeatherAreaRuns.IsActive(areas, area) { return false }
+        return !areas.Runs[area].Game.TripPending && areas.Runs[area].Game.PlayerHealth > 0 && areas.Runs[area].Game.ServerScene == HellfeatherCutscene.None
+    }
+
+    bool CanShare(HellfeatherAreaRuns& areas, int area)
+    {
+        return CanLeaveArea(areas, area) && SharesRealm(areas.Runs[area].Game.Terrain.Realm)
+    }
+
+    bool SharesRealm(HellfeatherRealm realm)
+    {
+        return !HellfeatherRealm.IsInterior(realm) && realm != HellfeatherRealm.OrrasCrossing && realm != HellfeatherRealm.BattleRoyale
+    }
+
+    // Saves her area and makes her a member from it. The caller then lets the
+    // area go: only one simulation may write a character's record.
+    -bool TakeFromArea(HellfeatherCoopMember& m, HellfeatherAreaRuns& areas, QuaxelWorld& world, int area, uint32 netId, QuaxelLedgerService& ledger)
+    {
+        if !HellfeatherAreaRuns.SaveSlot(areas, area, ledger) { return false }
+        m.Active = true
+        m.ClientId = areas.Runs[area].ClientId
+        m.CharacterId = areas.Runs[area].CharacterId
+        m.NetId = netId
+        m.Nickname = areas.Runs[area].Game.Nickname
+        m.Safe = SafeSeconds
+        if !LoadMemberRecord(m, ledger) { return false }
+        m.ItemSeq = areas.Runs[area].ItemSeq
+        m.LastActionSeq = areas.Runs[area].LastActionSeq
+        m.Health = Math.Min(areas.Runs[area].Game.PlayerHealth, m.MaxHealth)
+        prior :: areas.Runs[area]
+        prior.Game.Terrain.KeepRealmEdits(world)
+        prior.Game.Terrain.Journal.MoveTo(m.PrivateTerrain)
+        areas.Runs[area] :: prior
+        return true
+    }
+
+    // What already lies on the ground, for someone who just stepped in.
+    SendDropsTo(HellfeatherCoopRuns& runs, int slot, uint32 clientId, QuaxelNetServer& server)
+    {
+        run :: runs.Runs[slot]
+        int m = FindMemberIndex(run, clientId)
+        if m >= 0 {
+            for i : 0; i < run.Drops.Len; i++ {
+                HellfeatherCoopDrop drop = run.Drops[i]
+                if drop.Active && (drop.IsPublic || drop.OwnerCharacterId == run.Members[m].CharacterId) { SendGroundLootToClient(server, clientId, QuaxelGroundLootOp.Spawn, drop) }
+            }
+        }
+        runs.Runs[slot] :: run
+    }
+
+    // Everyone's names, roster and sight of each other, after someone joined.
+    ShowMembers(HellfeatherCoopRuns& runs, int slot, QuaxelNetServer& server)
+    {
+        run :: runs.Runs[slot]
+        for of : run.Members {
+            if !of.Active { continue }
+            uint8 [256] buf
+            int len = HellfeatherRosterCodec.EncodeName(of.NetId, of.Nickname, buf)
+            for to : run.Members {
+                if to.Active && to.ClientId != of.ClientId { server.SendReliable(to.ClientId, QuaxelPacketKind.Characters, buf, len) }
+            }
+        }
+        SendRoster(run, server)
+        runs.Runs[slot] :: run
+    }
+
+    // Lights the fires members walk up to, each in her own record.
+    -LightFires(HellfeatherCoopRun& run)
+    {
+        for m : 0; m < run.Members.Len; m++ {
+            if !run.Members[m].Active || run.Members[m].Health <= 0 { continue }
+            for fire : run.Game.Waypoints {
+                if fire.Realm != run.Game.Terrain.Realm { continue }
+                vec3 p = run.Members[m].Position
+                if Math.Hypot(fire.Feet.X - p.X, fire.Feet.Z - p.Z) > HellfeatherWaypoints.LightReach || run.Members[m].LastFire == fire.Name { continue }
+                run.Members[m].LastFire = fire.Name
+                mem :: run.Members[m]
+                HellfeatherSim scratch()
+                uint8 [] updated
+                if scratch.LoadRecord(mem.BaseRecord) && scratch.LightSavedWaypoint(fire.Name) && scratch.WriteRecord(updated) {
+                    mem.BaseRecord.Clear()
+                    for b : updated { mem.BaseRecord += b }
+                }
+                run.Members[m] :: mem
+            }
+        }
+    }
+
+    // Where the way out she stands at leads, by her own story.
+    bool WayOut(HellfeatherCoopRuns& runs, QuaxelWorld& world, int slot, uint32 clientId, vec3 position, HellfeatherTravelKind kind, QuaxelLedgerService& ledger, HellfeatherRealm& realm, vec3& arrival, bool& down)
+    {
+        if !IsActive(runs, slot) { return false }
+        run :: runs.Runs[slot]
+        int m = FindMemberIndex(run, clientId)
+        bool found = false
+        if m >= 0 && run.Members[m].Health > 0 {
+            if kind == HellfeatherTravelKind.Waypoint { found = run.Game.AtWaypoint(position) }
+            else if kind != HellfeatherTravelKind.Circle {
+                HellfeatherSim own()
+                mem :: run.Members[m]
+                own.LoadRecord(mem.BaseRecord)
+                HellfeatherQuestBook.ApplyLedgerToSim(ledger, mem.CharacterId, own)
+                run.Members[m] :: mem
+                HellfeatherQuests quests = run.Game.Quests
+                HellfeatherResidence home = run.Game.Residence
+                QuaxelTransform place = run.Game.PlayerPlace
+                run.Game.Quests = own.Quests
+                run.Game.Residence = own.Residence
+                run.Game.PlayerPlace.Position = position
+                found = run.Game.FindWayOut(world, position, kind)
+                run.Game.Quests = quests
+                run.Game.Residence = home
+                run.Game.PlayerPlace = place
+                run.Game.QuestSignals.Clear()
+                realm = run.Game.NotedRealm
+                arrival = run.Game.NotedArrival
+                down = run.Game.NotedDown
+            }
+        }
+        runs.Runs[slot] :: run
+        return found
+    }
+}
+
+HellfeatherCoopMember
+{
+    // The last fire looked up in her record, so standing at it is cheap.
+    string LastFire = ""
+}
+
+// Someone on the way to a groupmate.
+HellfeatherVisit
+{
+    uint64 From
+    uint64 To
+    double Until
+}
+
+HellfeatherPartyWorlds
+#{
+    #double VisitSeconds = 25.0
+
+    // The group's shared world on a level, or -1.
+    -int WorldOf(HellfeatherSocialService& social, int group, HellfeatherCoopRuns& runs, int []& slots, int realm)
+    {
+        for m : 0; m < social.Groups.Parties[group].MemberCount; m++ {
+            int p = social.Find(social.Groups.Parties[group].Members[m].CharacterId)
+            if p >= 0 && p < slots.Len && slots[p] >= 0 && HellfeatherCoopRuns.HasRoom(runs, slots[p]) && HellfeatherCoopRuns.RealmAt(runs, slots[p]) == realm { return slots[p] }
+        }
+        return -1
+    }
+
+    -bool IsOpening(HellfeatherCoopRuns& runs, uint32 party, int realm)
+    {
+        for run : runs.Runs { if run.Opening && run.PartyId == party && run.Realm == realm { return true } }
+        return false
+    }
+
+    -bool Hosting(HellfeatherCoopRuns& runs, uint32 client)
+    {
+        for run : runs.Runs { if run.Opening && run.HostClient == client { return true } }
+        return false
+    }
+
+    // Puts a player from their own area into a running shared world.
+    -bool Bring(HellfeatherCoopRuns& runs, HellfeatherAreaRuns& areas, QuaxelWorld& world, int slot, int p, vec3 at, QuaxelHubServer& hub, QuaxelNetServer& server, QuaxelLedgerService& ledger, int []& slots, HellfeatherMoveState []& states)
+    {
+        uint32 client = server.PeerClientIdAt(p)
+        if !HellfeatherCoopRuns.AddMember(runs, areas, world, slot, client, server.PeerNetIdAt(p), at, ledger) { return false }
+        Seat(runs, slot, client, hub, server, slots, states)
+        return true
+    }
+
+    -Seat(HellfeatherCoopRuns& runs, int slot, uint32 client, QuaxelHubServer& hub, QuaxelNetServer& server, int []& slots, HellfeatherMoveState []& states)
+    {
+        QuaxelInstanceHandoff handoff
+        handoff.Valid = true
+        handoff.InstanceId = runs.Runs[slot].InstanceId
+        handoff.PartyId = runs.Runs[slot].PartyId
+        uint32 [] one
+        one += client
+        HellfeatherServerHelpers.EnterInstance(hub, server, runs, slot, handoff, one, slots, states)
+        HellfeatherCoopRuns.ShowMembers(runs, slot, server)
+        HellfeatherCoopRuns.SendDropsTo(runs, slot, client, server)
+    }
+
+    // Every tick: the shared worlds being built.
+    StepOpenings(HellfeatherCoopRuns& runs, HellfeatherAreaRuns& areas, QuaxelWorld& world, QuaxelHubServer& hub, QuaxelNetServer& server, QuaxelLedgerService& ledger, int []& slots, bool []& travelling, HellfeatherMoveState []& states, double now)
+    {
+        for s : 0; s < runs.Runs.Len; s++ {
+            if !runs.Runs[s].Opening { continue }
+            uint32 client = runs.Runs[s].HostClient
+            int p = server.FindPeerSlot(client)
+            bool free = p >= 0 && p < slots.Len && slots[p] < 0 && !travelling[p]
+            uint32 netId = p >= 0 ? server.PeerNetIdAt(p) | (uint32)0
+            if HellfeatherCoopRuns.StepOpening(runs, areas, world, (int)s, netId, free, ledger, now) {
+                Seat(runs, (int)s, client, hub, server, slots, states)
+                HellfeatherServerHelpers.Log("co-op opened: instance " + HellfeatherServerHelpers.IdText(runs.Runs[s].InstanceId) + " on " + HellfeatherServerHelpers.PlaceName((HellfeatherRealm)runs.Runs[s].Realm))
+            }
+            // One a tick, so several don't share its time.
+            return
+        }
+    }
+
+    // Ten times a second: groupmates in one place come together.
+    Meet(HellfeatherSocialService& social, HellfeatherCoopRuns& runs, HellfeatherAreaRuns& areas, QuaxelWorld& world, HellfeatherServerTemplate& tpl, QuaxelHubServer& hub, QuaxelNetServer& server, QuaxelLedgerService& ledger, int []& slots, bool []& travelling, HellfeatherMoveState []& states, double now)
+    {
+        for g : 0; g < social.Groups.Parties.Len; g++ {
+            if !social.Groups.Parties[g].Active { continue }
+            uint32 party = social.Groups.Parties[g].PartyId
+            int count = social.Groups.Parties[g].MemberCount
+            for m : 0; m < count; m++ {
+                int p = social.Find(social.Groups.Parties[g].Members[m].CharacterId)
+                if !Alone(p, areas, server, slots, travelling) { continue }
+                uint32 client = server.PeerClientIdAt(p)
+                int area = HellfeatherAreaRuns.Find(areas, client)
+                int realm = HellfeatherAreaRuns.RealmAt(areas, area)
+                int shared = WorldOf(social, (int)g, runs, slots, realm)
+                if shared >= 0 {
+                    Bring(runs, areas, world, shared, p, states[p].Position, hub, server, ledger, slots, states)
+                    continue
+                }
+                if IsOpening(runs, party, realm) { continue }
+                for o : m + 1; o < count; o++ {
+                    int q = social.Find(social.Groups.Parties[g].Members[o].CharacterId)
+                    if !Alone(q, areas, server, slots, travelling) { continue }
+                    if HellfeatherAreaRuns.RealmAt(areas, HellfeatherAreaRuns.Find(areas, server.PeerClientIdAt(q))) != realm { continue }
+                    HellfeatherCoopRuns.BeginOpening(runs, areas, world, tpl, area, party, ledger.IssueInstanceId(), ledger, now)
+                    break
+                }
+            }
+        }
+    }
+
+    // In their own area, somewhere a group can share.
+    -bool Alone(int p, HellfeatherAreaRuns& areas, QuaxelNetServer& server, int []& slots, bool []& travelling)
+    {
+        if p < 0 || p >= slots.Len || slots[p] >= 0 || travelling[p] || !server.IsPeerConnectedAt(p) { return false }
+        return HellfeatherCoopRuns.CanShare(areas, HellfeatherAreaRuns.Find(areas, server.PeerClientIdAt(p)))
+    }
+
+    // Someone arrived by a trip where the group already shares a world: they
+    // step straight into it, so there is one loading screen and not two.
+    bool MeetOnArrival(HellfeatherSocialService& social, HellfeatherCoopRuns& runs, HellfeatherAreaRuns& areas, QuaxelWorld& world, int p, uint64 character, int realm, vec3 landed, QuaxelHubServer& hub, QuaxelNetServer& server, QuaxelLedgerService& ledger, int []& slots, HellfeatherMoveState []& states)
+    {
+        int g = social.Group(character)
+        if g < 0 || !HellfeatherCoopRuns.SharesRealm((HellfeatherRealm)realm) { return false }
+        int shared = WorldOf(social, g, runs, slots, realm)
+        return shared >= 0 && Bring(runs, areas, world, shared, p, landed, hub, server, ledger, slots, states)
+    }
+
+    // A trip from a shared world: back to their own area, and on from there.
+    bool BeginTrip(HellfeatherCoopRuns& runs, HellfeatherAreaRuns& areas, QuaxelWorld& world, HellfeatherServerTemplate& tpl, int p, HellfeatherTravelKind kind, int index, QuaxelHubServer& hub, QuaxelNetServer& server, QuaxelLedgerService& ledger, int []& slots, HellfeatherMoveState []& states, string []& names)
+    {
+        if runs.Runs[slots[p]].Game.Royale.Active { return false }
+        uint32 client = server.PeerClientIdAt(p)
+        HellfeatherRealm realm = HellfeatherRealm.Fenmarch
+        vec3 arrival
+        bool down = false
+        if !HellfeatherCoopRuns.WayOut(runs, world, slots[p], client, states[p].Position, kind, ledger, realm, arrival, down) { return false }
+        if !GoSolo(runs, areas, world, tpl, p, hub, server, ledger, slots, states, names) { return false }
+        int area = HellfeatherAreaRuns.Find(areas, client)
+        if kind == HellfeatherTravelKind.Waypoint {
+            // Her own fires say whether she may, and where it stands.
+            if index >= 0 && index < areas.Runs[area].Game.Waypoints.Len && areas.Runs[area].Game.Waypoints[index].Lit && (areas.Runs[area].Game.WaypointAct(index) != 1 || areas.Runs[area].Game.Quests.ActTwo) {
+                realm = areas.Runs[area].Game.Waypoints[index].Realm
+                arrival = areas.Runs[area].Game.Waypoints[index].Feet + vec3(HellfeatherWaypoints.StepOut, 0.0, HellfeatherWaypoints.StepOut)
+            } else { arrival = areas.Runs[area].Game.PlayerPlace.Position }
+        }
+        if kind == HellfeatherTravelKind.Reply && realm == HellfeatherRealm.Thornmere {
+            areas.Runs[area].Game.Quests.ActTwo = true
+            areas.Runs[area].Game.LightCampWaypoint()
+        }
+        return HellfeatherAreaRuns.BeginTravelTo(areas, world, area, realm, arrival, down)
+    }
+
+    // Out of a shared world and into their own area, before a trip onwards.
+    -bool GoSolo(HellfeatherCoopRuns& runs, HellfeatherAreaRuns& areas, QuaxelWorld& world, HellfeatherServerTemplate& tpl, int p, QuaxelHubServer& hub, QuaxelNetServer& server, QuaxelLedgerService& ledger, int []& slots, HellfeatherMoveState []& states, string []& names)
+    {
+        uint32 client = server.PeerClientIdAt(p)
+        int health = HellfeatherCoopRuns.HealthOf(runs, slots[p], client)
+        if !HellfeatherServerHelpers.ReturnToArea(hub, server, runs, areas, world, tpl, ledger, p, slots, states, names) { return false }
+        int area = HellfeatherAreaRuns.Find(areas, client)
+        if health > 0 { areas.Runs[area].Game.PlayerHealth = Math.Min(health, areas.Runs[area].Game.PlayerHealth) }
+        return true
+    }
+
+    // Those who left or were removed from the group go back to town.
+    Part(HellfeatherSocialService& social, HellfeatherCoopRuns& runs, HellfeatherAreaRuns& areas, QuaxelWorld& world, HellfeatherServerTemplate& tpl, QuaxelHubServer& hub, QuaxelNetServer& server, QuaxelLedgerService& ledger, int []& slots, HellfeatherMoveState []& states, string []& names)
+    {
+        for who : social.Departed {
+            int p = social.Find(who)
+            if p < 0 || p >= slots.Len || slots[p] < 0 || runs.Runs[slots[p]].Game.Royale.Active { continue }
+            HellfeatherServerHelpers.LeaveInstance(hub, server, runs, areas, world, tpl, ledger, p, slots, states, names)
+        }
+        social.Departed.Clear()
+    }
+
+    // Those on their way to a groupmate, wherever that is.
+    Visit(HellfeatherSocialService& social, HellfeatherCoopRuns& runs, HellfeatherAreaRuns& areas, QuaxelWorld& world, HellfeatherServerTemplate& tpl, QuaxelHubServer& hub, QuaxelNetServer& server, QuaxelLedgerService& ledger, int []& slots, bool []& travelling, double []& askedAt, HellfeatherMoveState []& states, string []& names, double now)
+    {
+        for i : (int)social.Visits.Len - 1; i >= 0; i-- {
+            HellfeatherVisit visit = social.Visits[i]
+            if !StepVisit(visit, social, runs, areas, world, tpl, hub, server, ledger, slots, travelling, askedAt, states, names, now) { social.Visits -= [i] }
+        }
+    }
+
+    // False once it is over.
+    -bool StepVisit(HellfeatherVisit visit, HellfeatherSocialService& social, HellfeatherCoopRuns& runs, HellfeatherAreaRuns& areas, QuaxelWorld& world, HellfeatherServerTemplate& tpl, QuaxelHubServer& hub, QuaxelNetServer& server, QuaxelLedgerService& ledger, int []& slots, bool []& travelling, double []& askedAt, HellfeatherMoveState []& states, string []& names, double now)
+    {
+        int p = social.Find(visit.From)
+        int q = social.Find(visit.To)
+        int g = social.Group(visit.From)
+        if p < 0 || q < 0 || p >= slots.Len || q >= slots.Len || g < 0 || g != social.Group(visit.To) { return false }
+        if now > visit.Until {
+            social.Notify(server, p, "Could not reach them. Try again.")
+            return false
+        }
+        if social.InMatch(p) || social.InMatch(q) { return false }
+        if travelling[p] || travelling[q] { return true }
+        uint32 client = server.PeerClientIdAt(p)
+        uint32 friend = server.PeerClientIdAt(q)
+        if slots[q] >= 0 {
+            if slots[p] == slots[q] { return false }
+            if !HellfeatherCoopRuns.HasRoom(runs, slots[q]) {
+                social.Notify(server, p, "Their world is full.")
+                return false
+            }
+            if slots[p] >= 0 && !GoSolo(runs, areas, world, tpl, p, hub, server, ledger, slots, states, names) { return true }
+            if !HellfeatherCoopRuns.CanLeaveArea(areas, HellfeatherAreaRuns.Find(areas, client)) { return true }
+            return !Bring(runs, areas, world, slots[q], p, HellfeatherCoopRuns.Beside(runs, slots[q], friend), hub, server, ledger, slots, states)
+        }
+        int there = HellfeatherAreaRuns.Find(areas, friend)
+        int realm = HellfeatherAreaRuns.RealmAt(areas, there)
+        if realm == HellfeatherRealm.OrrasCrossing.Value {
+            if slots[p] >= 0 && !GoSolo(runs, areas, world, tpl, p, hub, server, ledger, slots, states, names) { return true }
+            int mine = HellfeatherAreaRuns.Find(areas, client)
+            if HellfeatherAreaRuns.RealmAt(areas, mine) == realm { return false }
+            if !HellfeatherCoopRuns.CanLeaveArea(areas, mine) { return true }
+            vec3 hearth = HellfeatherRealm.CrossingCenter() + vec3(HellfeatherWaypoints.StepOut, 0.0, HellfeatherWaypoints.StepOut)
+            if HellfeatherAreaRuns.BeginTravelTo(areas, world, mine, HellfeatherRealm.OrrasCrossing, hearth, false) {
+                travelling[p] = true
+                askedAt[p] = now
+            }
+            return false
+        }
+        if there >= 0 && !HellfeatherCoopRuns.SharesRealm((HellfeatherRealm)realm) {
+            social.Notify(server, p, "They are indoors. Try again once they step out.")
+            return false
+        }
+        if HellfeatherCoopRuns.CanShare(areas, there) && !Hosting(runs, friend) {
+            HellfeatherCoopRuns.BeginOpening(runs, areas, world, tpl, there, social.Groups.Parties[g].PartyId, ledger.IssueInstanceId(), ledger, now)
+        }
+        return true
+    }
+}

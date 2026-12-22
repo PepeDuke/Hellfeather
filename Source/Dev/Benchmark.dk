@@ -154,6 +154,18 @@ HellfeatherTerrain : QuaxelTerrain
 // (--benchmark) or the physics debris-rain benchmark (--benchmark-physics).
 HellfeatherBenchmark
 {
+    string Scene = "walk"
+    bool SelectScene(string scene)
+    {
+        if scene != "walk" && scene != "dense" && scene != "lights" && scene != "combat" && scene != "landscape" { return false }
+        Scene = scene
+        Enabled = true
+        if scene == "lights" { LightCount = 12 }
+        return true
+    }
+
+    bool CastFireball() { return Scene == "combat" && Started && WalkSteps > 0 && WalkSteps <= 120 && WalkSteps % 40 == 1 }
+
     bool LightShadows = true
     int LightCount = -1
     -double LightingMs
@@ -185,6 +197,8 @@ HellfeatherBenchmark
     int PhysicsTotalSteps = 300
     bool RecordFrameTimes
     -long [] FrameTicks
+    -bool CpuAvailable
+    -bool GpuAvailable
     -long CpuStart
     -long CpuEnd
     -long [] CpuTicks
@@ -224,7 +238,7 @@ HellfeatherBenchmark
         if PhysicsMode {
             if PhysicsSteps < PhysicsTotalSteps { PhysicsSteps++ }
         } else if WalkSteps < 120 {
-            input.SetDown(QuaxelKey.A, true)
+            if Scene != "combat" { input.SetDown(QuaxelKey.A, true) }
             WalkSteps++
         }
     }
@@ -290,11 +304,11 @@ HellfeatherBenchmark
                 QuaxelPlatform.RequestWindowClose()
                 return
             }
-            if !QuaxelRenderer.StartGpuTiming() || !QuaxelRenderer.ReadThreadTime(cpu) {
-                Print("CPU or GPU timing unavailable")
-                QuaxelPlatform.RequestWindowClose()
-                return
-            }
+            CpuAvailable = QuaxelRenderer.ReadThreadTime(cpu)
+            GpuAvailable = QuaxelRenderer.StartGpuTiming()
+            if !CpuAvailable { Print("Thread timing unavailable")
+                ProfileCpu = false }
+            if !GpuAvailable { Print("GPU timing unavailable") }
             CpuStart = cpu
             CpuEnd = cpu
             Frequency = clockFrequency
@@ -315,12 +329,12 @@ HellfeatherBenchmark
             return
         }
         if RecordFrameTimes || LastWalkFrame {
-            if !QuaxelPlatform.ReadClock(now) || now < EndTick || !QuaxelRenderer.ReadThreadTime(cpu) {
+            if !QuaxelPlatform.ReadClock(now) || now < EndTick || (CpuAvailable && !QuaxelRenderer.ReadThreadTime(cpu)) {
                 QuaxelPlatform.RequestWindowClose()
                 return
             }
             if RecordFrameTimes { FrameTicks += now - EndTick }
-            if RecordFrameTimes { CpuTicks += cpu - CpuEnd }
+            if RecordFrameTimes && CpuAvailable { CpuTicks += cpu - CpuEnd }
             CpuEnd = cpu
             EndTick = now
         }
@@ -332,7 +346,8 @@ HellfeatherBenchmark
                 else { Print("Could not write the performance trace to " + PerfTracePath) }
             }
             double [] samples
-            Finished = QuaxelRenderer.FinishGpuTiming(samples) && samples.Len == Frames && EndTick > StartTick
+            Finished = Frames > 0 && EndTick > StartTick
+            if GpuAvailable { Finished = QuaxelRenderer.FinishGpuTiming(samples) && samples.Len == Frames && Finished }
             LightingMs = QuaxelRenderer.MeanLightingMs()
             for s : 0; s < QuaxelRenderer.GpuSectionCount(); s++ { SectionMs += QuaxelRenderer.MeanGpuSectionMs(s) }
             for ms : samples { GpuMs += ms }
@@ -351,13 +366,16 @@ HellfeatherBenchmark
         double seconds = (double)(EndTick - StartTick) / (double)Frequency
         string title = PhysicsMode ? "Physics debris-rain benchmark | " | "Ravenford benchmark | "
         Print(title + QuaxelUi.FormatInt(Width) + "x" + QuaxelUi.FormatInt(Height))
+        if !PhysicsMode { Print("Benchmark scene: " + Scene) }
         if LightCount >= 0 {
             Print("Benchmark point lights")
             Print(LightCount)
             Print(LightShadows ? "Test light shadows on" | "Test light shadows off")
         }
-        Print("Mean GPU lighting pass (ms)")
-        Print(LightingMs)
+        if GpuAvailable && QuaxelRenderer.PresentationMode() != "WebGPU" {
+            Print("Mean GPU lighting pass (ms)")
+            Print(LightingMs)
+        }
         Print("Frames")
         Print(Frames)
         Print("Mean frame time (ms)")
@@ -400,11 +418,15 @@ HellfeatherBenchmark
         }
         double gpuTotal = 0.0
         for ms : GpuMs { gpuTotal += ms }
-        Print("Mean main-thread CPU execution (ms)")
-        Print((double)(CpuEnd - CpuStart) / (10000.0 * (double)Frames))
+        if CpuAvailable {
+            Print("Mean main-thread CPU execution (ms)")
+            Print((double)(CpuEnd - CpuStart) / (10000.0 * (double)Frames))
+        }
         if ProfileCpu { QuaxelCpuProfile.Report(Frames, Frequency, CpuEnd - CpuStart) }
-        Print("Mean GPU command-buffer time (ms)")
-        Print(gpuTotal / (double)Frames)
+        if GpuAvailable {
+            Print(QuaxelRenderer.PresentationMode() == "WebGPU" ? "Mean GPU pass sum (ms)" | "Mean GPU command-buffer time (ms)")
+            Print(gpuTotal / (double)Frames)
+        }
         for i : 0; i < SectionMs.Len; i++ {
             Print("GPU section (ms): " + (string)QuaxelRenderer.GpuSectionName((int)i))
             Print(SectionMs[i])
@@ -414,9 +436,9 @@ HellfeatherBenchmark
             Print(1000.0 * seconds)
             Print("Frame times (ms), one per frame in order")
             for ticks : FrameTicks { Print(1000.0 * (double)ticks / (double)Frequency) }
-            Print("Main-thread CPU execution (ms), same frame order")
+            if CpuAvailable { Print("Main-thread CPU execution (ms), same frame order") }
             for ticks : CpuTicks { Print((double)ticks / 10000.0) }
-            Print("GPU command-buffer time (ms), same frame order")
+            if GpuAvailable { Print(QuaxelRenderer.PresentationMode() == "WebGPU" ? "GPU pass sum (ms), same frame order" | "GPU command-buffer time (ms), same frame order") }
             for ms : GpuMs { Print(ms) }
             if PhysicsMode {
                 Print("Physics step times (ms), one per fixed step in order")

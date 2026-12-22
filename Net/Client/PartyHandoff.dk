@@ -1,5 +1,23 @@
+HellfeatherPartyButton : int
+#@{
+    Leave, Launch
+}
+
+HellfeatherPartyPress
+{
+    HellfeatherPartyButton Act
+    int X
+    int Y
+    int Width
+    int Height
+}
+
 HellfeatherGame : QuaxelGameInstance, HellfeatherSim
 {
+    // The buttons drawn last frame, in screen pixels.
+    -HellfeatherPartyPress [] PartyButtons
+    -int PartyMouseX = -1
+    -int PartyMouseY = -1
     -bool LaunchHeld
     -bool LeaveHeld
 
@@ -11,23 +29,91 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         return false
     }
 
+    ClearPartyButtons(int mouseX, int mouseY)
+    {
+        PartyButtons.Clear()
+        PartyMouseX = mouseX
+        PartyMouseY = mouseY
+    }
+
+    // The party button under the pointer, or -1.
+    -int PartyButtonAt(int x, int y)
+    {
+        if Friends.Captures(x, y) || Console.Open { return -1 }
+        for i : 0; i < PartyButtons.Len; i++ {
+            hit : PartyButtons[i]
+            if x >= hit.X && y >= hit.Y && x < hit.X + hit.Width && y < hit.Y + hit.Height { return (int)i }
+        }
+        return -1
+    }
+
+    bool OverPartyButton(int x, int y) { return PartyButtonAt(x, y) >= 0 }
+
+    PressPartyButton(int x, int y)
+    {
+        int i = PartyButtonAt(x, y)
+        if i < 0 { return }
+        if PartyButtons[i].Act == HellfeatherPartyButton.Launch { AskLaunch() }
+        else { AskLeave() }
+    }
+
+    // Drawn at grid cells, 44 by 12, lit under the pointer.
+    AddPartyButton(QuaxelUi& ui, int x, int y, string caption, HellfeatherPartyButton act, int scale)
+    {
+        HellfeatherPartyPress hit
+        hit.Act = act
+        hit.X = x * scale
+        hit.Y = y * scale
+        hit.Width = 44 * scale
+        hit.Height = 12 * scale
+        PartyButtons += hit
+        bool over = PartyButtonAt(PartyMouseX, PartyMouseY) == (int)PartyButtons.Len - 1
+        uint ink = act == HellfeatherPartyButton.Launch ? 0xFF83E6CB | 0xFFFFAB93
+        ui.OverlayRect(x, y, 44, 12, over ? ink | 0xFF604931)
+        ui.OverlayRect(x + 1, y + 1, 42, 10, over ? 0xFF483020 | 0xFF1E1818)
+        ui.OverlayCompactText(x + (44 - QuaxelCompactFont.Width(caption)) / 2, y + 4, caption, ink)
+    }
+
+    // Where a test script finds a party button on the screen.
+    bool PartyButtonPlace(bool launch, int& x, int& y)
+    {
+        for hit : PartyButtons {
+            if (hit.Act == HellfeatherPartyButton.Launch) != launch { continue }
+            x = hit.X + hit.Width / 2
+            y = hit.Y + hit.Height / 2
+            return true
+        }
+        return false
+    }
+
+    AddRoyaleLeave(QuaxelUi& ui, int x, int y, int scale) { AddPartyButton(ui, x, y, "Leave", HellfeatherPartyButton.Leave, scale) }
+
+    -bool PartyPlayable() { return OnlineNet.Active && !OnlineMenuOnly && !TravelPending() && !Console.Open && !Talk.Open && !QuayBoard.Open }
+
+    -AskLaunch()
+    {
+        if PartyPlayable() && !InCoopInstance && !OnlineNet.PartyState.Launching && LeadsParty() { OnlineSendPartyOp(QuaxelPartyOp.Launch, (uint64)0, (uint32)0) }
+    }
+
+    -AskLeave()
+    {
+        if PartyPlayable() && (InCoopInstance || (OnlineNet.PartyState.PartyId != (uint32)0 && OnlineNet.PartyState.CircleId == (uint32)0)) { OnlineSendPartyOp(QuaxelPartyOp.Leave, (uint64)0, (uint32)0) }
+    }
+
     StepPartyKeys(QuaxelInputState& input)
     {
         bool launch = input.Down[HellfeatherKeys.F6]
         bool leave = input.Down[HellfeatherKeys.F7]
         bool hotkey = input.Down[HellfeatherKeys.G]
-        bool available = OnlineNet.Active && !OnlineMenuOnly && !TravelPending() && !Console.Open && !Talk.Open && !QuayBoard.Open
-        Friends.Visible = available && !InCoopInstance && !Royale.Active && !Inventory.Open && !AutoMap.Open && !WaypointWindow.Open && !RewardWindow.Open && !Shop.Open && !Stash.Open && Inventory.Items.Held == HellfeatherItems.None
+        bool available = PartyPlayable()
+        Friends.Visible = available && !Royale.Active && !Inventory.Open && !AutoMap.Open && !WaypointWindow.Open && !RewardWindow.Open && !Shop.Open && !Stash.Open && Inventory.Items.Held == HellfeatherItems.None
         if !Friends.Visible && Friends.Open { Friends.Close() }
         if Friends.Visible && hotkey && !Friends.KeyHeld && !Friends.Entry.Open { Friends.Toggle() }
         Friends.KeyHeld = hotkey
         if Friends.Open { Friends.StepKeys(input) }
         if available && !Friends.Open {
-            if launch && !LaunchHeld && !InCoopInstance && !OnlineNet.PartyState.Launching && LeadsParty() {
-                OnlineSendPartyOp(QuaxelPartyOp.Launch, (uint64)0, (uint32)0)
-            } else if leave && !LeaveHeld && (InCoopInstance || (OnlineNet.PartyState.PartyId != (uint32)0 && OnlineNet.PartyState.CircleId == (uint32)0)) {
-                OnlineSendPartyOp(QuaxelPartyOp.Leave, (uint64)0, (uint32)0)
-            }
+            if launch && !LaunchHeld { AskLaunch() }
+            else if leave && !LeaveHeld { AskLeave() }
         }
         LaunchHeld = launch
         LeaveHeld = leave
@@ -42,6 +128,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         OnlineNet.DestroyAllAvatars(world)
         OnlineNet.Client.Prediction.Reset()
         PartyBreaks.Clear()
+        PartyLoot.Clear()
         NextPartyBreak = (uint32)0
         GroundCheck.Realm = -1
         // Home ground travels independently and can arrive ahead of the
@@ -78,7 +165,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         OnlineNet.Names.Clear()
         if OnlineNet.GameplayBodies.Bodies.Len > 0 { ClearDebris(world) }
         OnlineNet.GameplayBodies.Reset()
-        if !royale { OnlineNet.AddChatLine(QuaxelChatScope.Party, "Co-op", "Returned to town", OnlineNet.NowSeconds()) }
+        if !royale { OnlineNet.AddChatLine(QuaxelChatScope.Party, "Co-op", "Left the shared world", OnlineNet.NowSeconds()) }
     }
 
     -EnterPartyInstance(QuaxelWorld& world, QuaxelInstanceHandoffPacket hp, double nowSec)
@@ -107,11 +194,11 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             landed.Position = hp.Landing
             PlacePlayer(world, landed)
         }
-        if !Royale.Active { OnlineNet.AddChatLine(QuaxelChatScope.Party, "Co-op", "Entered instance #" + QuaxelUi.FormatInt((int)hp.Handoff.InstanceId) + " (" + QuaxelUi.FormatInt(OnlineNet.CoopPartySize) + "/5)", nowSec) }
+        if !Royale.Active { OnlineNet.AddChatLine(QuaxelChatScope.Party, "Co-op", "You share this world now", nowSec) }
     }
 }
 T{
-    FriendsKeyWorksInPrivateAreasAndStaysClosedInAnInstance()
+    FriendsKeyWorksAloneAndInAPartyButNotInAMatch()
     {
         HellfeatherGame game()
         game.GameNetRole = QuaxelNetRole.Client
@@ -129,6 +216,9 @@ T{
         game.StepPartyKeys(input)
         game.InCoopInstance = true
         input.Down[HellfeatherKeys.G] = true
+        game.StepPartyKeys(input)
+        T.IsTrue(game.Friends.Visible && game.Friends.Open)
+        game.Royale.Active = true
         game.StepPartyKeys(input)
         T.IsFalse(game.Friends.Visible || game.Friends.Open)
     }

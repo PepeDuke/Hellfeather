@@ -53,7 +53,7 @@ net report circle
 wait 1s
 """
         if leader:
-            start += "press f6\n"
+            start += "click on ui party launch\nmouse free\n"
         start += """wait until net coop above 1 max 20s
 wait until not travelling max 90s
 wait until realm Fenmarch max 30s
@@ -102,14 +102,15 @@ press tab
 wait until not open map max 2s
 """
     # Keep both players in the instance until the slower client samples the map.
-    return start + """wait 2s
-press f7
+    # Leaving a shared level leaves the group; leaving a match does not.
+    group = "check net group below 2\n" if mode == "coop" else "check net group above 1\n"
+    return start + f"""wait 2s
+click on ui party leave
 wait until net coop below 1 max 30s
 wait until not travelling max 90s
 wait until playing max 30s
 wait 2s
-check net group above 1
-check net friends above 0
+{group}check net friends above 0
 check net connected above 0
 net report returned
 wait 4s
@@ -126,7 +127,8 @@ def verify(logs):
             assert reports[label]["squad"] == "1"
             assert int(reports[label]["matehp"]) > 0
         for label in ("grouped", "playing", "returned"):
-            assert reports[label]["group"] == "2"
+            left = label == "returned" and reports["playing"]["realm"] != "BattleRoyale"
+            assert (int(reports[label]["group"]) < 2) if left else reports[label]["group"] == "2"
             assert reports[label]["friends"] == "1"
         playing = reports["playing"]
         if playing["realm"] == "BattleRoyale":

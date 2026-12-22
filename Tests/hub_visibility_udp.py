@@ -27,18 +27,22 @@ wait 1s
 """
 
 
-def waypoint_roundtrip():
-    # Meet again without making a party. Returning via a normal waypoint
-    # must restore the private worlds just as leaving co-op did.
-    return f"""{to_crossing()}net report reunion
-wait 2s
-click on fire orra's crossing until open waypoints max 15s
+def back_to_ravenford():
+    return """click on fire orra's crossing until open waypoints max 15s
 mouse free
 click on ui waypoint ravenford until travelling max 10s
 wait until not travelling max 90s
 wait until playing max 30s
 expect realm Fenmarch
-wait 3s
+"""
+
+
+def waypoint_roundtrip():
+    # Meet again without making a party. Returning via a normal waypoint
+    # must restore the private worlds just as leaving co-op did.
+    return f"""{to_crossing()}net report reunion
+wait 2s
+{back_to_ravenford()}wait 3s
 net report waypoint
 wait 2s
 """
@@ -133,7 +137,7 @@ def verify(logs):
         assert distance > 300, f"Other avatar only moved {distance:.0f} cm in the hub"
 
 
-def run_pair(server, client, scripts, verify_run, *, hidden=False, timeout=210):
+def run_pair(server, client, scripts, verify_run, *, hidden=False, timeout=210, server_args=()):
     """Run two real clients against an isolated loopback server and ledger."""
     with tempfile.TemporaryDirectory(prefix="hf_crossing_") as folder:
         tmp = Path(folder)
@@ -154,7 +158,7 @@ def run_pair(server, client, scripts, verify_run, *, hidden=False, timeout=210):
             start("server", [server, "--bind", "127.0.0.1", "--port", "0", "--seed", "7",
                              "--port-file", tmp / "port", "--records", tmp / "records",
                              "--accounts", tmp / "accounts", "--registrations-per-day", "2",
-                             "--secrets", secrets, "--stop-when-empty", "--max-ticks", "15000"])
+                             "--secrets", secrets, "--stop-when-empty", "--max-ticks", "15000", *server_args])
             port = str(wait_for_port(tmp / "port", 90))
             for nick, commands in scripts.items():
                 user = tmp / f"{nick}.env"
@@ -187,6 +191,7 @@ def run_pair(server, client, scripts, verify_run, *, hidden=False, timeout=210):
                 p.wait(timeout=15)
         for nick in scripts:
             print(nick, *[line for line in read(nick).splitlines() if line.startswith("NET_REPORT ")], sep="\n")
+        return read("server")
 
 
 def main():

@@ -76,6 +76,10 @@ HIDDEN = "login register\n" + ENTER + "net report before\nwait 25s\nnet report a
 WRONG = "login register\nend\n"
 
 
+# How much check_party slows the browser down.
+SLOWER = 6
+
+
 def openssl():
     found = shutil.which("openssl")
     for place in ("C:/Program Files/Git/mingw64/bin/openssl.exe", "C:/Program Files/Git/usr/bin/openssl.exe"):
@@ -282,6 +286,69 @@ def check_together(page, rig, pictures):
         print("--- Ashen", log.read_text(encoding="utf-8", errors="replace")[-2500:], sep="\n")
         raise
     finally:
+        if windows.poll() is None:
+            windows.kill()
+            windows.wait(timeout=15)
+
+
+def check_party(page, rig, pictures):
+    # party_world_udp.py with the browser slowed to about 20 fps: it joins,
+    # picks up what the other one dropped, travels, and leaves by the button.
+    import party_world_udp
+    log = rig.tmp / "Host"
+    (rig.tmp / "Host.env").write_text(f"TEST_EMAIL=host@example.com\nTEST_USER=Host\nTEST_PASSWORD={PASSWORD}\n")
+    (rig.tmp / "Host.qshot").write_text(party_world_udp.script("Ember"))
+    with log.open("w") as out:
+        windows = subprocess.Popen([CLIENT_EXE, "--connect", "127.0.0.1", "--port", str(rig.port), "--server-key", rig.key,
+                                    "--test-user", rig.tmp / "Host.env", "--live", "--shot-file", rig.tmp / "Host.qshot",
+                                    "--hidden"], cwd=ROOT, stdout=out, stderr=subprocess.STDOUT)
+    taken, clicks = set(), []
+
+    def look(text):
+        if "NET_REPORT shared" in text and "slow" not in taken:
+            # The rest at full speed: a script's click is shorter than a slow frame.
+            taken.add("slow")
+            page.call("Emulation.setCPUThrottlingRate", rate=1)
+        if "ok: dropped health potion" in text and "NET_REPORT shared" not in text:
+            # Quick clicks by a real mouse, shorter than a frame. The potion
+            # lies under its title by the fire both of them stand at.
+            clicks.append(time.monotonic())
+            at = dict(x=602 + 8 * (len(clicks) % 3), y=283)
+            page.call("Input.dispatchMouseEvent", type="mouseMoved", **at)
+            time.sleep(0.4)
+            if pictures and len(clicks) == 1:
+                page.picture(pictures / "web-party-click.png")
+            page.call("Input.dispatchMouseEvent", type="mousePressed", button="left", clickCount=1, **at)
+            time.sleep(0.02)
+            page.call("Input.dispatchMouseEvent", type="mouseReleased", button="left", clickCount=1, **at)
+            time.sleep(1)
+        for label in ("friends", "ravenford", "camp"):
+            if f"NET_REPORT {label}" in text and label not in taken:
+                taken.add(label)
+                if label == "ravenford":
+                    # Slowed until a frame takes about 50 ms.
+                    page.call("Emulation.setCPUThrottlingRate", rate=SLOWER)
+                    page.run("window.__frames = 0; (function f() { window.__frames++; requestAnimationFrame(f) })()")
+                    began, first = time.monotonic(), page.run("window.__frames")
+                    time.sleep(2)
+                    print(f"browser fps: {(page.run('window.__frames') - first) / (time.monotonic() - began):.0f}", flush=True)
+                if pictures:
+                    page.picture(pictures / f"web-party-{label}.png")
+
+    try:
+        rig.start(page, party_world_udp.script("Ashen", mouse=False))
+        text = finish(page, ["NET_REPORT shared", "NET_REPORT alone"], 260, look)
+        print(f"picked up after {len(clicks)} click(s)", flush=True)
+        windows.wait(timeout=60)
+        rtt = int(hub_visibility_udp.net_reports(text)["shared"]["rtt"])
+        print(f"ping while slow: {rtt} ms", flush=True)
+        assert rtt < 300, "packets wait in a slow browser"
+        party_world_udp.verify({"Ember": log.read_text(encoding="utf-8", errors="replace"), "Ashen": text})
+    except Exception:
+        print("--- Ember", log.read_text(encoding="utf-8", errors="replace")[-2500:], sep="\n")
+        raise
+    finally:
+        page.call("Emulation.setCPUThrottlingRate", rate=1)
         if windows.poll() is None:
             windows.kill()
             windows.wait(timeout=15)
@@ -550,7 +617,7 @@ def main():
 
     failed, itch = [], ItchSite()
     jobs = [threading.Thread(target=group, args=job) for job in (
-        ("play", [check_play, check_kept]), ("together", [check_together]), ("renew", [check_renew]), ("window", [check_window], itch.url.rstrip("/")), ("itch", [check_itch], itch.url.rstrip("/")), ("hidden", [check_hidden]),
+        ("play", [check_play, check_kept]), ("together", [check_together]), ("party", [check_party]), ("renew", [check_renew]), ("window", [check_window], itch.url.rstrip("/")), ("itch", [check_itch], itch.url.rstrip("/")), ("hidden", [check_hidden]),
         ("safety", [check_url, check_wrongkey, check_rightkey]), ("origin", [check_origin], "https://hellfeather.example"))]
     for job in jobs:
         job.start()

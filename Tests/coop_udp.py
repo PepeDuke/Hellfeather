@@ -12,7 +12,11 @@ Hellfeather.exe clients (--coop-smoke 300) over encrypted UDP v2:
   - Server exits cleanly with auditClean=1, and `HellfeatherServer --audit` exits 0.
 """
 from pathlib import Path
+import argparse
+import json
+import math
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -42,18 +46,34 @@ def extract_metric(line: str, name: str) -> int:
     return int(m.group(1))
 
 
+def pair_timing(log):
+    ticks = [int(line.split()[1]) / 1000 for line in log.splitlines() if line.startswith("PAIR_TICK_US ")]
+    summary = next((line for line in log.splitlines() if line.startswith("HellfeatherServer stopped cleanly:")), "")
+    if len(ticks) < 120 or extract_metric(summary, "peakPeers") != 2:
+        raise RuntimeError(f"Expected two peers for at least 120 ticks, got {len(ticks)} samples")
+    return dict(peers=2, ticks=len(ticks), mean_ms=statistics.mean(ticks),
+                p95_ms=sorted(ticks)[math.ceil(len(ticks) * .95) - 1], max_ms=max(ticks),
+                over_budget=sum(t > 1000 / 60 for t in ticks))
+
+
 def main() -> None:
-    if not SERVER_EXE.is_file():
-        sys.exit(f"Missing {SERVER_EXE}; run duck build Hellfeather.Server.dkp first")
-    if not CLIENT_EXE.is_file():
-        sys.exit(f"Missing {CLIENT_EXE}; run duck build Hellfeather.Windows.dkp first")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--benchmark", action="store_true", help="measure two-peer server ticks (release by default)")
+    parser.add_argument("--profile", choices=("debug", "release"))
+    args = parser.parse_args()
+    profile = args.profile or ("release" if args.benchmark else "debug")
+    server_exe, client_exe = (exe.parents[1] / profile / exe.name for exe in (SERVER_EXE, CLIENT_EXE))
+    if not server_exe.is_file():
+        sys.exit(f"Missing {server_exe}; run duck build Hellfeather.Server.dkp first")
+    if not client_exe.is_file():
+        sys.exit(f"Missing {client_exe}; run duck build Hellfeather.Windows.dkp first")
 
     with tempfile.TemporaryDirectory(prefix="hellfeather_coop_") as tmp:
         port_file = Path(tmp) / "port.txt"
         secrets = Path(tmp) / ".env"
         records_dir = Path(tmp) / "records"
         accounts_dir = Path(tmp) / "accounts"
-        made = subprocess.run([str(SERVER_EXE), "--make-secrets", str(secrets)], cwd=ROOT, capture_output=True, text=True, timeout=60)
+        made = subprocess.run([str(server_exe), "--make-secrets", str(secrets)], cwd=ROOT, capture_output=True, text=True, timeout=60)
         keys = [l.split("=", 1)[1].strip() for l in made.stdout.splitlines() if l.startswith("SERVER_PUBLIC_KEY=")]
         assert made.returncode == 0 and len(keys) == 1, f"Could not make secrets:\n{made.stdout}{made.stderr}"
         server_key = keys[0]
@@ -62,13 +82,14 @@ def main() -> None:
         server_log_fh = server_log.open("w", encoding="utf-8")
         server = subprocess.Popen(
             [
-                str(SERVER_EXE),
+                str(server_exe),
                 "--bind", "127.0.0.1",
                 "--port", "0",
                 "--seed", "7",
                 "--snapshot-interval", "2",
                 "--max-ticks", "2400",
                 "--coop-spawn-near",
+                *(["--benchmark-pair"] if args.benchmark else []),
                 "--stop-when-empty",
                 "--port-file", str(port_file),
                 "--records", str(records_dir),
@@ -87,7 +108,7 @@ def main() -> None:
             port = wait_for_port(port_file, 60.0)
             c1 = subprocess.Popen(
                 [
-                    str(CLIENT_EXE),
+                    str(client_exe),
                     "--connect", "127.0.0.1",
                     "--server-key", server_key,
                     "--port", str(port),
@@ -102,7 +123,7 @@ def main() -> None:
             )
             c2 = subprocess.Popen(
                 [
-                    str(CLIENT_EXE),
+                    str(client_exe),
                     "--connect", "127.0.0.1",
                     "--server-key", server_key,
                     "--port", str(port),
@@ -131,6 +152,12 @@ def main() -> None:
             assert c1_lines and c2_lines and srv_lines, f"Missing summary:\nC1:{c1_out}\nC2:{c2_out}\nSRV:{srv_out}"
 
             srv_line = srv_lines[-1]
+            if args.benchmark:
+                result = pair_timing(srv_out)
+                result.update(scene="coop", profile=profile, actor_frames=extract_metric(srv_line, "coopActorFrames"),
+                              clients=[{k: extract_metric(line, k) for k in ("stalls", "corrections", "shotsShown")}
+                                       for line in (c1_lines[-1], c2_lines[-1])])
+                print(json.dumps(result), flush=True)
             assert extract_metric(srv_line, "coopOpened") == 1, f"Expected coopOpened=1: {srv_line}"
             assert extract_metric(srv_line, "coopHits") >= 1, f"Expected coopHits>=1: {srv_line}"
             assert extract_metric(srv_line, "coopActorFrames") >= 20, f"Expected coopActorFrames>=20: {srv_line}"
@@ -149,7 +176,7 @@ def main() -> None:
 
             # Offline CLI audit against the persisted SQLite ledger database.
             audit = subprocess.run(
-                [str(SERVER_EXE), "--records", str(records_dir), "--audit"],
+                [str(server_exe), "--records", str(records_dir), "--audit"],
                 cwd=ROOT,
                 capture_output=True,
                 text=True,

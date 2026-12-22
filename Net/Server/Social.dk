@@ -12,7 +12,10 @@ HellfeatherPresence
     uint64 CharacterId
     uint32 ClientId
     uint32 NetId
+    // In a match, where a group can't reach them.
     bool Busy
+    // The shared world they are in, or -1.
+    int World = -1
     int Roasts
     double NextAction
     double NextHint
@@ -26,6 +29,9 @@ HellfeatherSocialService
     QuaxelHubPartyService Groups
     HellfeatherInvitation [] Invitations
     HellfeatherPresence [] Online
+    // On their way to a groupmate, and gone from a group (PartyWorlds.dk).
+    HellfeatherVisit [] Visits
+    uint64 [] Departed
 
     int Find(uint64 id)
     {
@@ -123,6 +129,42 @@ HellfeatherSocialService
         Notify(server, p, note)
     }
 
+    bool InMatch(int p) { return p >= 0 && p < Online.Len && Online[p].Busy }
+
+    // Leaves the group, and with it the world it shares.
+    LeaveGroup(uint64 id)
+    {
+        if Group(id) < 0 { return }
+        Forget(id)
+        Departed += id
+    }
+
+    StartVisit(uint64 from, uint64 to, double now)
+    {
+        for i : (int)Visits.Len - 1; i >= 0; i-- { if Visits[i].From == from { Visits -= [i] } }
+        HellfeatherVisit visit
+        visit.From = from
+        visit.To = to
+        visit.Until = now + HellfeatherPartyWorlds.VisitSeconds
+        Visits += visit
+    }
+
+    // To a groupmate at once. A friend's group is joined first, if it has room.
+    -bool GoTo(uint64 me, uint64 target, HellfeatherRoster& roster, double now, QuaxelLedgerService& ledger)
+    {
+        int a = Find(target)
+        if a < 0 || Online[a].Busy { return false }
+        if Group(me) < 0 || Group(me) != Group(target) {
+            int f = roster.FriendIndex(me, target)
+            if f < 0 || !roster.Friends[f].Accepted || Group(me) >= 0 { return false }
+            int g = Group(target)
+            uint64 lead = g < 0 ? target | Groups.Parties[g].Members[0].CharacterId
+            if !JoinGroup(me, lead, now, ledger) { return false }
+        }
+        StartVisit(me, target, now)
+        return true
+    }
+
     -bool CanInvite(uint64 sender, uint64 receiver)
     {
         int g = Group(sender)
@@ -150,7 +192,15 @@ HellfeatherSocialService
         int i = Invitation(inviter, me)
         int a = Find(inviter)
         int b = Find(me)
-        if i < 0 || Invitations[i].Expires <= now || a < 0 || b < 0 || Online[a].Busy || Online[b].Busy || !CanInvite(inviter, me) { return false }
+        if i < 0 || Invitations[i].Expires <= now || a < 0 || b < 0 || Online[a].Busy || Online[b].Busy { return false }
+        return JoinGroup(me, inviter, now, ledger)
+    }
+
+    -bool JoinGroup(uint64 me, uint64 inviter, double now, QuaxelLedgerService& ledger)
+    {
+        int a = Find(inviter)
+        int b = Find(me)
+        if a < 0 || b < 0 || !CanInvite(inviter, me) { return false }
         uint32 pid = Groups.PartyOf(inviter)
         if pid == (uint32)0 {
             pid = Groups.CreateParty(inviter, Online[a].NetId, (uint32)0, (uint32)0, (uint32)0, (uint32)0, (uint32)0, ledger)
@@ -210,7 +260,7 @@ HellfeatherSocialService
             FriendRequest(roster, server, p, q, target, op)
             return
         }
-        if slots[p] >= 0 || (op != HellfeatherSocialOp.Leave && (q < 0 || slots[q] >= 0)) {
+        if Online[p].Busy || (op != HellfeatherSocialOp.Leave && (q < 0 || Online[q].Busy)) {
             Notify(server, p, "Group members must be online and outside a match.")
             return
         }
@@ -221,14 +271,19 @@ HellfeatherSocialService
         } else if op == HellfeatherSocialOp.Join && Join(me, target, now, ledger) {
             Notify(server, q, sender + " joined your group.")
             Notify(server, p, "Joined " + roster.NicknameOf(target) + "'s group.")
+            // The group plays as one: the newcomer goes to who asked them.
+            StartVisit(me, target, now)
+        } else if op == HellfeatherSocialOp.Visit && GoTo(me, target, roster, now, ledger) {
+            Notify(server, p, "On your way to " + roster.NicknameOf(target) + ".")
+            Notify(server, q, sender + " is on the way to you.")
         } else if op == HellfeatherSocialOp.Decline && Invitation(target, me) >= 0 {
             DropInvite(Invitation(target, me))
             Notify(server, q, sender + " declined your group invitation.")
         } else if op == HellfeatherSocialOp.Leave && Group(me) >= 0 {
-            Forget(me)
+            LeaveGroup(me)
             Notify(server, p, "You left the group.")
         } else if op == HellfeatherSocialOp.Kick && Leads(me) && Group(me) >= 0 && Group(me) == Group(target) {
-            Forget(target)
+            LeaveGroup(target)
             Notify(server, q, "You were removed from the group.")
         } else {
             Notify(server, p, "Group full or invitation no longer available.")
@@ -249,6 +304,8 @@ HellfeatherSocialService
             row.Member = g >= 0 && Groups.PartyOf(me) == Groups.Parties[g].PartyId
             row.Leader = row.Member && Leads(other)
             row.Busy = Online[q].Busy || (g >= 0 && !row.Member)
+            int mine = Find(me)
+            row.Here = mine >= 0 && Online[q].World >= 0 && Online[mine].World == Online[q].World
             row.Invited = Invitation(other, me) >= 0
             row.Inviting = Invitation(me, other) >= 0
         }
@@ -300,9 +357,11 @@ HellfeatherSocialService
                 int a = HellfeatherAreaRuns.Find(areas, Online[i].ClientId)
                 if a >= 0 { worn = areas.Runs[a].Game.Inventory.Items.RoastCount() }
             }
-            if Online[i].Busy == (slots[i] >= 0) && Online[i].Roasts == worn { continue }
+            bool match = slot >= 0 && HellfeatherCoopRuns.RealmAt(runs, slot) == HellfeatherRealm.BattleRoyale.Value
+            if Online[i].Busy == match && Online[i].World == slot && Online[i].Roasts == worn { continue }
+            Online[i].World = slot
             Online[i].Roasts = worn
-            Online[i].Busy = slots[i] >= 0
+            Online[i].Busy = match
             if Online[i].Busy { Expire(now, Online[i].CharacterId) }
             Refresh()
         }

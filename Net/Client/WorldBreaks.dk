@@ -24,8 +24,59 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         }
     }
 
+    // What was dropped while the party's world was still being built.
+    -QuaxelGroundLootEvent [] PartyLoot
+
+    -HearGroundLoot(QuaxelWorld& world, QuaxelGroundLootEvent gl)
+    {
+        if gl.Op == QuaxelGroundLootOp.Spawn && IsValid((HellfeatherItems)(int)gl.ItemCode) {
+            OnlineNet.CoopLootSpawnsReceived++
+            HellfeatherItems item = (HellfeatherItems)(int)gl.ItemCode
+            bool isPub = (gl.Flags & QuaxelGroundLootFlags.IsPublic) != (uint8)0
+            bool placed = false
+            if item == HellfeatherItems.Gold {
+                placed = Ground.PlaceGold(world, Math.Max(1, gl.Amount), gl.Position)
+            } else if item == HellfeatherItems.BlackFeather {
+                placed = Ground.PlaceFeathers(world, Math.Max(1, gl.Amount), gl.Position)
+            } else {
+                HellfeatherItemMods mods
+                mods.Clear()
+                bool unknown = (gl.Flags & QuaxelGroundLootFlags.Unidentified) != (uint8)0
+                if (gl.Flags & QuaxelGroundLootFlags.Plain) == (uint8)0 && gl.Rarity > (uint8)0 {
+                    // An unidentified find shows its rarity only;
+                    // its mods stay with the server until identified.
+                    if unknown { mods.Rarity = (HellfeatherRarity)(int)gl.Rarity }
+                    else { mods = HellfeatherItemMods.RollAs(item, (HellfeatherRarity)(int)gl.Rarity, (int)gl.ModSeed) }
+                    mods.Unidentified = unknown
+                }
+                if HellfeatherItems.IsArrow(item) { mods.Stack = Math.Max(1, gl.Amount) }
+                placed = Ground.PlaceWith(world, item, mods, gl.Position)
+            }
+            if placed && Ground.Entries.Len > 0 {
+                int idx = (int)Ground.Entries.Len - 1
+                Ground.Entries[idx].ServerDropId = gl.DropId
+                Ground.Entries[idx].IsPublicDrop = isPub
+            }
+        } else if gl.Op == QuaxelGroundLootOp.Despawn {
+            OnlineNet.CoopLootDespawnsReceived++
+            for gi : (int)Ground.Entries.Len - 1; gi >= 0; gi-- {
+                if Ground.Entries[gi].ServerDropId == gl.DropId {
+                    Ground.Remove(world, gi)
+                    break
+                }
+            }
+        }
+    }
+
     -ReplayWaitingBreaks(QuaxelWorld& world)
     {
+        if PartyLoot.Len > 0 && InCoopInstance && !OnlineWorldless() && OnBreakGround() {
+            for i : 0; i < PartyLoot.Len; i++ {
+                QuaxelGroundLootEvent waiting = PartyLoot[i]
+                HearGroundLoot(world, waiting)
+            }
+            PartyLoot.Clear()
+        }
         if PartyBreaks.Len == 0 || !InCoopInstance || OnlineWorldless() || !OnBreakGround() { return }
         int i = 0
         while i < PartyBreaks.Len {
