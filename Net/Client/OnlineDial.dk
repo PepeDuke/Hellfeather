@@ -1,0 +1,134 @@
+// Reaching the server by name, and by its address when the name can't be
+// looked up or nobody answers there. Which of the two answered doesn't matter
+// for safety: the handshake only succeeds with the server's own key, so a
+// name that points somewhere else gets nothing from her.
+
+HellfeatherDialStep : int
+#@{
+    // Nothing to do yet.
+    Wait,
+    // Look the name up, again or for the first time.
+    LookUp,
+    // The lookup is done: call the address it found.
+    CallFound,
+    // Call the fallback address.
+    CallFallback
+}
+
+HellfeatherOnlineDial
+{
+    string Fallback = ""
+    bool OnFallback
+    -bool Looking
+    -double Since
+    -double BeganAt
+
+    // Begins with the host. `isName` is false for a plain address, which needs
+    // no lookup and is being called already.
+    Begin(string fallback, bool isName, double nowSeconds)
+    {
+        Fallback = fallback
+        OnFallback = false
+        Looking = isName
+        Since = nowSeconds
+        BeganAt = nowSeconds
+    }
+
+    bool IsLooking() { return Looking }
+
+    // Whether it has gone on so long that she should be told.
+    bool IsSlow(double nowSeconds) { return nowSeconds - BeganAt > HellfeatherOnlineDial.SlowSeconds }
+
+    // Call each frame until connected. `lookup` is QuaxelNet.LookupStatus().
+    HellfeatherDialStep Step(int lookup, double nowSeconds)
+    {
+        double waited = nowSeconds - Since
+        bool hasFallback = Length(Fallback) > 0
+        if Looking {
+            if lookup == 1 {
+                Looking = false
+                Since = nowSeconds
+                return HellfeatherDialStep.CallFound
+            }
+            if hasFallback && (lookup < 0 || waited > HellfeatherOnlineDial.LookupSeconds) { return TurnToFallback(nowSeconds) }
+            if lookup < 0 && waited > HellfeatherOnlineDial.LookupSeconds {
+                Since = nowSeconds
+                return HellfeatherDialStep.LookUp
+            }
+            return HellfeatherDialStep.Wait
+        }
+        if !hasFallback || waited <= HellfeatherOnlineDial.AnswerSeconds { return HellfeatherDialStep.Wait }
+        if !OnFallback { return TurnToFallback(nowSeconds) }
+        // Neither answered: the name again, which may point elsewhere by now.
+        OnFallback = false
+        Looking = true
+        Since = nowSeconds
+        return HellfeatherDialStep.LookUp
+    }
+
+    -HellfeatherDialStep TurnToFallback(double nowSeconds)
+    {
+        Looking = false
+        OnFallback = true
+        Since = nowSeconds
+        return HellfeatherDialStep.CallFallback
+    }
+}
+#{
+    #double LookupSeconds = 3.0
+    #double AnswerSeconds = 4.0
+    #double SlowSeconds = 8.0
+}
+T{
+    TheNameComesFirst()
+    {
+        HellfeatherOnlineDial dial()
+        dial.Begin("192.0.2.1", true, 0.0)
+        T.AreEqual(dial.Step(0, 0.1), HellfeatherDialStep.Wait)
+        T.AreEqual(dial.Step(1, 0.2), HellfeatherDialStep.CallFound)
+        T.AreEqual(dial.Step(1, 4.0), HellfeatherDialStep.Wait)
+        T.IsFalse(dial.OnFallback)
+        T.IsFalse(dial.IsSlow(4.0))
+    }
+
+    AFailedLookupFallsBackAtOnce()
+    {
+        HellfeatherOnlineDial dial()
+        dial.Begin("192.0.2.1", true, 0.0)
+        T.AreEqual(dial.Step(-1, 0.1), HellfeatherDialStep.CallFallback)
+        T.IsTrue(dial.OnFallback)
+        T.AreEqual(dial.Step(-1, 0.2), HellfeatherDialStep.Wait)
+    }
+
+    ASlowLookupFallsBack()
+    {
+        HellfeatherOnlineDial dial()
+        dial.Begin("192.0.2.1", true, 0.0)
+        T.AreEqual(dial.Step(0, 2.9), HellfeatherDialStep.Wait)
+        T.AreEqual(dial.Step(0, 3.1), HellfeatherDialStep.CallFallback)
+    }
+
+    // No answer at the name, then none at the address, then the name again.
+    SilenceTriesTheOther()
+    {
+        HellfeatherOnlineDial dial()
+        dial.Begin("192.0.2.1", true, 0.0)
+        T.AreEqual(dial.Step(1, 0.0), HellfeatherDialStep.CallFound)
+        T.AreEqual(dial.Step(1, 4.1), HellfeatherDialStep.CallFallback)
+        T.AreEqual(dial.Step(1, 8.0), HellfeatherDialStep.Wait)
+        T.AreEqual(dial.Step(1, 8.2), HellfeatherDialStep.LookUp)
+        T.IsTrue(dial.IsLooking())
+        T.AreEqual(dial.Step(1, 8.3), HellfeatherDialStep.CallFound)
+        T.IsTrue(dial.IsSlow(8.3))
+    }
+
+    WithoutAFallbackItKeepsAsking()
+    {
+        HellfeatherOnlineDial dial()
+        dial.Begin("", true, 0.0)
+        T.AreEqual(dial.Step(-1, 0.1), HellfeatherDialStep.Wait)
+        T.AreEqual(dial.Step(-1, 3.1), HellfeatherDialStep.LookUp)
+        dial.Begin("", false, 0.0)
+        T.AreEqual(dial.Step(-1, 60.0), HellfeatherDialStep.Wait)
+    }
+}

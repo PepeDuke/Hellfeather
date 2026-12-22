@@ -8,8 +8,11 @@
 // are shown as stars unless their eye is clicked, can't be copied while
 // hidden, and are wiped from memory once sent. Keys go through
 // HellfeatherTextEdit, and pasted text is typed in through the same rules.
-// "Stay logged in" asks the server for a kept login (HellfeatherSavedLogin),
+// "Stay logged in", when logging in, asks the server for a kept login (HellfeatherSavedLogin),
 // which logs her in by itself next time, until she logs out.
+// Embedded in a site she shares with strangers (itch.io), whose other games
+// could read what she types here, the form is a page of our own in a window
+// instead (InWindow): the server logs this game in from there.
 // Everything is in UI grid pixels.
 
 HellfeatherAccountAction : int
@@ -74,6 +77,47 @@ HellfeatherAccountScreen
         bool was = Hovered
         Hovered = false
         return was
+    }
+
+    // -- The login window -----------------------------------------------------
+
+    // Which page she logs in on: the form here, or a window of our own site.
+    bool InWindow() { return !HellfeatherSavedLogin.Allowed }
+
+    // The window shows this code, and the server logs in the game that told
+    // it. The same one until she's in, so an older window still works.
+    -QuaxelAccountToken WindowCode
+
+    // Opens the window. The message for the server goes in outBuf; 0 when
+    // the browser blocked the window.
+    int OpenWindow(int webPort, uint8 [256]& outBuf)
+    {
+        if !WindowCode.Has {
+            QuaxelAccountToken made
+            if !Crypto.Random((byte*)&made.Bytes[0], 32) { return 0 }
+            made.Has = true
+            WindowCode = made
+            made.Wipe()
+        }
+        string code = ""
+        string digits = "0123456789abcdef"
+        for i : 0; i < 32; i++ {
+            code = code + (string)char((int)CodeUnitAt(digits, (long)((int)WindowCode.Bytes[i] / 16)))
+            code = code + (string)char((int)CodeUnitAt(digits, (long)((int)WindowCode.Bytes[i] % 16)))
+        }
+        // The last is only for a server on this computer, with its own certificate.
+        string message = QuaxelUi.FormatInt(webPort) + " " + code + " " + (Registering ? "register" | "login") + " " + HellfeatherOnlinePlay.WebCertificate
+        if !QuaxelProcess.OpenWindow(HellfeatherAccountKeys.LoginPage, message) {
+            Status = "Your browser blocked the login window. Allow pop-ups for this page"
+            StatusIsError = true
+            return 0
+        }
+        Status = "Finish in the window that opened"
+        StatusIsError = false
+        QuaxelAccountToken shown = WindowCode
+        int length = QuaxelAccountCodec.EncodeToken(QuaxelAccountCodec.Await, shown, outBuf)
+        shown.Wipe()
+        return length
     }
 
     // -- Fields ---------------------------------------------------------------
@@ -202,6 +246,7 @@ HellfeatherAccountScreen
     // True when the form may go to the server; otherwise Status says why.
     bool ReadyToSend()
     {
+        if InWindow() { return true }
         if Waiting { return false }
         QuaxelAccountResultCode code = QuaxelAccountResultCode.Ok
         if Registering {
@@ -246,7 +291,7 @@ HellfeatherAccountScreen
             userName.Set(UserName)
             password.Set(Password)
             confirm.Set(Confirm)
-            n = QuaxelAccountCodec.EncodeRegister(email, userName, password, confirm, AcceptedTerms, Remember, outBuf)
+            n = QuaxelAccountCodec.EncodeRegister(email, userName, password, confirm, AcceptedTerms, false, outBuf)
             password.Wipe()
             confirm.Wipe()
         } else {
@@ -254,7 +299,7 @@ HellfeatherAccountScreen
             QuaxelAccountField password
             loginName.Set(LoginName)
             password.Set(LoginPassword)
-            n = QuaxelAccountCodec.EncodeLogin(loginName, password, Remember, outBuf)
+            n = QuaxelAccountCodec.EncodeLogin(loginName, password, Remember && HellfeatherSavedLogin.Allowed, outBuf)
             password.Wipe()
         }
         return n
@@ -269,6 +314,7 @@ HellfeatherAccountScreen
         if code == QuaxelAccountResultCode.BadUserName { HeardBadUserName = true }
         if code == QuaxelAccountResultCode.Ok {
             LoggedIn = true
+            WindowCode.Wipe()
             PlayingAs = userName
             Status = "Welcome, " + userName
             StatusIsError = false
@@ -290,6 +336,9 @@ HellfeatherAccountScreen
             int code = Keys.Events[i]
             if Keys.IsKey(code, HellfeatherKeys.Escape) {
                 action = HellfeatherAccountAction.Back
+            } else if InWindow() {
+                // Nothing to type here: Enter opens the window.
+                if Keys.IsKey(code, HellfeatherKeys.Enter) { action = Registering ? HellfeatherAccountAction.Register | HellfeatherAccountAction.Login }
             } else if Keys.IsKey(code, HellfeatherKeys.Tab) || Keys.IsKey(code, HellfeatherKeys.Down) {
                 bool back = shift && Keys.IsKey(code, HellfeatherKeys.Tab)
                 Focus = FieldAt((FocusIndex() + (back ? FieldCount() - 1 | 1)) % FieldCount())
@@ -329,7 +378,8 @@ HellfeatherAccountScreen
         HellfeatherAccountAction action = HellfeatherAccountAction.None
 
         int wide = 228
-        int tall = Registering ? 192 | 142
+        if InWindow() { return DrawWindowChoice(ui, gridWidth, gridHeight, px, py, pressed, wasHovering) }
+        int tall = Registering ? 187 | 151
         int left = (gridWidth - wide) / 2
         int top = Math.Max(4, (gridHeight - tall) / 2)
         ui.OverlayRect(0, 0, gridWidth, gridHeight, 0xC0000000)
@@ -361,10 +411,10 @@ HellfeatherAccountScreen
                 action = HellfeatherAccountAction.OpenTerms
                 Clicked = true
             }
-            y += 14
+        } else if HellfeatherSavedLogin.Allowed {
+            if Tickbox(ui, left + 8, y, Remember, px, py, pressed) { Remember = !Remember }
+            ui.OverlayText(left + 22, y + 1, "Stay logged in", 0xFFB8A888)
         }
-        if Tickbox(ui, left + 8, y, Remember, px, py, pressed) { Remember = !Remember }
-        ui.OverlayText(left + 22, y + 1, "Stay logged in", 0xFFB8A888)
         y += 16
         string send = Waiting ? "Please wait..." | (Registering ? "Create account" | "Log in")
         if Button(ui, left + (wide - 120) / 2, y, 120, 15, send, true, px, py, pressed) && ReadyToSend() {
@@ -372,7 +422,36 @@ HellfeatherAccountScreen
         }
         // Back, to play offline instead.
         if Button(ui, left + 4, top + 4, 34, 11, "Back", false, px, py, pressed) { action = HellfeatherAccountAction.Back }
-        if Length(Status) > 0 { Centered(ui, gridWidth, y + 21, Status, StatusIsError ? (uint)0xFFD07060 | (uint)0xFF90C080) }
+        // As many letters as the panel holds, on two lines when it takes them.
+        said : HellfeatherDialogue.Wrap(Status, (wide - 12) / 6)
+        for i : 0; i < (int)said.Len; i++ { Centered(ui, gridWidth, y + 20 + i * 10, said[i], StatusIsError ? (uint)0xFFD07060 | (uint)0xFF90C080) }
+        if Hovering >= 0 && Hovering != wasHovering { Hovered = true }
+        return action
+    }
+
+    // Log in or Register, each in the login window.
+    -HellfeatherAccountAction DrawWindowChoice(QuaxelUi& ui, int gridWidth, int gridHeight, int px, int py, bool pressed, int wasHovering)
+    {
+        HellfeatherAccountAction action = HellfeatherAccountAction.None
+        int wide = 228
+        int tall = 84
+        int left = (gridWidth - wide) / 2
+        int top = Math.Max(4, (gridHeight - tall) / 2)
+        ui.OverlayRect(0, 0, gridWidth, gridHeight, 0xC0000000)
+        ui.OverlayRect(left - 1, top - 1, wide + 2, tall + 2, 0xFF5A4636)
+        ui.OverlayRect(left, top, wide, tall, 0xF00C0A0A)
+        Centered(ui, gridWidth, top + 6, "Online play", 0xFFE0B860)
+        if Button(ui, left + 8, top + 28, 104, 17, "Log in", true, px, py, pressed) {
+            Registering = false
+            action = HellfeatherAccountAction.Login
+        }
+        if Button(ui, left + 116, top + 28, 104, 17, "Register", true, px, py, pressed) {
+            Registering = true
+            action = HellfeatherAccountAction.Register
+        }
+        if Button(ui, left + 4, top + 4, 34, 11, "Back", false, px, py, pressed) { action = HellfeatherAccountAction.Back }
+        said : HellfeatherDialogue.Wrap(Status, (wide - 12) / 6)
+        for i : 0; i < (int)said.Len; i++ { Centered(ui, gridWidth, top + 54 + i * 10, said[i], StatusIsError ? (uint)0xFFD07060 | (uint)0xFF90C080) }
         if Hovering >= 0 && Hovering != wasHovering { Hovered = true }
         return action
     }
@@ -497,8 +576,10 @@ HellfeatherAccountScreen
 HellfeatherAccountKeys
 #{
     // The Terms of Service page. Fixed here, never from input or a file, so
-    // opening it can't run anything else. Set to the real page before release.
-    #string TermsUrl = "https://hellfeather.game/terms"
+    // opening it can't run anything else.
+    #string TermsUrl = "https://hellfeather.net/terms"
+    // The login window's page (Web/login); the staging and test pages set their own.
+    string LoginPage = "https://hellfeather.net/login/"
 
     int CharFor(int key, bool shift)
     {
@@ -529,18 +610,8 @@ HellfeatherAccountKeys
         return 0
     }
 
-    // Opens the terms in her browser. The address is the fixed one above, and
-    // only plain URL characters pass, so nothing can ride along into the command.
-    bool OpenTerms()
-    {
-        string url = HellfeatherAccountKeys.TermsUrl
-        for i : (long)0; i < Length(url); i++ {
-            int c = (int)CodeUnitAt(url, i)
-            bool ok = QuaxelAccountRules.IsLetter(c) || QuaxelAccountRules.IsDigit(c) || c == 58 || c == 47 || c == 46 || c == 45 || c == 95
-            if !ok { return false }
-        }
-        return QuaxelProcess.Run("start \"\" \"" + url + "\"") == 0
-    }
+    // Opens the terms in her browser.
+    bool OpenTerms() { return QuaxelProcess.OpenPage(HellfeatherAccountKeys.TermsUrl) }
 }
 T{
     FieldsTakeOnlyWhatTheirRulesAllow()
@@ -583,6 +654,8 @@ T{
         T.IsFalse(screen.ReadyToSend())
         T.AreEqual(screen.Status, QuaxelAccountRules.Message(QuaxelAccountResultCode.TermsNotAccepted))
         screen.AcceptedTerms = true
+        // Staying logged in is for logging in: registering never asks for it.
+        screen.Remember = true
         T.IsTrue(screen.ReadyToSend())
         uint8 [256] buf
         int n = screen.Encode(buf)

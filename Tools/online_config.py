@@ -19,7 +19,11 @@ OUT = ROOT / "Source" / "Generated" / "OnlineConfig.dk"
 RULES = {
     # An IPv4 address or a host name: letters, digits, dots and hyphens.
     "ONLINE_HOST": re.compile(r"(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?)"),
+    # Tried when the host's name can't be looked up or doesn't answer: its IPv4.
+    "ONLINE_FALLBACK_HOST": re.compile(r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}"),
     "ONLINE_PORT": re.compile(r"[0-9]{1,5}"),
+    # Where the server listens for browsers (HTTP/3 and WebTransport, over UDP).
+    "ONLINE_WEB_PORT": re.compile(r"[0-9]{1,5}"),
     "ONLINE_SEED": re.compile(r"[0-9]{1,9}"),
     # The server's public key: exactly 64 hex digits.
     "ONLINE_SERVER_KEY": re.compile(r"[0-9a-fA-F]{64}"),
@@ -46,11 +50,13 @@ def read_env(path):
 def main():
     values = read_env(ENV) if ENV.exists() else {}
     host = values.get("ONLINE_HOST", "")
+    fallback = values.get("ONLINE_FALLBACK_HOST", "")
     port = int(values.get("ONLINE_PORT", "7777"))
+    web_port = int(values.get("ONLINE_WEB_PORT", "7779"))
     seed = int(values.get("ONLINE_SEED", "7"))
     key = values.get("ONLINE_SERVER_KEY", "").lower()
-    if not 1 <= port <= 65535:
-        sys.exit("client.env: ONLINE_PORT must be 1-65535")
+    if not 1 <= port <= 65535 or not 1 <= web_port <= 65535:
+        sys.exit("client.env: ONLINE_PORT and ONLINE_WEB_PORT must be 1-65535")
     if seed < 1:
         sys.exit("client.env: ONLINE_SEED must be positive")
     if bool(host) != bool(key):
@@ -62,7 +68,9 @@ def main():
         "HellfeatherOnlineServer\n"
         "#{\n"
         f"    #string Host = \"{host}\"\n"
+        f"    #string FallbackHost = \"{fallback}\"\n"
         f"    #int Port = {port}\n"
+        f"    #int WebPort = {web_port}\n"
         f"    #int Seed = {seed}\n"
         "    // The server's public key, as 64 hex digits. The client trusts only it.\n"
         f"    #string ServerKey = \"{key}\"\n"

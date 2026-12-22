@@ -55,13 +55,24 @@ With an activated Emscripten SDK, build and serve the browser version:
 
 ```powershell
 ./build.ps1 -Platform web -Profile release
-python -m http.server 8000 --bind 127.0.0.1 --directory .duck/build/web/wasm64/release/site
+python ../Quaxel-Engine/Tools/Web/serve.py .duck/build/web/wasm64/release/site
 ```
 
-Open `http://127.0.0.1:8000/Hellfeather.html` in a browser supporting WebGPU,
+Open `http://127.0.0.1:8000/` in a browser supporting WebGPU,
 WebAssembly Memory64 and JSPI. Click New Character or Continue to play.
 Saves stay in this browser at the same origin. For command-line starts, pass
-one URL parameter per argument, for example `?arg=--start&arg=mill`.
+one URL parameter per argument, for example `?arg=--start&arg=mill`. That works only on this computer.
+
+The same build makes `Hellfeather-itch.zip` beside `site/`, the upload for
+itch.io. Every game there shares one address, so that version has no
+"Stay logged in", keeps a second copy of saves, and logs in through a window
+on hellfeather.net (`Web/login`), where other games can't read the password.
+
+`Web/` holds the pages of hellfeather.net; each deploy puts them on the server
+with the browser game. `python Tests/web_udp.py` plays the browser version
+online against a local server in a hidden Chrome, and
+`python Tests/web_compare.py FOLDER` takes the same pictures on Windows and in
+the browser, side by side.
 
 All configurations compile the same game source. The x64 Windows build
 requires the Vulkan SDK and opens a resizable window. Use `--no-menu` to start playing immediately, and `--res 1920x1080` to open the window at another size in pixels.

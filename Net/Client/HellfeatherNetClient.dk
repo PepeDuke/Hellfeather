@@ -177,6 +177,11 @@ HellfeatherOnlineClient
     long Freq
     long OriginTicks
     double LastConnectAttemptSec = -10.0
+    // Which address is being tried, and whether she was told it takes long.
+    HellfeatherOnlineDial Dial
+    bool ToldSlow
+    // When a browser last opened a session with the server.
+    double LastSessionSec
     int ReplicatedBreaksApplied
     int PredictedBreakEchoesDeduped
     int BreakHashMatches
@@ -913,20 +918,21 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     bool OnlineClientConnect(QuaxelWorld& world)
     {
         if Length(ConnectHost) == 0 { return false }
+        // A browser opens a session with the server's web port. Everyone else
+        // sends to its address, which a name must be looked up for first.
+        bool byUrl = QuaxelNet.ConnectsByUrl()
         QuaxelNetAddress serverAddr
-        if !QuaxelNet.ResolveAddress(ConnectHost, ConnectPort, serverAddr) {
-            Print("OnlineClientConnect: failed to resolve " + ConnectHost)
-            return false
-        }
+        bool known = QuaxelNet.ResolveAddress(ConnectHost, byUrl ? (uint16)OnlineWebPort() | ConnectPort, serverAddr)
         string bindHost = ConnectHost == "127.0.0.1" ? "127.0.0.1" | "0.0.0.0"
-        if !QuaxelNet.OpenHost(bindHost, (uint16)0) {
-            Print("OnlineClientConnect: failed to open UDP socket")
+        if !(byUrl ? OpenWebSession() | QuaxelNet.OpenHost(bindHost, (uint16)0)) {
+            Print("OnlineClientConnect: failed to open a connection")
             return false
         }
-        QuaxelNetEndpoint ep
-        ep.Family = serverAddr.Family
-        ep.Port = serverAddr.Port
-        for i : 0; i < 16; i++ { ep.Address[i] = serverAddr.Bytes[i] }
+        if !known && !QuaxelNet.BeginLookup(ConnectHost) {
+            Print("OnlineClientConnect: failed to look up " + ConnectHost)
+            QuaxelNet.Close()
+            return false
+        }
 
         // A random id for this connection unless one was given, so no two
         // players present the same id (the server would take one for the other).
@@ -958,9 +964,63 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         uint8 [32] serverKey
         if QuaxelHex.Decode32(keyText, serverKey) { OnlineNet.Client.SetExpectedServerPublicKey(serverKey) }
         else { Print("OnlineClientConnect: no server key to check the server against; logging in is disabled") }
-        OnlineNet.Client.ConnectUdp(NetClientId, ep, 0.0, outbox)
-        OnlineNet.FlushOutbox(outbox)
+        string fallback = HellfeatherOnlinePlay.FallbackHost
+        if Length(fallback) == 0 && ConnectHost == HellfeatherOnlineServer.Host { fallback = HellfeatherOnlineServer.FallbackHost }
+        // A browser needs the name, for its certificate.
+        if byUrl { fallback = "" }
+        OnlineNet.Dial.Begin(fallback, !known, 0.0)
+        if known {
+            OnlineNet.Client.ConnectUdp(NetClientId, OnlineEndpoint(serverAddr), 0.0, outbox)
+            OnlineNet.FlushOutbox(outbox)
+        }
         return true
+    }
+
+    -QuaxelNetEndpoint OnlineEndpoint(QuaxelNetAddress addr)
+    {
+        QuaxelNetEndpoint ep
+        ep.Family = addr.Family
+        ep.Port = addr.Port
+        for i : 0; i < 16; i++ { ep.Address[i] = addr.Bytes[i] }
+        return ep
+    }
+
+    int OnlineWebPort() { return HellfeatherOnlinePlay.WebPort > 0 ? HellfeatherOnlinePlay.WebPort | HellfeatherOnlineServer.WebPort }
+
+    -bool OpenWebSession()
+    {
+        QuaxelNet.PinCertificate(HellfeatherOnlinePlay.WebCertificate)
+        int port = OnlineWebPort()
+        return QuaxelNet.OpenHost("https://" + ConnectHost + ":" + QuaxelUi.FormatInt(port) + "/play", (uint16)port)
+    }
+
+    // Until the server answers: the lookup, the fallback address, a browser's
+    // session that failed, and telling her when it takes long.
+    -DialServer(double nowSec, QuaxelPacketOutbox& outbox)
+    {
+        if OnlineNet.Client.State == QuaxelNetConnectionState.Connected {
+            if OnlineNet.ToldSlow && !Account.StatusIsError { Account.Status = "" }
+            OnlineNet.ToldSlow = false
+            return
+        }
+        if QuaxelNet.ConnectsByUrl() && !QuaxelNet.IsOpen() && nowSec - OnlineNet.LastSessionSec > 2.0 {
+            OnlineNet.LastSessionSec = nowSec
+            OpenWebSession()
+        }
+        HellfeatherDialStep step = OnlineNet.Dial.Step(QuaxelNet.LookupStatus(), nowSec)
+        if step == HellfeatherDialStep.LookUp { QuaxelNet.BeginLookup(ConnectHost) }
+        QuaxelNetAddress addr
+        bool call = false
+        if step == HellfeatherDialStep.CallFound { call = QuaxelNet.LookupAddress(ConnectPort, addr) }
+        else if step == HellfeatherDialStep.CallFallback { call = QuaxelNet.ResolveAddress(OnlineNet.Dial.Fallback, ConnectPort, addr) }
+        if call {
+            OnlineNet.LastConnectAttemptSec = nowSec
+            OnlineNet.Client.ConnectUdp(NetClientId, OnlineEndpoint(addr), nowSec, outbox)
+        }
+        if OnlineNet.Dial.IsSlow(nowSec) && !OnlineNet.ToldSlow {
+            OnlineNet.ToldSlow = true
+            Account.Status = "Can't reach the server yet, still trying. Some networks block games (UDP)."
+        }
     }
 
     // Connects over OnlineNet.Loopback, set first, to a server in this
@@ -1015,7 +1075,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         // told, and goes back to the start screen, instead of playing on alone.
         if OnlineNet.Client.State == QuaxelNetConnectionState.Connected && !ConnectionLost {
             if LastHeardSec <= 0.0 { LastHeardSec = nowSec }
-            if nowSec - LastHeardSec > HellfeatherOnlineServer.SilenceSeconds {
+            bool sessionEnded = QuaxelNet.ConnectsByUrl() && !QuaxelNet.IsOpen()
+            if sessionEnded || nowSec - LastHeardSec > HellfeatherOnlineServer.SilenceSeconds {
                 ConnectionLost = true
                 Print("Connection lost: nothing from the server for " + QuaxelUi.FormatInt((int)(nowSec - LastHeardSec)) + " s")
                 OnlineNet.Client.DisconnectUdp(nowSec, outbox)
@@ -1034,6 +1095,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             RestartToMenu()
             return
         }
+
+        if !link { DialServer(nowSec, outbox) }
 
         // Retry handshake every 0.5 s until the server replies with ConnectAccept.
         if OnlineNet.Client.State == QuaxelNetConnectionState.Connecting && nowSec - OnlineNet.LastConnectAttemptSec >= 0.5 {

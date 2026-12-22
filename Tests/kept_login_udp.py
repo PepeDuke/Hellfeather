@@ -1,5 +1,5 @@
-"""Stay logged in, live over local UDP: one hidden client registers with the
-box ticked, then a fresh client with no test user logs in by itself.
+"""Stay logged in, live over local UDP: one hidden client registers, the
+next logs in with the box ticked, then a fresh client with no test user logs in by itself.
 
     python Tests/kept_login_udp.py [--client FILE] [--server FILE]
 
@@ -16,8 +16,13 @@ from hub_visibility_udp import wait_for_port
 from multiplayer_udp import CLIENT_EXE, SERVER_EXE, ROOT
 
 SAVED = ROOT / "Saves" / "login.bin"
+REGISTER = """resolution 960x540
+login register
+net report register
+end
+"""
 FIRST = """resolution 960x540
-login register remember
+login remember
 wait until loggedin max 30s
 enter Ember
 wait until playing max 90s
@@ -57,18 +62,18 @@ def main():
             port = str(wait_for_port(tmp / "port", 90))
             user = tmp / "Ember.env"
             user.write_text("TEST_EMAIL=Ember@example.com\nTEST_USER=Ember\nTEST_PASSWORD=feathers and ash\n")
-            for label, text in (("first", FIRST), ("second", SECOND)):
+            for label, text in (("register", REGISTER), ("first", FIRST), ("second", SECOND)):
                 shot = tmp / f"{label}.qshot"
                 shot.write_text(text)
                 command = [args.client, "--connect", "127.0.0.1", "--port", port, "--server-key", key,
                            "--live", "--shot-file", shot, "--hidden"]
-                if label == "first":
+                if label != "second":
                     command += ["--test-user", user]
                 run = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=240)
                 if run.returncode or f"NET_REPORT {label} connected=1" not in run.stdout:
                     print(run.stdout[-3000:])
                     raise RuntimeError(f"the {label} client did not get in (exit {run.returncode})")
-                assert SAVED.exists(), f"no kept login after the {label} client"
+                assert SAVED.exists() == (label != "register"), f"wrong kept login after the {label} client"
         finally:
             server.kill()
             server.wait(timeout=15)

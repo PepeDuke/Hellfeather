@@ -49,7 +49,7 @@ def main():
         def client(name, script):
             user = tmp / (name + ".env")
             user.write_text(f"TEST_EMAIL={name}@example.com\nTEST_USER={name}\nTEST_PASSWORD=feathers and ash\n")
-            return start(name, [str(CLIENT), "--connect", "127.0.0.1", "--port", port, "--server-key", key, "--live",
+            return start(name, [str(CLIENT), "--connect", "127.0.0.1", "--port", port, "--server-key", key, "--live", "--hidden",
                                 "--test-user", str(user), "--shot-file", str(ROOT / "Tests/Online" / script)])
 
         try:
