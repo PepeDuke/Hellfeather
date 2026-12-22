@@ -8,6 +8,8 @@
 // are shown as stars unless their eye is clicked, can't be copied while
 // hidden, and are wiped from memory once sent. Keys go through
 // HellfeatherTextEdit, and pasted text is typed in through the same rules.
+// "Stay logged in" asks the server for a kept login (HellfeatherSavedLogin),
+// which logs her in by itself next time, until she logs out.
 // Everything is in UI grid pixels.
 
 HellfeatherAccountAction : int
@@ -32,6 +34,10 @@ HellfeatherAccountScreen
     string Password = ""
     string Confirm = ""
     bool AcceptedTerms
+    // "Stay logged in": the server gives a token to keep instead of her password.
+    bool Remember
+    // Logging in with the kept token, not the form: a refusal means the form.
+    bool Resuming
     HellfeatherAccountField Focus = HellfeatherAccountField.LoginName
     // What the last answer or check said.
     string Status = ""
@@ -240,7 +246,7 @@ HellfeatherAccountScreen
             userName.Set(UserName)
             password.Set(Password)
             confirm.Set(Confirm)
-            n = QuaxelAccountCodec.EncodeRegister(email, userName, password, confirm, AcceptedTerms, outBuf)
+            n = QuaxelAccountCodec.EncodeRegister(email, userName, password, confirm, AcceptedTerms, Remember, outBuf)
             password.Wipe()
             confirm.Wipe()
         } else {
@@ -248,7 +254,7 @@ HellfeatherAccountScreen
             QuaxelAccountField password
             loginName.Set(LoginName)
             password.Set(LoginPassword)
-            n = QuaxelAccountCodec.EncodeLogin(loginName, password, outBuf)
+            n = QuaxelAccountCodec.EncodeLogin(loginName, password, Remember, outBuf)
             password.Wipe()
         }
         return n
@@ -258,6 +264,7 @@ HellfeatherAccountScreen
     Hear(QuaxelAccountResultCode code, string userName)
     {
         Waiting = false
+        Resuming = false
         Answers++
         if code == QuaxelAccountResultCode.BadUserName { HeardBadUserName = true }
         if code == QuaxelAccountResultCode.Ok {
@@ -322,7 +329,7 @@ HellfeatherAccountScreen
         HellfeatherAccountAction action = HellfeatherAccountAction.None
 
         int wide = 228
-        int tall = Registering ? 178 | 128
+        int tall = Registering ? 192 | 142
         int left = (gridWidth - wide) / 2
         int top = Math.Max(4, (gridHeight - tall) / 2)
         ui.OverlayRect(0, 0, gridWidth, gridHeight, 0xC0000000)
@@ -343,14 +350,7 @@ HellfeatherAccountScreen
         }
         if Registering {
             // The box, and the terms as a link to read them.
-            bool overBox = Inside(px, py, left + 8, y, 9, 9)
-            ui.OverlayRect(left + 8, y, 9, 9, overBox ? (uint)0xFFE0B060 | (uint)0xFF8A7458)
-            ui.OverlayRect(left + 9, y + 1, 7, 7, 0xFF100C0B)
-            if AcceptedTerms { ui.OverlayRect(left + 10, y + 2, 5, 5, 0xFFE0B860) }
-            if overBox && pressed {
-                AcceptedTerms = !AcceptedTerms
-                Clicked = true
-            }
+            if Tickbox(ui, left + 8, y, AcceptedTerms, px, py, pressed) { AcceptedTerms = !AcceptedTerms }
             ui.OverlayText(left + 22, y + 1, "I accept the", 0xFFB8A888)
             int linkX = left + 22 + 13 * 6
             string link = "Terms of Service"
@@ -361,8 +361,11 @@ HellfeatherAccountScreen
                 action = HellfeatherAccountAction.OpenTerms
                 Clicked = true
             }
-            y += 16
+            y += 14
         }
+        if Tickbox(ui, left + 8, y, Remember, px, py, pressed) { Remember = !Remember }
+        ui.OverlayText(left + 22, y + 1, "Stay logged in", 0xFFB8A888)
+        y += 16
         string send = Waiting ? "Please wait..." | (Registering ? "Create account" | "Log in")
         if Button(ui, left + (wide - 120) / 2, y, 120, 15, send, true, px, py, pressed) && ReadyToSend() {
             action = Registering ? HellfeatherAccountAction.Register | HellfeatherAccountAction.Login
@@ -455,6 +458,17 @@ HellfeatherAccountScreen
                 ui.OverlayRect(sx, sy, 1, 1, color)
             }
         }
+    }
+
+    // A 9x9 box, ticked or not; true when clicked.
+    -bool Tickbox(QuaxelUi& ui, int x, int y, bool ticked, int px, int py, bool pressed)
+    {
+        bool over = Inside(px, py, x, y, 9, 9)
+        ui.OverlayRect(x, y, 9, 9, over ? (uint)0xFFE0B060 | (uint)0xFF8A7458)
+        ui.OverlayRect(x + 1, y + 1, 7, 7, 0xFF100C0B)
+        if ticked { ui.OverlayRect(x + 2, y + 2, 5, 5, 0xFFE0B860) }
+        if over && pressed { Clicked = true }
+        return over && pressed
     }
 
     -bool Button(QuaxelUi& ui, int x, int y, int w, int h, string label, bool lit, int px, int py, bool pressed)
@@ -577,8 +591,19 @@ T{
         QuaxelAccountField password
         QuaxelAccountField confirm
         bool terms = false
-        T.IsTrue(QuaxelAccountCodec.DecodeRegister(buf, n, email, userName, password, confirm, terms))
+        bool stay = true
+        T.IsTrue(QuaxelAccountCodec.DecodeRegister(buf, n, email, userName, password, confirm, terms, stay))
         T.IsTrue(terms)
+        T.IsFalse(stay)
+        // Ticked, the login asks to stay logged in.
+        screen.ShowLogin()
+        screen.LoginName = "Raven"
+        screen.LoginPassword = "feathers and ash"
+        screen.Remember = true
+        T.IsTrue(screen.ReadyToSend())
+        int m = screen.Encode(buf)
+        T.IsTrue(QuaxelAccountCodec.DecodeLogin(buf, m, userName, password, stay))
+        T.IsTrue(stay)
         screen.WipePasswords()
         T.AreEqual(screen.Password, "")
         T.AreEqual(screen.Confirm, "")

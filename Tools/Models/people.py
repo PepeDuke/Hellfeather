@@ -1031,6 +1031,86 @@ def pilgrim_sitting():
     return b.rig, b.talking({'r_elbow': (-15, 0, 0)})
 
 
+def thornwick_gate_cuff():
+    """A Red Cuff gate guard at Thornwick's checkpoint: stout, burly, wide-bellied
+    bearded watchman matching the concept sheet — iron cap-helm with tall crimson
+    brow emblem, heavy slate-grey shoulder mantle with twin iron clasps, crimson
+    Red Cuff tabard, broad belt with brass buckle over a round belly, diagonal
+    leather satchel strap, hanging iron cuffs, and a stout guard truncheon."""
+    b = Body(shoulder=13.2, waist=13.4, depth=9.6, belly=3.6)
+    trouser = speckled(TROUSERS, 530, 2, 2)
+    tunic = speckled([CLOTH_GREY[0], CLOTH_GREY[1]], 531, 2, 2)
+    tabard = speckled([CLOTH_RED[0], CLOTH_RED[1]], 532, 2, 2)
+    cloak = speckled([CLOTH_GREY[0], CLOTH_GREY[1]], 533, 2, 3)
+
+    # Short, thick legs & wide cuffed leather boots
+    for side in (-5.0, 5.0):
+        b.part('root', capsule((side, 19, 0), (side, 10, 0.4), 4.0, 3.5), trouser)
+        b.part('root', capsule((side, 11, 0.4), (side, 2.0, 0.6), 3.8, 3.4), LEATHER[2])
+        b.part('root', ellipsoid((side, 2.2, 2.6), (3.8, 2.3, 4.8)), LEATHER[2])
+        b.part('root', ellipsoid((side, 10.6, 0.6), (4.1, 1.3, 4.0)), LEATHER[0])
+
+    # Broad, round-bellied charcoal tunic & crimson Red Cuff tabard
+    b.torso(tunic, low=26, high=54, grow=1.4)
+    b.skirt(tunic, hem=16, top=29, flare=3.2, grow=1.4)
+    # Extra round belly swell under the belt
+    b.part('chest', ellipsoid((0, 34.5, 3.2), (12.8, 9.2, 9.6)), tunic)
+    b.part('chest', where(column(26, 54, flat(6.8), flat(11.6), b.torso_c, power=2.3),
+                          lambda x, y, z: (np.abs(x) <= 5.8) & ((z > 4.5) | (z < -4.5))), tabard)
+    b.part('root', where(column(14, 29, flat(6.8), flat(11.6), flat(1.2), power=2.3),
+                         lambda x, y, z: (np.abs(x) <= 6.0) & ((z > 4.5) | (z < -4.5))), tabard)
+    # Prominent silver cuff-link rings on the lower front tabard
+    for sx in (-2.0, 2.0):
+        b.part('root', ellipsoid((sx, 20.0, 11.4), (1.6, 1.8, 0.8)), CLOTH_PALE[0])
+        b.part('root', ellipsoid((sx, 20.0, 11.7), (0.7, 0.9, 0.8)), tabard)
+
+    # Heavy slate-grey shoulder mantle & back cloak with twin round iron clasps
+    # The mantle rounds over the shoulders and in to the neck: full width up
+    # to 51, then a quarter-ellipse closing to neck width at 58.
+    def mantle_round(y):
+        return np.sqrt(np.clip(1.0 - ((y - 51.0) / 7.0) ** 2, 0.0, 1.0) * (y > 51) + (y <= 51))
+
+    b.part('chest', where(column(46, 58, lambda y: 6.0 + 9.0 * mantle_round(y), lambda y: 5.6 + 5.2 * mantle_round(y), b.torso_c, power=2.1),
+                          lambda x, y, z: (y > 49) | (z < -2.2)), cloak)
+    b.part('chest', where(column(17, 50, flat(13.8), flat(9.6), flat(-5.2), power=2.2),
+                          lambda x, y, z: z < -5.2), cloak)
+    for sx in (-5.2, 5.2):
+        b.part('chest', ellipsoid((sx, 49.5, 9.8), (1.8, 1.8, 1.1)), IRON[1])
+        b.part('chest', ellipsoid((sx, 49.5, 10.2), (0.8, 0.8, 0.9)), cloak)
+
+    # Broad leather belt & brass buckle cinching his big belly
+    b.belt(LEATHER[2], y=28.5, buckle=BRASS[0], height=4.0)
+    b.part('chest', capsule((-8.2, 49.5, 9.8), (9.8, 29.5, 10.0), 1.6), LEATHER[0])
+    # Chunky leather hip satchel on left hip
+    b.part('root', ellipsoid((13.4, 25.0, 3.2), (3.8, 4.4, 3.4)), LEATHER[0])
+    b.part('root', ellipsoid((13.4, 27.5, 4.6), (3.6, 1.6, 2.6)), LEATHER[2])
+    b.part('root', ellipsoid((13.4, 25.5, 5.8), (1.1, 1.2, 0.7)), BRASS[0])
+    # Hanging iron handcuffs on right hip
+    b.part('root', capsule((-12.8, 28.0, 3.0), (-13.4, 19.0, 3.4), 0.8), IRON[1])
+    b.part('root', ellipsoid((-13.4, 17.5, 3.4), (2.1, 2.1, 1.1)), IRON[1])
+
+    # Thick burly arms in natural guard stance with crimson cuffs
+    b.arm(-1, (-13.0, 48, 0), (-15.0, 38, 2.4), (-13.4, 30, 7.0), tunic, tunic, SKIN[1], r=3.8, cuff=CLOTH_RED[0])
+    b.arm(1, (13.0, 48, 0), (15.0, 38, 2.8), (13.0, 30, 7.6), tunic, tunic, SKIN[1], r=3.8, cuff=CLOTH_RED[0])
+    # Stout iron-bound guard truncheon held in right hand
+    b.part('r_elbow', capsule((-13.4, 14, 8.8), (-13.4, 46, 7.2), 1.5, 1.75), speckled(WOOD_DARK, 535, 2, 2))
+    b.part('r_elbow', capsule((-13.4, 43, 7.4), (-13.4, 47.5, 7.1), 2.0, 2.0), IRON[1])
+
+    # Broad bearded head & heavy riveted iron cap-helm with tall crimson brow emblem
+    b.head(SKIN, beard=HAIR_DARK[:2])
+    b.part('head', ellipsoid((0, 62.2, -2.2), (6.4, 4.8, 4.8)), HAIR_DARK[0])
+    b.part('head', ellipsoid((0, 58.6, 2.8), (5.8, 3.6, 4.4)), HAIR_DARK[1])
+    # Bushy dark moustache across upper lip
+    b.part('head', ellipsoid((0, 60.4, 5.4), (4.4, 1.5, 1.6)), HAIR_DARK[0])
+    b.part('head', ellipsoid((0, 67.4, 0.0), (7.0, 5.2, 6.8)), IRON[0])
+    b.part('head', ellipsoid((0, 64.6, 0.2), (7.4, 1.5, 7.2)), IRON[1])
+    # Tall crimson brow crest with silver cuff mark
+    b.part('head', ellipsoid((0, 67.6, 6.2), (3.0, 2.8, 1.2)), CLOTH_RED[0])
+    b.part('head', ellipsoid((0, 67.6, 6.9), (1.4, 1.1, 0.7)), CLOTH_PALE[0])
+
+    return b.rig, b.talking({'r_elbow': (-16, 0, 0), 'l_elbow': (-10, 0, 0)})
+
+
 PEOPLE = {
     'Edda': (edda, (64, 76, 64)),
     'Matthew': (matthew, (60, 78, 60)),
@@ -1049,6 +1129,7 @@ PEOPLE = {
     'Pilgrim02': (pilgrim_young, (60, 76, 60)),
     'Pilgrim03': (pilgrim_old, (64, 76, 64)),
     'PilgrimSitting': (pilgrim_sitting, (60, 64, 60)),
+    'ThornwickGateCuff': (thornwick_gate_cuff, (60, 80, 60)),
 }
 
 

@@ -608,6 +608,23 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         HandoverAt = OnlineNet.NowSeconds()
     }
 
+    // Logging out: the server forgets her kept login, sent at once as the
+    // connection is about to close. Only to the pinned server, as it is a
+    // secret; a message lost on the way leaves the token to run out.
+    OnlineClientForgetKeptLogin(QuaxelAccountToken& token)
+    {
+        if !token.Has || !OnlineNet.Active || OnlineNet.Client.State != QuaxelNetConnectionState.Connected { return }
+        if !(OnlineNet.Client.Cipher.Ready && OnlineNet.Client.HasExpectedServerKey) { return }
+        uint8 [256] buf
+        int len = QuaxelAccountCodec.EncodeToken(QuaxelAccountCodec.Forget, token, buf)
+        if len <= 0 { return }
+        OnlineNet.Client.SendReliable(QuaxelPacketKind.Account, buf, len)
+        for i : 0; i < 256; i++ { buf[i] = (uint8)0 }
+        QuaxelPacketOutbox outbox
+        OnlineNet.Client.FlushReliableUdp(OnlineNet.NowSeconds(), outbox)
+        OnlineNet.FlushOutbox(outbox)
+    }
+
     // A fresh connection, as when she leaves online play on the menu.
     OnlineClientReset()
     {
@@ -787,6 +804,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                 kind = HellfeatherTravelKind.Circle
                 index = PendingCircle
             }
+            if PendingReplyTrip && spot >= 0 { kind = HellfeatherTravelKind.Reply }
             int askLen = HellfeatherTravelCodec.EncodeAsk(kind, index, askBuf)
             OnlineNet.Client.SendReliable(QuaxelPacketKind.Travel, askBuf, askLen)
             QuaxelPacketOutbox askOut
@@ -1100,7 +1118,10 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             if rel.Kind == QuaxelPacketKind.Account {
                 QuaxelAccountResultCode answer = QuaxelAccountResultCode.ServerError
                 QuaxelAccountField answerName
-                if QuaxelAccountCodec.DecodeResult(rel.Data, rel.Length, answer, answerName) { HearAccount(answer, answerName.Text()) }
+                QuaxelAccountToken answerToken
+                if QuaxelAccountCodec.DecodeResult(rel.Data, rel.Length, answer, answerName, answerToken) { HearAccount(answer, answerName.Text(), answerToken) }
+                answerToken.Wipe()
+                for i : 0; i < 256; i++ { rel.Data[i] = (uint8)0 }
             } else if rel.Kind == QuaxelPacketKind.Characters {
                 HearCharacters(world, rel)
             } else if rel.Kind == QuaxelPacketKind.GameEvent {
@@ -1359,7 +1380,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if AccountRequestLength > 0 && OnlineNet.Client.State == QuaxelNetConnectionState.Connected && !(OnlineNet.Client.Cipher.Ready && OnlineNet.Client.HasExpectedServerKey) {
             for i : 0; i < 256; i++ { AccountRequest[i] = (uint8)0 }
             AccountRequestLength = 0
-            HearAccount(QuaxelAccountResultCode.UnknownServer, "")
+            QuaxelAccountToken none
+            HearAccount(QuaxelAccountResultCode.UnknownServer, "", none)
         }
         if AccountRequestLength > 0 && OnlineNet.Client.State == QuaxelNetConnectionState.Connected {
             uint8 [256] request = AccountRequest
@@ -2199,7 +2221,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
                             badName.Set("x';DROP--")
                             badPass.Set("feathers and ash")
                             uint8 [256] bad
-                            int badLen = QuaxelAccountCodec.EncodeRegister(badMail, badName, badPass, badPass, true, bad)
+                            int badLen = QuaxelAccountCodec.EncodeRegister(badMail, badName, badPass, badPass, true, false, bad)
                             OnlineNet.Client.SendReliable(QuaxelPacketKind.Account, bad, badLen)
                         }
                         Account.ShowRegister()

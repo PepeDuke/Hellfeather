@@ -466,6 +466,8 @@ ThornwickTown : QuaxelTerrainModule
     -float ChalkZ
     -float GardenX
     -float GardenZ
+    -float WaypointX
+    -float WaypointZ
     // The road the gatehouse stands across, -1 when the town has no road.
     -int GatePort
 
@@ -503,7 +505,17 @@ ThornwickTown : QuaxelTerrainModule
         float garden = ThornwickTown.GapAngle(gaps, 2)
         GardenX = Math.Cos(garden) * (wall - 5.5)
         GardenZ = Math.Sin(garden) * (wall - 5.5)
+        float wp = ThornwickTown.GapAngle(gaps, 0)
+        WaypointX = Math.Cos(wp) * 9.8
+        WaypointZ = Math.Sin(wp) * 9.8
         GatePort = ThornwickTown.GatePortOf(site)
+    }
+
+    WaypointSpot(QuaxelTerrainSite site, float& x, float& z)
+    {
+        Plan(site)
+        x = WaypointX
+        z = WaypointZ
     }
 
     Column(QuaxelTerrainSite site, float x, float z, QuaxelTerrainColumn& column)
@@ -534,7 +546,68 @@ ThornwickTown : QuaxelTerrainModule
             return
         }
         int dye = DyeAt(site, x, z, wall)
-        column.Surface = dye >= 0 ? dye | HellfeatherSurface.Cobble
+        if dye >= 0 {
+            column.Surface = dye
+            return
+        }
+        // Raised stepped stone dais for Thornwick's waypoint, off to the side of the plaza.
+        float wpDist = Math.Hypot(x - WaypointX, z - WaypointZ)
+        if wpDist <= 2.1 {
+            column.Height += 2
+            column.Surface = HellfeatherSurface.Cobble
+            return
+        }
+        if wpDist <= 2.8 {
+            column.Height += 1
+            column.Surface = HellfeatherSurface.Flagstone
+            return
+        }
+        // The fountain's stone basin occupies the very center (reach <= 1.15).
+        if reach <= 1.15 {
+            column.MakeBlocked(2, HellfeatherSurface.Cobble)
+            return
+        }
+        // Paved cobblestone avenues running straight from every city gate into the plaza
+        // (checked before the plaza curb so roads connect seamlessly with zero breaks).
+        for port : 0; port < site.PortCount; port++ {
+            float along = x * site.PortX[port] + z * site.PortZ[port]
+            float across = Math.Abs(x * -site.PortZ[port] + z * site.PortX[port])
+            if along >= 0.0 && along <= wall && across <= 2.5 {
+                column.Surface = HellfeatherSurface.Cobble
+                return
+            }
+        }
+        // Cobble spurs to the Inscription Loom, Dyers' Quarter, Garden, and Waypoint dais.
+        if PathDist(x, z, 0.0, 0.0, LoomX, LoomZ) <= 1.7 || PathDist(x, z, 0.0, 0.0, DyeX, DyeZ) <= 1.7 || PathDist(x, z, 0.0, 0.0, GardenX, GardenZ) <= 1.5 || PathDist(x, z, 0.0, 0.0, WaypointX, WaypointZ) <= 1.9 {
+            column.Surface = HellfeatherSurface.Cobble
+            return
+        }
+        // Central market plaza: town cobblestone plaza framed by a flagstone curb.
+        if reach <= 10.8 {
+            column.Surface = HellfeatherSurface.Cobble
+            return
+        }
+        if reach <= 11.6 {
+            column.Surface = HellfeatherSurface.Flagstone
+            return
+        }
+        // Ring boulevard connecting the quarters around the market square.
+        if reach >= 20.6 && reach <= 24.2 {
+            column.Surface = HellfeatherSurface.Cobble
+            return
+        }
+        // Worn earth in the outer residential yards so paved streets and plaza read clearly.
+        column.Surface = HellfeatherSurface.Earth
+    }
+
+    -float PathDist(float x, float z, float ax, float az, float bx, float bz)
+    {
+        float dx = bx - ax
+        float dz = bz - az
+        float len2 = dx * dx + dz * dz
+        if len2 < 0.001 { return Math.Hypot(x - ax, z - az) }
+        float t = Math.Clamp(((x - ax) * dx + (z - az) * dz) / len2, 0.0, 1.0)
+        return Math.Hypot(x - (ax + dx * t), z - (az + dz * t))
     }
 
     // The wall's height above the ground at a point, in cells, or 0 off it.
@@ -551,7 +624,10 @@ ThornwickTown : QuaxelTerrainModule
         if GatePort >= 0 {
             float gx = site.PortX[GatePort] * wall
             float gz = site.PortZ[GatePort] * wall
-            if Math.Abs(x - gx) < Pieces.Reach(HellfeatherActTwoPiece.ThornwickGate) && Math.Abs(z - gz) < ThornwickTown.GateDepth { return 2 }
+            bool alongX = ThornwickTown.GateAlongX(site, GatePort)
+            float across = alongX ? Math.Abs(z - gz) | Math.Abs(x - gx)
+            float depth = alongX ? Math.Abs(x - gx) | Math.Abs(z - gz)
+            if across < Pieces.Reach(HellfeatherActTwoPiece.ThornwickGate) && depth < ThornwickTown.GateDepth { return 2 }
         }
         for port : 0; port < site.PortCount; port++ {
             if port == GatePort { continue }
@@ -608,7 +684,7 @@ ThornwickTown : QuaxelTerrainModule
         // its arch over the road. It blocks nothing itself: the wall's
         // columns under it do.
         if GatePort >= 0 && Pieces.Has(HellfeatherActTwoPiece.ThornwickGate) {
-            int gate = Pieces.Volume[HellfeatherActTwoPiece.ThornwickGate]
+            int gate = Pieces.GateVolume(ThornwickTown.GateAlongX(site, GatePort))
             placer.OfferProp(group, gate, site.PortX[GatePort] * wall, site.PortZ[GatePort] * wall, 0, Pieces.Tall[HellfeatherActTwoPiece.ThornwickGate], HellfeatherArt.FineVoxel)
             group++
         }
@@ -675,18 +751,22 @@ ThornwickTown : QuaxelTerrainModule
             }
             group++
         }
-        // The dyers' houses that fill the town between the square and the
-        // wall, in two rings of streets.
-        QuaxelRandom random
-        random.Begin(site.Seed ^ (uint)0x40D5E5)
-        for n : 0; n < ThornwickTown.FillHouses; n++ {
+        // Structured row-houses aligned along the outer ring and inner quarter arcs,
+        // keeping gate avenues and the central plaza clear.
+        int houseSteps = 18
+        for n : 0; n < houseSteps; n++ {
             HellfeatherActTwoPiece piece = n % 2 == 0 ? HellfeatherActTwoPiece.ClothiersRow | HellfeatherActTwoPiece.ClothiersRowB
             if !Pieces.Has(piece) { continue }
-            float inner = n % 3 == 0 ? ThornwickTown.SquareRadius + 4.0 | wall * 0.55
-            for attempt : 0; attempt < 40; attempt++ {
-                float angle = random.Range(0.0, 6.2831853)
-                float distance = random.Range(inner, wall - ThornwickTown.WallHalf - Pieces.Reach(piece) * 1.12 - 0.2)
-                Pieces.Building(placer, group, piece, Math.Cos(angle) * distance, Math.Sin(angle) * distance)
+            float baseAngle = (float)n * (6.2831853 / (float)houseSteps) + 0.17
+            float outer = wall - ThornwickTown.WallHalf - Pieces.Reach(piece) * 1.12 - 0.3
+            float inner = ThornwickTown.SquareRadius + 5.2
+            for ring : 0; ring < 2; ring++ {
+                float dist = ring == 0 ? outer | inner
+                for nudge : 0; nudge < 5; nudge++ {
+                    float side = nudge % 2 == 0 ? 1.0 | -1.0
+                    float angle = baseAngle + side * (float)((nudge + 1) / 2) * 0.09
+                    Pieces.Building(placer, group, piece, Math.Cos(angle) * dist, Math.Sin(angle) * dist)
+                }
             }
             group++
         }
@@ -705,34 +785,63 @@ ThornwickTown : QuaxelTerrainModule
         return group
     }
 
-    // The square: the well, the stalls round it, lanterns at its corners.
+    // The square: ornate fountain at the center, neat inward-facing market stalls
+    // framing the plaza with supply crates tucked beside them, and lanterns around the rim.
     -int Square(QuaxelTerrainSite site, QuaxelTerrainPlacer& placer, int first)
     {
         HellfeatherActTwoBuilt built = Pieces.Built
         int group = first
-        for ring : 0; ring < 4; ring++ {
-            for step : 0; step < 12; step++ {
-                float angle = (float)step * 0.5235988 + (float)ring * 0.25 + 0.4
-                float distance = 3.0 + (float)ring * 0.8
-                Pieces.Thing(placer, group, built.Well, Math.Cos(angle) * distance, Math.Sin(angle) * distance, 9, 24)
-            }
-        }
+        // Ornate Gothic stone fountain at the heart of the market plaza.
+        // Offered with half=0 so it sits cleanly at (0, 0) where avenues meet;
+        // Column() blocks its inner stone basin.
+        placer.OfferProp(group, built.Fountain, 0.0, 0.0, 0, 26, HellfeatherArt.FineVoxel)
         group++
-        for n : 0; n < 7; n++ {
-            for step : 0; step < 16; step++ {
-                float angle = (float)step * 0.3926991 + (float)n * 0.9
-                float distance = ThornwickTown.SquareRadius - 3.4 + (float)(step % 3) * 0.8 + (float)(n / 4) * 2.4
-                Pieces.Thing(placer, group, built.ClothStall[n % 3], Math.Cos(angle) * distance, Math.Sin(angle) * distance, 11, 22)
+        // Six market stalls arranged evenly around the plaza rim, rotated to face inward
+        // toward the road/plaza and kept well clear of the raised waypoint dais.
+        for n : 0; n < 6; n++ {
+            float baseAngle = (float)n * 1.0471976 + 0.5235988
+            for nudge : 0; nudge < 7; nudge++ {
+                float side = nudge % 2 == 0 ? 1.0 | -1.0
+                float angle = baseAngle + side * (float)((nudge + 1) / 2) * 0.16
+                float r = ThornwickTown.SquareRadius - 3.0
+                float sx = Math.Cos(angle) * r
+                float sz = Math.Sin(angle) * r
+                if Math.Hypot(sx - WaypointX, sz - WaypointZ) < 5.0 { continue }
+                int stall = built.StallFor(n % 3, Math.Cos(angle), Math.Sin(angle))
+                Pieces.Thing(placer, group, stall, sx, sz, 11, 22)
+            }
+            group++
+            // Tidy supply barrel or crate tucked right behind/beside each stall.
+            float sideA = baseAngle + 0.22
+            float br = ThornwickTown.SquareRadius - 1.4
+            float bx = Math.Cos(sideA) * br
+            float bz = Math.Sin(sideA) * br
+            if Math.Hypot(bx - WaypointX, bz - WaypointZ) >= 4.5 {
+                Pieces.Thing(placer, group, n % 2 == 0 ? built.Barrel | built.Crate, bx, bz, 4, 8)
             }
             group++
         }
         for n : 0; n < 8; n++ {
             float angle = (float)n * 0.7853982 + 0.3926991
-            Pieces.Thing(placer, group, built.LanternPost, Math.Cos(angle) * ThornwickTown.SquareRadius, Math.Sin(angle) * ThornwickTown.SquareRadius, 0, 28)
-            placer.AddLight(0, 0, 30)
+            float lx = Math.Cos(angle) * (ThornwickTown.SquareRadius + 0.9)
+            float lz = Math.Sin(angle) * (ThornwickTown.SquareRadius + 0.9)
+            if Math.Hypot(lx - WaypointX, lz - WaypointZ) < 3.6 || OnRoad(site, lx, lz) { continue }
+            Pieces.Thing(placer, group, built.LanternFor(-lx, -lz), lx, lz, 0, 28)
+            placer.AddLight(0, 0, 26)
             group++
         }
         return group
+    }
+
+    -bool OnRoad(QuaxelTerrainSite site, float x, float z)
+    {
+        float wall = ThornwickTown.WallAt(site)
+        for port : 0; port < site.PortCount; port++ {
+            float along = x * site.PortX[port] + z * site.PortZ[port]
+            float across = Math.Abs(x * -site.PortZ[port] + z * site.PortX[port])
+            if along >= 0.0 && along <= wall && across <= 3.1 { return true }
+        }
+        return PathDist(x, z, 0.0, 0.0, LoomX, LoomZ) <= 2.3 || PathDist(x, z, 0.0, 0.0, DyeX, DyeZ) <= 2.3 || PathDist(x, z, 0.0, 0.0, GardenX, GardenZ) <= 2.1 || PathDist(x, z, 0.0, 0.0, WaypointX, WaypointZ) <= 2.4
     }
 
     // Each road in: towers either side (the wall's own columns), and inside
@@ -756,15 +865,17 @@ ThornwickTown : QuaxelTerrainModule
                 Pieces.Thing(placer, group, built.CuffBanner, outX * (wall - 1.2) + acrossX * 2.4, outZ * (wall - 1.2) + acrossZ * 2.4, 0, 40)
                 group++
             }
-            // The barricade, pulled half across the way in.
-            Pieces.Thing(placer, group, built.Barricade, outX * (wall - 4.2) - outZ * 2.6, outZ * (wall - 4.2) + outX * 2.6, 0, 11)
+            // The barricade, pulled half across the way in (further back on the main gatehouse so it clears the towers).
+            float barAt = port == GatePort ? wall - 6.2 | wall - 4.2
+            Pieces.Thing(placer, group, built.Barricade, outX * barAt - outZ * 2.6, outZ * barAt + outX * 2.6, 0, 11)
             group++
         }
         return group
     }
 
-    // Down every road: lines of dyed cloth strung across it and lanterns
-    // beside it; and more lines and lanterns in the lanes between houses.
+    // Down every gate avenue: dyed cloth lines strung across the street, alternating
+    // lanterns along the curb, and supply crates neatly beside gate barricades.
+    // Along the ring boulevard: ordered lanterns and overhead dye lines.
     -int Streets(QuaxelTerrainSite site, QuaxelTerrainPlacer& placer, float wall, int first)
     {
         HellfeatherActTwoBuilt built = Pieces.Built
@@ -772,39 +883,45 @@ ThornwickTown : QuaxelTerrainModule
         for port : 0; port < site.PortCount; port++ {
             float outX = site.PortX[port]
             float outZ = site.PortZ[port]
-            // A road running along Z is crossed by a line along X, and the other way.
             bool alongZ = Math.Abs(outZ) >= Math.Abs(outX)
-            for step : 0; step < 8; step++ {
-                float distance = ThornwickTown.SquareRadius + 1.0 + (float)step * 4.5
-                if distance > wall - 3.5 { continue }
+            float stopAt = port == GatePort ? wall - 7.5 | wall - 3.8
+            for step : 0; step < 6; step++ {
+                float distance = ThornwickTown.SquareRadius + 2.2 + (float)step * 5.2
+                if distance > stopAt { continue }
                 int line = alongZ ? built.ClothLineX[(port + step) % 3] | built.ClothLineZ[(port + step) % 3]
                 Pieces.Thing(placer, group, line, outX * distance, outZ * distance, 0, 32)
                 group++
                 float s = step % 2 == 0 ? 1.0 | -1.0
-                float lamp = distance + 2.2
-                Pieces.Thing(placer, group, built.LanternPost, outX * lamp - outZ * 2.7 * s, outZ * lamp + outX * 2.7 * s, 0, 28)
-                placer.AddLight(0, 0, 30)
+                float lamp = distance + 2.4
+                float lx = outX * lamp - outZ * 3.15 * s
+                float lz = outZ * lamp + outX * 3.15 * s
+                Pieces.Thing(placer, group, built.LanternFor(outZ * s, -outX * s), lx, lz, 0, 28)
+                placer.AddLight(0, 0, 26)
                 group++
             }
-        }
-        QuaxelRandom random
-        random.Begin(site.Seed ^ (uint)0xC107)
-        for n : 0; n < 28; n++ {
-            for attempt : 0; attempt < 12; attempt++ {
-                float angle = random.Range(0.0, 6.2831853)
-                float distance = random.Range(5.0, wall - 3.0)
-                int line = (n & 1) == 0 ? built.ClothLineX[n % 3] | built.ClothLineZ[n % 3]
-                Pieces.Thing(placer, group, line, Math.Cos(angle) * distance, Math.Sin(angle) * distance, 2, 32)
-            }
+            // Supply crate + barrel tucked beside the gate barricade.
+            float gateIn = wall - 5.2
+            Pieces.Thing(placer, group, built.Crate, outX * gateIn + outZ * 3.0, outZ * gateIn - outX * 3.0, 4, 8)
+            group++
+            Pieces.Thing(placer, group, built.Barrel, outX * (gateIn - 0.9) + outZ * 3.4, outZ * (gateIn - 0.9) - outX * 3.4, 4, 8)
             group++
         }
-        for n : 0; n < 20; n++ {
-            for attempt : 0; attempt < 10; attempt++ {
-                float angle = random.Range(0.0, 6.2831853)
-                float distance = random.Range(4.0, wall - 2.0)
-                Pieces.Thing(placer, group, n % 2 == 0 ? built.Barrel | built.Crate, Math.Cos(angle) * distance, Math.Sin(angle) * distance, 4, 8)
+        // Ring boulevard lanterns & occasional cloth lines spanning the ring road.
+        for n : 0; n < 12; n++ {
+            float angle = (float)n * (6.2831853 / 12.0) + 0.26
+            float r = 22.4
+            if n % 2 == 0 {
+                float lx = Math.Cos(angle) * (r + 2.4)
+                float lz = Math.Sin(angle) * (r + 2.4)
+                if OnRoad(site, lx, lz) { continue }
+                Pieces.Thing(placer, group, built.LanternFor(-Math.Cos(angle), -Math.Sin(angle)), lx, lz, 0, 28)
+                placer.AddLight(0, 0, 26)
+                group++
+            } else {
+                int line = Math.Abs(Math.Sin(angle)) >= Math.Abs(Math.Cos(angle)) ? built.ClothLineZ[n % 3] | built.ClothLineX[n % 3]
+                Pieces.Thing(placer, group, line, Math.Cos(angle) * r, Math.Sin(angle) * r, 0, 32)
+                group++
             }
-            group++
         }
         return group
     }
@@ -828,6 +945,11 @@ ThornwickTown : QuaxelTerrainModule
     // The road in that the gatehouse stands across: the one running most
     // nearly toward the camera, since the model faces +Z; failing that,
     // the one running most nearly away from it.
+    bool GateAlongX(QuaxelTerrainSite site, int port)
+    {
+        return port >= 0 && port < site.PortCount && Math.Abs(site.PortX[port]) > Math.Abs(site.PortZ[port])
+    }
+
     int GatePortOf(QuaxelTerrainSite site)
     {
         int best = -1

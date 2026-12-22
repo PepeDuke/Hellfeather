@@ -289,7 +289,45 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if !OnlineClientConnect(world) {
             LeaveOnlineHere()
             StartMenu.Notice = "Could not reach the server"
+            return
         }
+        AskKeptLogin()
+    }
+
+    // With "Stay logged in" kept for this server, logs in with it at once,
+    // instead of the form. Sent like a password, once the connection is
+    // encrypted to the pinned key. Not in the smoke runs, which log in their
+    // own way.
+    AskKeptLogin()
+    {
+        if Account.LoggedIn || Account.Waiting || AccountRequestLength > 0 { return }
+        if NetSmokeTicks > 0 || CoopSmokeTicks > 0 || PhysicsSmokeTicks > 0 || Length(QuestSmokeMode) > 0 { return }
+        QuaxelAccountToken token
+        if !HellfeatherSavedLogin.Load(ConnectHost, (int)ConnectPort, ConnectServerKey, token) { return }
+        uint8 [256] request
+        AccountRequestLength = QuaxelAccountCodec.EncodeToken(QuaxelAccountCodec.Resume, token, request)
+        AccountRequest = request
+        for i : 0; i < 256; i++ { request[i] = (uint8)0 }
+        token.Wipe()
+        if AccountRequestLength <= 0 {
+            AccountRequestLength = 0
+            return
+        }
+        Account.Remember = true
+        Account.Resuming = true
+        Account.Waiting = true
+        Account.Status = "Logging in..."
+        Account.StatusIsError = false
+    }
+
+    // Log out: the kept login goes, here and on the server.
+    -ForgetKeptLogin()
+    {
+        QuaxelAccountToken token
+        if HellfeatherSavedLogin.Load(ConnectHost, (int)ConnectPort, ConnectServerKey, token) { OnlineClientForgetKeptLogin(token) }
+        token.Wipe()
+        HellfeatherSavedLogin.Forget(ConnectHost, (int)ConnectPort, ConnectServerKey)
+        Account.Remember = false
     }
 
     // Back from the login form or her online characters, on the menu's own
@@ -415,7 +453,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             uint8 [256] buf
             AskRoster(buf, HellfeatherRosterCodec.EncodeDelete(id, buf))
         }
-        else if action == HellfeatherCharacterAction.Back {
+        else if action == HellfeatherCharacterAction.Back || action == HellfeatherCharacterAction.LogOut {
+            if action == HellfeatherCharacterAction.LogOut { ForgetKeptLogin() }
             if OnlineMenuFresh() { LeaveOnlineHere() }
             else { RestartToMenu() }
         }
@@ -632,10 +671,21 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         Account.Status = ""
     }
 
-    // The server's answer to her login or registration.
-    HearAccount(QuaxelAccountResultCode code, string userName)
+    // The server's answer to her login or registration. token, when it Has
+    // one, is her kept login ("Stay logged in"), replacing any before.
+    HearAccount(QuaxelAccountResultCode code, string userName, QuaxelAccountToken& token)
     {
+        bool resumed = Account.Resuming
         Account.Hear(code, userName)
+        if code == QuaxelAccountResultCode.Ok {
+            // A kept login is used up by logging in: the new one, or none.
+            if token.Has { HellfeatherSavedLogin.Save(ConnectHost, (int)ConnectPort, ConnectServerKey, token) }
+            else { HellfeatherSavedLogin.Forget(ConnectHost, (int)ConnectPort, ConnectServerKey) }
+        } else if resumed && code == QuaxelAccountResultCode.SessionExpired {
+            // The server no longer knows it: the form, with the box still ticked.
+            HellfeatherSavedLogin.Forget(ConnectHost, (int)ConnectPort, ConnectServerKey)
+        }
+        token.Wipe()
         if !Account.LoggedIn { return }
         // In: her characters on the server, from the list it sends.
         if Screen == HellfeatherScreen.MainMenu && Page == HellfeatherMenuPage.Account {

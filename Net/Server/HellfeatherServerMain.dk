@@ -382,6 +382,7 @@ Main(string [] args)
     int areaLimit = HellfeatherAreaRuns.DefaultLimit
     int areaTestEnemies = 0
     string areaTestKind = ""
+    bool areaTestActTwo = false
     int maxPeersPerIp = 8
     int registrationsPerDay = 1
     int layerSoftCap = 80
@@ -444,6 +445,9 @@ Main(string [] args)
         } else if args[i] == "--secrets" && i + 1 < args.Len {
             secretsFile = args[i + 1]
             i++
+        } else if args[i] == "--area-test-act-two" {
+            // Live tests: every area opens with Act II open and its camp's fire lit.
+            areaTestActTwo = true
         } else if args[i] == "--area-test-kind" && i + 1 < args.Len {
             areaTestKind = args[i + 1]
             i++
@@ -706,6 +710,9 @@ Main(string [] args)
         Print("HellfeatherServer: the accounts in " + accountFolder + " could not be read; not starting")
         return
     }
+    // Kept logins ("Stay logged in") still running; a store that can't be
+    // read only means everyone logs in by password again.
+    if !accounts.LoadSessions(QuaxelNetSecurity.UtcUnixSeconds()) { Print("HellfeatherServer: kept logins could not be read; everyone logs in by password") }
     // Password hashes run on a thread of their own, off the tick.
     QuaxelPasswordWorker.Start()
     HellfeatherRoster roster
@@ -1016,8 +1023,14 @@ Main(string [] args)
                 while server.PopReliable(peerClientId, relMsg) {
                     if relMsg.Kind == QuaxelPacketKind.Account {
                         accountRequests++
-                        // What was asked: the request's first byte says register or log in.
-                        string asked = relMsg.Length > 0 && relMsg.Data[0] == (uint8)1 ? "register" | (relMsg.Length > 0 && relMsg.Data[0] == (uint8)2 ? "login" | "account request")
+                        uint8 accountKind = relMsg.Length > 0 ? relMsg.Data[0] | (uint8)0
+                        // Logging out forgets her kept login; nothing is answered.
+                        if accountKind == QuaxelAccountCodec.Forget {
+                            if accounts.AnswerForget(relMsg.Data, relMsg.Length, server.PeerEncryptedAt(p)) { HellfeatherServerHelpers.Log("kept login forgotten: " + peerLabels[p]) }
+                            continue
+                        }
+                        // What was asked: the request's first byte says register, log in, or log in with a kept token.
+                        string asked = accountKind == QuaxelAccountCodec.Register ? "register" | (accountKind == QuaxelAccountCodec.Login ? "login" | (accountKind == QuaxelAccountCodec.Resume ? "kept login" | "account request"))
                         // Answered below once its password hash is done, off the tick.
                         askTickets += accounts.Ask(relMsg.Data, relMsg.Length, server.PeerEndpointAt(p), server.PeerEncryptedAt(p), peerAccounts[p] != (uint64)0, QuaxelNetSecurity.UtcUnixSeconds())
                         askSlots += p
@@ -1097,6 +1110,7 @@ Main(string [] args)
                                     else {
                                         playing = HellfeatherRosterCode.Ok
                                         if areaTestEnemies > 0 { HellfeatherAreaRuns.SpawnTestEnemies(areas, world, opened, areaTestEnemies, 4.0, areaTestKind) }
+                                        if areaTestActTwo { HellfeatherAreaRuns.OpenActTwoForTest(areas, opened) }
                                         peerCharacters[p] = playId
                                         peerNicknames[p] = playNick
                                     }
@@ -1525,12 +1539,16 @@ Main(string [] args)
             QuaxelAccountResultCode answer = QuaxelAccountResultCode.Malformed
             uint64 accountId = (uint64)0
             QuaxelAccountField accountName
-            while accounts.Answered(doneTicket, answer, accountId, accountName) {
+            QuaxelAccountToken accountToken
+            while accounts.Answered(doneTicket, answer, accountId, accountName, accountToken) {
                 int w = -1
                 for i : 0; i < (int)askTickets.Len; i++ {
                     if askTickets[i] == doneTicket { w = i }
                 }
-                if w < 0 { continue }
+                if w < 0 {
+                    accounts.RevokeSession(accountToken)
+                    continue
+                }
                 int p = askSlots[w]
                 uint32 askNet = askNetIds[w]
                 string asked = askKinds[w]
@@ -1538,8 +1556,13 @@ Main(string [] args)
                 askSlots -= [w]
                 askNetIds -= [w]
                 askKinds -= [w]
-                // Gone, or someone else on the slot now: nobody to answer.
-                if p >= slotCount || !server.IsPeerConnectedAt(p) || server.PeerNetIdAt(p) != askNet { continue }
+                // Gone, or someone else on the slot now: nobody to answer, and
+                // a kept login made for her would never reach her.
+                if p >= slotCount || !server.IsPeerConnectedAt(p) || server.PeerNetIdAt(p) != askNet {
+                    accounts.RevokeSession(accountToken)
+                    accountToken.Wipe()
+                    continue
+                }
                 uint32 peerClientId = server.PeerClientIdAt(p)
                 // Logged in by an earlier request meanwhile.
                 if answer == QuaxelAccountResultCode.Ok && peerAccounts[p] != (uint64)0 { answer = QuaxelAccountResultCode.AlreadyPlaying }
@@ -1560,10 +1583,15 @@ Main(string [] args)
                     HellfeatherServerHelpers.Log(asked + " ok: " + peerUserNames[p] + " (account " + HellfeatherServerHelpers.IdText(accountId) + ") on " + peerLabels[p])
                 } else {
                     HellfeatherServerHelpers.Log(asked + " refused (" + (string)answer.Name + "): " + peerLabels[p])
+                    // Not in after all (already playing): her new token goes unused.
+                    accounts.RevokeSession(accountToken)
+                    accountToken.Wipe()
                 }
                 uint8 [256] answerBuf
-                int answerLen = QuaxelAccountCodec.EncodeResult(answer, accountName, answerBuf)
+                int answerLen = QuaxelAccountCodec.EncodeResult(answer, accountName, accountToken, answerBuf)
+                accountToken.Wipe()
                 if answerLen > 0 { server.SendReliable(peerClientId, QuaxelPacketKind.Account, answerBuf, answerLen) }
+                for i : 0; i < 256; i++ { answerBuf[i] = (uint8)0 }
             }
 
             // Each quest step the ledger moved goes to that character's client.

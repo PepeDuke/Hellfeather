@@ -132,51 +132,86 @@ HellfeatherCoopRun
         return spot
     }
 
-    // A defeat leaves one piece of earned equipment for the survivors.
-    // Never spawn another starting kit, or spill an ally's gear twice.
+    // A defeat leaves everything she earned on the island for the survivors:
+    // every piece of equipment, everything in her bag or in her hand, and every
+    // rune on her board, each with its affixes and rune stone. The starting
+    // kit (HellfeatherRoyale.Equip: the hand axe and the stocked Cleave rune)
+    // stays, so a death never makes new loot, and nothing spills twice.
     SpillEquipment(int m)
     {
         if Members[m].LootSpilled || !Members[m].Active || Members[m].Health > 0 { return }
         Members[m].LootSpilled = true
         if Members[m].Flight > 0 { return }
-        int best = 0
-        int slot = -1
-        int bag = -1
-        HellfeatherCoopDrop drop
-        for i : 0; i < 10 + Members[m].Items.Bag.Len; i++ {
-            HellfeatherItems item
-            HellfeatherItemMods mods
-            if i < 10 {
-                item = Members[m].Items.Equipped[i]
-                mods = Members[m].Items.EquippedMods[i]
-            } else {
-                item = Members[m].Items.Bag[i - 10].Item
-                mods = Members[m].Items.Bag[i - 10].Mods
-            }
-            if item == HellfeatherItems.None || item == HellfeatherItems.HandAxe || HellfeatherItemMods.GroupOf(item) == HellfeatherModGroup.None { continue }
-            kind : HellfeatherItems.Get(item)
-            int score = kind.Price + mods.AffixValue(kind.Price)
-            if score <= best { continue }
-            best = score
-            slot = i < 10 ? i | -1
-            bag = i - 10
-            drop.Item = item
-            drop.Mods = mods
+        vec3 at = Members[m].Position
+        bool any = false
+        for i : 0; i < 10; i++ {
+            item : Members[m].Items.Equipped[i]
+            if !Spillable(item) { continue }
+            SpillOne(item, Members[m].Items.EquippedMods[i], at)
+            Members[m].Items.Equipped[i] = HellfeatherItems.None
+            Members[m].Items.EquippedMods[i].Clear()
+            any = true
         }
-        if drop.Item == HellfeatherItems.None { return }
-        if slot >= 0 {
-            Members[m].Items.Equipped[slot] = HellfeatherItems.None
-            Members[m].Items.EquippedMods[slot].Clear()
-        } else { Members[m].Items.Bag -= [bag] }
-        Members[m].RecordToSend = true
+        for b : (int)Members[m].Items.Bag.Len - 1; b >= 0; b-- {
+            entry : Members[m].Items.Bag[b]
+            if !Spillable(entry.Item) { continue }
+            SpillOne(entry.Item, entry.Mods, at)
+            Members[m].Items.Bag -= [b]
+            any = true
+        }
+        if Spillable(Members[m].Items.Held) {
+            SpillOne(Members[m].Items.Held, Members[m].Items.HeldMods, at)
+            Members[m].Items.Held = HellfeatherItems.None
+            Members[m].Items.HeldMods.Clear()
+            any = true
+        }
+        // Runes: all but the stocked Cleave rune, as it came.
+        bool keptStock = false
+        for r : (int)Members[m].Board.Sockets.Len - 1; r >= 0; r-- {
+            socket : Members[m].Board.Sockets[r]
+            if socket.Item == HellfeatherItems.None { continue }
+            if !keptStock && HellfeatherCoopRun.StockRune(socket) {
+                keptStock = true
+                continue
+            }
+            HellfeatherItemMods mods
+            mods.Rune = socket.Stone
+            SpillOne(socket.Item, mods, at)
+            Members[m].Board.Lift(socket.X, socket.Y)
+            any = true
+        }
+        if any { Members[m].RecordToSend = true }
+    }
+
+    // Whether a carried item goes on the ground at her death: not the
+    // starting hand axe, nor quest items, which belong to no one else.
+    -bool Spillable(HellfeatherItems item)
+    {
+        return item != HellfeatherItems.None && item != HellfeatherItems.HandAxe && !HellfeatherItems.IsQuest(item)
+    }
+
+    // One public drop where she fell, spread out on its way (FlushRoyaleLoot).
+    -SpillOne(HellfeatherItems item, HellfeatherItemMods mods, vec3 at)
+    {
+        HellfeatherCoopDrop drop
+        drop.Item = item
+        drop.Mods = mods
         drop.Active = true
         drop.DropId = NextDropId
         NextDropId++
         drop.ModSeed = OriginalDropSeed(drop.Item, drop.Mods)
         drop.IsPublic = true
-        drop.Position = Members[m].Position
+        drop.Position = at
         drop.Amount = drop.Mods.Amount()
         PendingRoyaleLoot += drop
+    }
+}
+#{
+    // The rune HellfeatherRoyale.Equip stocks every board with, as stocked.
+    bool StockRune(HellfeatherRuneSocket socket)
+    {
+        HellfeatherRuneStone plain
+        return socket.Item == HellfeatherItems.RuneCleave && socket.Stone.Rank == plain.Rank && socket.Stone.WellMade == plain.WellMade
     }
 }
 
@@ -223,5 +258,62 @@ HellfeatherCoopRuns
             PublishGroundDrop(runs, run, drop, server)
         }
         run.PendingRoyaleLoot.Clear()
+    }
+}
+
+HellfeatherCoopRun
+{
+}
+T{
+    // Death on the island: her equipment, bag, held item and found runes all
+    // go on the ground, each once, with their rune stones; the hand axe and
+    // stocked Cleave rune of the starting kit stay.
+    DeathSpillsEverythingButTheStartingKit()
+    {
+        HellfeatherCoopRun run
+        HellfeatherCoopMember m
+        m.Active = true
+        HellfeatherRoyale.Equip(m.Items, m.Slots, m.Board)
+        m.Items.Equipped[HellfeatherSlot.Body] = HellfeatherItems.LeatherArmor
+        HellfeatherBagEntry potion
+        potion.Item = HellfeatherItems.HealthPotion
+        m.Items.Bag += potion
+        m.Items.Held = HellfeatherItems.ManaPotion
+        int x = 0
+        int y = 0
+        for c : 0; c < 130; c++ { m.Board.Opened[c] = true }
+        T.IsTrue(m.Board.FirstOpenSocket(HellfeatherItems.RuneFireball, x, y))
+        m.Board.Place(HellfeatherItems.RuneFireball, x, y)
+        m.Board.Sockets[m.Board.Sockets.Len - 1].Stone.Rank = 2
+        T.AreEqual(m.Board.Sockets.Len, (long)2)
+        m.Health = 10
+        run.Members += ::m
+        // Alive: nothing.
+        run.SpillEquipment(0)
+        T.AreEqual(run.PendingRoyaleLoot.Len, (long)0)
+        run.Members[0].Health = 0
+        run.SpillEquipment(0)
+        T.AreEqual(run.PendingRoyaleLoot.Len, (long)4)
+        bool rune = false
+        for drop : run.PendingRoyaleLoot {
+            T.IsTrue(drop.Active && drop.IsPublic)
+            T.AreNotEqual(drop.Item, HellfeatherItems.HandAxe)
+            T.AreNotEqual(drop.Item, HellfeatherItems.RuneCleave)
+            if drop.Item == HellfeatherItems.RuneFireball {
+                rune = true
+                T.AreEqual(drop.Mods.Rune.Rank, 2)
+            }
+        }
+        T.IsTrue(rune)
+        T.AreEqual(run.Members[0].Items.Equipped[HellfeatherSlot.MainHand], HellfeatherItems.HandAxe)
+        T.AreEqual(run.Members[0].Items.Equipped[HellfeatherSlot.Body], HellfeatherItems.None)
+        T.AreEqual(run.Members[0].Items.Bag.Len, (long)0)
+        T.AreEqual(run.Members[0].Items.Held, HellfeatherItems.None)
+        T.AreEqual(run.Members[0].Board.Sockets.Len, (long)1)
+        T.AreEqual(run.Members[0].Board.Sockets[0].Item, HellfeatherItems.RuneCleave)
+        T.IsTrue(run.Members[0].RecordToSend)
+        // Never twice.
+        run.SpillEquipment(0)
+        T.AreEqual(run.PendingRoyaleLoot.Len, (long)4)
     }
 }

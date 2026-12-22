@@ -10,20 +10,22 @@ as
 [x] the string bestrutible objects ( the new reward objects that drop stuff when you break them) looks out of place  also not sure the voxels seems largesr then the ground maybe it is just the colorful look, thay also are too large thay are massive vs the player size. also they actually need to fit the zone visally double check if thay can spawn in the zone visally double check that thay do actually look good in that zone, and logicly make sense.
 [x] we need to work on the way the zones are layed out it shoukd be revenford -> zones -> orras's hill -> zones -> Hobb's mill, what has happen to me is that i have traveled like 5 sections and then found orras's hill next to Hobb's mill this should never happen, the generation is wrong.
 [x] added fire "+3 fire damage to adjacent hits" wrf that means? fix it and also for other runes, ok the think i do not know what this is and i need to know what this does in as litle text as possible, do this for each dicription.
-[] boosted flame wave lags me the fuck up.
+[x] boosted flame wave lags me the fuck up.
 [x] ring pedistal look need re-work ne teends to look better more ornate and there needs to be shine from it.
-[] there is sun transition from the pilgrim's encampment to other zone do not do it you the more dim light for the whole of act 2
-[] Thornwick city looks too random make paths and put the props where thay actually make sense also add more NPCs that are doing something ok sell in the stands or what ever.
-[] we need stay logged in check box that svaves the settion on the server and keeps it at least for week
-[] in BR mode dead playes should drop thair equipment and runs.
-[] bug: i play BR i assume this aldo true if i dies the attached light source to the player char is gone
-[] pick up item flit does not happen on online solo mode
+[x] there is sun transition from the pilgrim's encampment to other zone do not do it you the more dim light for the whole of act 2
+[x] Thornwick city looks too random make paths and put the props where thay actually make sense also add more NPCs that are doing something ok sell in the stands or what ever.
+[x] we need stay logged in check box that svaves the session on the server and keeps it at least for week
+[x] in BR mode dead playes should drop thair equipment and runs.
+[x] in BR mode the player health bars when you hover over them consisntly flicker
+[x] in BR when you open shoot aka wings you should fall slower
+[x] bug: i play BR i assume this aldo true if i dies the attached light source to the player character is gone
+[x] pick up item flit does not happen on online solo mode
 [] the ice want basic attack sound also bad needs to be more sharp and icye
 [] online solo bug: cuffmen crosbowman has massibe arrow like wtf
 [] moth should physicly give you the ring as reward - qust item.
 [] summons should be saved with you character sand should travel with you
 [] why the breakable objects with reward in the online play/solo drop only arrows thay should have better loot table and drop unilty and sometimes items as well, we can aslo more rare destortibles that spawn better loot.
-[] bug? alt + A or D makes the windows error sounds
+[x] bug? alt + A or D makes the windows error sounds
 [] make the base music and sound slider start at 50%
 [] online solor play teleport to act 2 does not work i'm in fuckin void, also when i want to main manu after that i got crash rendering failed in console, it is not live server so there should be log
 

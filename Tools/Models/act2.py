@@ -183,7 +183,7 @@ MODELS = [
     dict(npc('PilgrimSitting', 54, flip=True), recipe=True),
     npc('ThornwickDyerMadder', 72),
     npc('ThornwickDyerWoad', 72),
-    npc('ThornwickGateCuff', 76),
+    dict(npc('ThornwickGateCuff', 76), recipe=True),
     npc('TitheClerk', 72),
     # Enemies of the Hospice Road and Thornmere.
     dict(creature('TitheHanged', 97), recipe=True),

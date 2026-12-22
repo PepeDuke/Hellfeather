@@ -1,0 +1,132 @@
+// "Stay logged in", on her computer: the token the server gave
+// (QuaxelAccountToken), kept in Saves/login.bin so the next start logs in
+// without the form. Never her password.
+//
+// - The file also holds a hash of the server it came from (address, port and
+//   pinned key), so a token is only ever sent back to that server, and the
+//   address itself is never written down.
+// - It goes only over the encrypted connection, like her password
+//   (HellfeatherGame.OnlineClientPump refuses an unpinned server).
+// - The server replaces it on every use and forgets it when she logs out
+//   (QuaxelAccountCodec.Forget); a token it no longer knows is deleted here.
+
+HellfeatherSavedLogin
+#{
+    #uint32 Magic = 0x4C534648
+    #uint32 FormatVersion = 1
+
+    string Path() { return HellfeatherSaves.Folder + "/login.bin" }
+
+    // Which server: BLAKE2b over its address, port and key, code unit by code unit.
+    bool ServerHash(string host, int port, string key, uint8 [32]& outHash)
+    {
+        string who = host + ":" + QuaxelUi.FormatInt(port) + "|" + key
+        uint8 [512] bytes
+        int n = 0
+        for i : (long)0; i < Length(who) && n + 2 <= 512; i++ {
+            int c = (int)CodeUnitAt(who, i)
+            bytes[n] = (uint8)(c & 255)
+            bytes[n + 1] = (uint8)((c >> 8) & 255)
+            n += 2
+        }
+        return Crypto.Hash((byte*)&outHash[0], 32, (byte*)&bytes[0], n)
+    }
+
+    // Keeps a token for this server, replacing any other.
+    bool Save(string host, int port, string key, QuaxelAccountToken& token)
+    {
+        if !token.Has || Length(host) == 0 { return false }
+        uint8 [32] server
+        if !ServerHash(host, port, key, server) { return false }
+        uint8 [] bytes
+        PutU32(bytes, HellfeatherSavedLogin.Magic)
+        PutU32(bytes, HellfeatherSavedLogin.FormatVersion)
+        for i : 0; i < 32; i++ { bytes += server[i] }
+        for i : 0; i < 32; i++ { bytes += token.Bytes[i] }
+        if !HellfeatherSaves.EnsureFolder() { return false }
+        bool ok = QuaxelFiles.WriteBytes(Path(), bytes)
+        for i : 0; i < (int)bytes.Len; i++ { bytes[i] = (uint8)0 }
+        return ok
+    }
+
+    // The token kept for this server, if there is one.
+    bool Load(string host, int port, string key, QuaxelAccountToken& outToken)
+    {
+        outToken.Wipe()
+        if Length(host) == 0 { return false }
+        uint8 [] bytes
+        if !QuaxelFiles.ReadBytes(Path(), bytes) { return false }
+        bool ok = Read(bytes, host, port, key, outToken)
+        for i : 0; i < (int)bytes.Len; i++ { bytes[i] = (uint8)0 }
+        return ok
+    }
+
+    // Whether a token is kept for this server.
+    bool Has(string host, int port, string key)
+    {
+        QuaxelAccountToken token
+        bool has = Load(host, port, key, token)
+        token.Wipe()
+        return has
+    }
+
+    // Deletes the token kept for this server. One kept for another server
+    // stays: logging in somewhere else, a test server say, without the box
+    // ticked must not log her out of the one she plays on.
+    Forget(string host, int port, string key)
+    {
+        if Has(host, port, key) { QuaxelFiles.Remove(Path()) }
+    }
+
+    -bool Read(uint8 []& bytes, string host, int port, string key, QuaxelAccountToken& outToken)
+    {
+        if bytes.Len != (long)(4 + 4 + 32 + 32) { return false }
+        if GetU32(bytes, 0) != HellfeatherSavedLogin.Magic || GetU32(bytes, 4) != HellfeatherSavedLogin.FormatVersion { return false }
+        uint8 [32] server
+        if !ServerHash(host, port, key, server) { return false }
+        for i : 0; i < 32; i++ {
+            if bytes[8 + i] != server[i] { return false }
+        }
+        for i : 0; i < 32; i++ { outToken.Bytes[i] = bytes[40 + i] }
+        outToken.Has = true
+        return true
+    }
+
+    -PutU32(uint8 []& bytes, uint32 v)
+    {
+        for i : 0; i < 4; i++ { bytes += (uint8)((v >> (uint32)(8 * i)) & (uint32)255) }
+    }
+
+    -uint32 GetU32(uint8 []& bytes, int at)
+    {
+        uint32 v = (uint32)0
+        for i : 0; i < 4; i++ { v = v | ((uint32)bytes[at + i] << (uint32)(8 * i)) }
+        return v
+    }
+}
+T{
+    // Kept for one server, found only for that one, and gone once forgotten.
+    AKeptLoginBelongsToItsServer()
+    {
+        HellfeatherSaves.Folder = ".duck/test-saved-login"
+        HellfeatherSavedLogin.Forget("play.example", 7777, "abc")
+        QuaxelAccountToken token
+        T.IsTrue(token.Make())
+        T.IsFalse(HellfeatherSavedLogin.Has("play.example", 7777, "abc"))
+        T.IsTrue(HellfeatherSavedLogin.Save("play.example", 7777, "abc", token))
+        QuaxelAccountToken back
+        T.IsTrue(HellfeatherSavedLogin.Load("play.example", 7777, "abc", back))
+        T.IsTrue(back.Has && back.Bytes[0] == token.Bytes[0] && back.Bytes[31] == token.Bytes[31])
+        // Another address, port or key: not sent there.
+        T.IsFalse(HellfeatherSavedLogin.Load("other.example", 7777, "abc", back))
+        T.IsFalse(back.Has)
+        T.IsFalse(HellfeatherSavedLogin.Has("play.example", 7778, "abc"))
+        T.IsFalse(HellfeatherSavedLogin.Has("play.example", 7777, "abd"))
+        // Another server's logout or plain login leaves it where it is.
+        HellfeatherSavedLogin.Forget("other.example", 7777, "abc")
+        T.IsTrue(HellfeatherSavedLogin.Has("play.example", 7777, "abc"))
+        HellfeatherSavedLogin.Forget("play.example", 7777, "abc")
+        T.IsFalse(HellfeatherSavedLogin.Has("play.example", 7777, "abc"))
+        HellfeatherSaves.Folder = "Saves"
+    }
+}

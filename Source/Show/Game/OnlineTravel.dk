@@ -85,6 +85,113 @@ T{
         T.IsTrue(Math.Hypot(arrived.X - target.X, arrived.Z - target.Z) < OrrasCrossing.ChalkCircleRadius)
     }
 
+    // Online, Act II's camp fire: the server's copy makes the trip from
+    // Ravenford's fire, and her client then makes the one the server answers.
+    // Both stand on built ground at the same place, not in the void.
+    BothSidesLandOnActTwoGround()
+    {
+        HellfeatherGame server()
+        QuaxelWorld serverWorld()
+        server.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(server.Prepare(serverWorld))
+        QuaxelInputState input
+        server.Simulate(serverWorld, input, 5)
+        server.Quests.ActTwo = true
+        server.LightCampWaypoint()
+        int camp = -1
+        int home = -1
+        for i : 0; i < server.Waypoints.Len; i++ {
+            if server.Waypoints[i].Name == HellfeatherQuests.CampName { camp = (int)i }
+            if server.Waypoints[i].Lit && server.Waypoints[i].Realm == server.Terrain.Realm && home < 0 { home = (int)i }
+        }
+        T.IsTrue(camp >= 0 && home >= 0)
+        T.IsTrue(server.PuppetTravel(serverWorld, server.Waypoints[home].Feet, HellfeatherTravelKind.Waypoint, camp))
+        T.IsTrue(HellfeatherTravelTests.Arrive(server, serverWorld))
+        HellfeatherRealm realm = server.Terrain.Realm
+        vec3 landing = server.PlayerPlace.Position
+        Print("server realm " + (string)realm.Name + " at " + QuaxelUi.FormatInt((int)(landing.X * 100.0)) + " " + QuaxelUi.FormatInt((int)(landing.Y * 100.0)) + " " + QuaxelUi.FormatInt((int)(landing.Z * 100.0)))
+        T.IsTrue(HellfeatherRealm.IsActTwo(realm))
+        T.IsTrue(server.Terrain.IsReady(landing))
+        float serverGround = server.Terrain.GroundY(landing.X, landing.Z)
+        T.IsTrue(Math.Abs(landing.Y - server.PlayerRadius() - serverGround) < 0.5)
+
+        HellfeatherGame client()
+        QuaxelWorld clientWorld()
+        T.IsTrue(client.Prepare(clientWorld))
+        client.Quests.ActTwo = true
+        T.IsTrue(client.TravelTo(clientWorld, realm, landing, false))
+        vec3 here = client.PlayerPlace.Position
+        Print("client realm " + (string)client.Terrain.Realm.Name + " at " + QuaxelUi.FormatInt((int)(here.X * 100.0)) + " " + QuaxelUi.FormatInt((int)(here.Y * 100.0)) + " " + QuaxelUi.FormatInt((int)(here.Z * 100.0)))
+        T.AreEqual(client.Terrain.Realm, realm)
+        T.IsTrue(client.Terrain.IsReady(here))
+        T.IsTrue(Math.Hypot(here.X - landing.X, here.Z - landing.Z) < 0.5)
+        T.IsTrue(Math.Abs(client.Terrain.GroundY(here.X, here.Z) - serverGround) < 0.5)
+    }
+
+    // Trips a conversation reply starts go through the server like any other
+    // (testnotes: Act I's ending left her client in Thornmere and the server
+    // in Ravenford). The road north from anywhere once Act II is open, never
+    // before; a look inside a home for sale only from its door. Her client
+    // online asks for the trip instead of making it; offline she goes at once.
+    ReplyTripsAreTheServers()
+    {
+        HellfeatherGame server()
+        QuaxelWorld serverWorld()
+        server.GameNetRole = QuaxelNetRole.Server
+        T.IsTrue(server.Prepare(serverWorld))
+        QuaxelInputState input
+        server.Simulate(serverWorld, input, 5)
+        int road = -1
+        int door = -1
+        for i : 0; i < server.People.Spots.Len; i++ {
+            if server.People.Spots[i].Kind == HellfeatherSpotKind.Road && server.People.Spots[i].Leads == HellfeatherRealm.Thornmere { road = (int)i }
+            HellfeatherResidence forSale = HellfeatherResidence.RavenfordHouse
+            if door < 0 && server.HomeForSale((int)i, forSale) { door = (int)i }
+        }
+        T.IsTrue(road >= 0)
+        T.IsTrue(door >= 0)
+        vec3 far = server.PlayerPlace.Position
+        if Math.Hypot(server.People.Spots[road].Feet.X - far.X, server.People.Spots[road].Feet.Z - far.Z) < 10.0 { far = far + vec3(40.0, 0.0, 0.0) }
+        // A home for sale: not from afar; from its door she looks inside.
+        vec3 doorFeet = server.People.Spots[door].Feet
+        if Math.Hypot(doorFeet.X - far.X, doorFeet.Z - far.Z) > 10.0 {
+            T.IsFalse(server.PuppetTravel(serverWorld, far, HellfeatherTravelKind.Reply, door))
+        }
+        T.IsTrue(server.PuppetTravel(serverWorld, doorFeet, HellfeatherTravelKind.Reply, door))
+        T.IsTrue(HellfeatherTravelTests.Arrive(server, serverWorld))
+        T.IsTrue(HellfeatherRealm.IsInterior(server.Terrain.Realm))
+        T.IsTrue(server.AbandonPuppetTrip(serverWorld))
+        // The road north before Act II, from afar: refused.
+        T.IsFalse(server.Quests.ActTwo)
+        T.IsFalse(server.PuppetTravel(serverWorld, far, HellfeatherTravelKind.Reply, road))
+        // Lise's last words opened it: from anywhere, to Thornmere.
+        server.Quests.ActTwo = true
+        T.IsTrue(server.PuppetTravel(serverWorld, far, HellfeatherTravelKind.Reply, road))
+        T.IsTrue(HellfeatherTravelTests.Arrive(server, serverWorld))
+        T.AreEqual(server.Terrain.Realm, HellfeatherRealm.Thornmere)
+        T.IsTrue(server.Terrain.IsReady(server.PlayerPlace.Position))
+
+        // Her client online: the reply asks, and she stays until the server agrees.
+        HellfeatherGame client()
+        QuaxelWorld clientWorld()
+        T.IsTrue(client.Prepare(clientWorld))
+        client.GameNetRole = QuaxelNetRole.Client
+        client.Quests.Millrace = 5
+        HellfeatherRealm before = client.Terrain.Realm
+        T.IsTrue(client.AnswerStory(clientWorld, HellfeatherReply.Interlude, -1))
+        T.IsTrue(client.Quests.ActTwo)
+        T.AreEqual(client.ReplyTrip, road)
+        T.AreEqual(client.Terrain.Realm, before)
+        // Offline the same reply goes at once.
+        HellfeatherGame alone()
+        QuaxelWorld aloneWorld()
+        T.IsTrue(alone.Prepare(aloneWorld))
+        alone.Quests.Millrace = 5
+        T.IsTrue(alone.AnswerStory(aloneWorld, HellfeatherReply.Interlude, -1))
+        T.AreEqual(alone.ReplyTrip, -1)
+        T.AreEqual(alone.Terrain.Realm, HellfeatherRealm.Thornmere)
+    }
+
     // A raven portal cast out in the Fenmarch leads to Ravenford on the same
     // level: the server takes her there and back all the same, stands the town
     // end where her client does, and she can travel on afterwards.

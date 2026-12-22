@@ -631,6 +631,83 @@ def ring_pedestal():
     return m
 
 
+def thornwick_lantern():
+    """Thornwick's medieval street light: a weathered oak post in a mossy stone
+    footing with forged-iron collar bands, a curved wrought-iron bracket arm
+    and scroll brace, a short chain, and a caged iron oil lantern glowing warm
+    amber inside."""
+    lantern_glow = glow_color('lantern flame', (255, 240, 176), (255, 178, 64), (218, 116, 32))
+    iron_dark = color('lantern iron', (44, 44, 48), (64, 62, 66), (88, 84, 82))
+
+    m = Model(24, 52, 24)
+    px, pz = 8, 11  # Post center (x=7..10, z=10..13)
+
+    # 1. Stepped mossy stone footing (y = 0..6)
+    dx = m.x - (px + 0.5)
+    dz = m.z - (pz + 0.5)
+    oct_d = np.maximum(np.maximum(np.abs(dx), np.abs(dz)), (np.abs(dx) + np.abs(dz)) * 0.72)
+    foot1 = (m.y >= 0) & (m.y <= 2) & (oct_d <= 4.3)
+    foot2 = (m.y >= 3) & (m.y <= 5) & (oct_d <= 3.3)
+    m.fill(foot1 | foot2, pick(STONE, hash2(m.x + m.y * 5, m.z, 1801)))
+    m.fill(foot1 & (m.y <= 1) & (hash2(m.x, m.z, 1802) < 0.25), MOSS[1])
+
+    # 2. Weathered squared timber post (y = 4..48)
+    timber(m, px - 1, px + 3, 4, 48, pz - 1, pz + 3, 1805)
+    # Bevelled iron post cap at y = 48..50
+    m.fill(m.box(px - 1, 48, pz - 1, px + 3, 49, pz + 3), iron_dark[0])
+    m.fill(m.box(px, 49, pz, px + 2, 51, pz + 2), iron_dark[1])
+
+    # 3 riveted wrought-iron strap bands around the post
+    for by in (8, 24, 39):
+        band = m.box(px - 2, by, pz - 2, px + 4, by + 2, pz + 4) & ~m.box(px - 1, by, pz - 1, px + 3, by + 2, pz + 3)
+        m.fill(band, iron_dark[0])
+        m.fill(band & (hash2(m.x + m.z, m.y, 1810) < 0.35), iron_dark[2])
+
+    # 3. Curved wrought-iron bracket arm & scroll brace extending +X
+    arm_pts = [(10, 44, 11.5), (13, 46, 11.5), (16, 46, 11.5), (19, 44.5, 11.5), (20.5, 45.5, 11.5)]
+    for a, b in zip(arm_pts, arm_pts[1:]):
+        m.beam(a, b, 1, [iron_dark[0], iron_dark[1]])
+    # Supporting diagonal scroll brace underneath
+    brace_pts = [(10, 36, 11.5), (13, 39.5, 11.5), (15.5, 43, 11.5), (16.5, 45.5, 11.5)]
+    for a, b in zip(brace_pts, brace_pts[1:]):
+        m.beam(a, b, 1, [iron_dark[0], iron_dark[1]])
+    # Small decorative iron scroll ring tucked in the crook
+    ring = (np.abs(np.hypot(m.x - 13.0, m.y - 43.0) - 1.5) < 0.65) & (m.z >= 11) & (m.z <= 12)
+    m.fill(ring, iron_dark[1])
+
+    # 4. Short hanging iron chain (y = 41..44, centered at x=18.5, z=11.5)
+    lx, lz = 18.5, 11.5
+    for cy in range(41, 45):
+        m.fill((m.y == cy) & (np.abs(m.x - lx) <= 0.6) & (np.abs(m.z - lz) <= 0.6), iron_dark[1 if cy % 2 == 0 else 0])
+
+    # 5. Caged medieval oil lantern (y = 28..40)
+    ldx = np.abs(m.x - lx)
+    ldz = np.abs(m.z - lz)
+    lrad = np.hypot(m.x - lx, m.z - lz)
+    # Pointed iron hood (y = 37..40)
+    for y, r in ((40, 1.1), (39, 1.8), (38, 2.7), (37, 3.6)):
+        hood = (m.y == y) & (np.maximum(ldx, ldz) <= r)
+        m.fill(hood, iron_dark[0] if y < 40 else iron_dark[2])
+    # Bottom iron drip-pan & finial pendant (y = 28..30)
+    m.fill((m.y == 30) & (np.maximum(ldx, ldz) <= 2.9), iron_dark[0])
+    m.fill((m.y == 29) & (np.maximum(ldx, ldz) <= 2.0), iron_dark[1])
+    m.fill((m.y == 28) & (np.maximum(ldx, ldz) <= 0.8), iron_dark[2])
+
+    # Glowing warm amber oil flame core inside the cage (y = 31..36)
+    core_inner = (m.y >= 32) & (m.y <= 35) & (lrad <= 1.2)
+    core_mid = (m.y >= 31) & (m.y <= 36) & (lrad <= 1.9)
+    m.fill(core_mid, lantern_glow[2])
+    m.fill(core_mid & (m.y >= 32) & (m.y <= 35), lantern_glow[1])
+    m.fill(core_inner, lantern_glow[0])
+
+    # 4 corner vertical iron cage bars + mid-rib framing the open flame
+    cage_corners = (m.y >= 31) & (m.y <= 36) & (ldx >= 1.8) & (ldx <= 2.7) & (ldz >= 1.8) & (ldz <= 2.7)
+    m.fill(cage_corners, iron_dark[0])
+    m.fill((m.y == 36) & (np.maximum(ldx, ldz) >= 2.0) & (np.maximum(ldx, ldz) <= 2.7), iron_dark[1])
+
+    return m
+
+
 RECIPES = {
     'PilgrimCampRoadside': pilgrim_camp_roadside,
     'StakePalisade': stake_palisade,
@@ -643,6 +720,7 @@ RECIPES = {
     'RoadGibbetEmpty': road_gibbet_empty,
     'DrownedCart': drowned_cart,
     'RingPedestal': ring_pedestal,
+    'ThornwickLantern': thornwick_lantern,
 }
 
 
