@@ -39,6 +39,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import zipfile
 
 import hub_visibility_udp
+from account_mail_udp import MailServer, code_of
 from multiplayer_udp import CLIENT_EXE, ROOT, SERVER_EXE, wait_for_port
 
 sys.path.insert(0, str(ROOT.parent / "Quaxel-Engine/Tools/Web"))
@@ -93,7 +94,7 @@ def free_port():
 class Rig:
     """A server that takes browsers, and the site beside it."""
 
-    def __init__(self, tmp, exe, origin=None):
+    def __init__(self, tmp, exe, origin=None, confirm=False):
         self.tmp, self.web_port, self.origin = tmp, free_port(), origin
         self.site = serve.server(SITE, 0, f"https://127.0.0.1:{self.web_port}", quiet=True)
         threading.Thread(target=self.site.serve_forever, daemon=True).start()
@@ -104,12 +105,14 @@ class Rig:
         self.make_certificate()
         made = subprocess.run([exe, "--make-secrets", tmp / "secrets"], cwd=ROOT, text=True, capture_output=True, timeout=60, check=True)
         self.key = re.search(r"SERVER_PUBLIC_KEY=(\S+)", made.stdout).group(1)
+        self.mail = MailServer()
         self.out = (tmp / "server.log").open("w")
         self.process = subprocess.Popen(
             [exe, "--bind", "127.0.0.1", "--port", "0", "--seed", "7", "--port-file", tmp / "port", "--records", tmp / "records",
              "--accounts", tmp / "accounts", "--registrations-per-day", "9", "--secrets", tmp / "secrets", "--area-test-act-two",
+             "--mail-port", str(self.mail.port), "--mail-from", "noreply@hellfeather.net",
              "--web-port", str(self.web_port), "--web-cert", tmp / "web.crt", "--web-key", tmp / "web.key",
-             "--login-origin", self.login.removesuffix("/login/"), "--web-origin", origin or self.url.rstrip("/")], cwd=ROOT, stdout=self.out, stderr=subprocess.STDOUT)
+             "--login-origin", self.login.removesuffix("/login/"), "--web-origin", origin or self.url.rstrip("/"), *(["--confirm-email"] if confirm else [])], cwd=ROOT, stdout=self.out, stderr=subprocess.STDOUT)
         self.port = wait_for_port(tmp / "port", 90)
         try:
             Browser.wait(lambda: "web: listening" in self.log(), 30, "the server's web port")
@@ -422,6 +425,13 @@ def check_itch(page, rig, pictures):
         window.run("document.querySelector('#show-register').click(); 1")
         window.picture(pictures / "web-login-register.png")
     said = fill(window, "register", **new, terms=True)
+    assert "code we emailed" in said, said
+    assert accounts(rig) == 0
+    said = fill(window, "confirm", code="ABCDEFGH")
+    assert "wrong" in said, said
+    if pictures:
+        window.picture(pictures / "web-login-confirm.png")
+    said = fill(window, "confirm", code=code_of(rig.mail.wait("Confirm your email for Hellfeather", 20)))
     assert "logged in" in said, said
     assert accounts(rig) == 1
     scrolled = []
@@ -448,7 +458,23 @@ def check_itch(page, rig, pictures):
     rig.start(frame, "login remember\nnet report in\nend\n", extra=extra)
     window = page.window(rig.login)
     Browser.wait(lambda: window.run("!document.querySelector('#login button').disabled"), 20, "the game's code")
+    # She forgot it: a code by email sets a new one, and the old one is no use.
+    window.run("document.querySelector('#show-ask').click(); 1")
+    if pictures:
+        window.picture(pictures / "web-login-forgot.png")
+    said = fill(window, "ask", name="Ember")
+    assert "on its way" in said, said
+    code = code_of(rig.mail.wait("Reset your Hellfeather password", 20))
+    fresh = "ash and feathers"
+    said = fill(window, "reset", code="ABCDEFGH", password=fresh, again=fresh)
+    assert "wrong" in said, said
+    if pictures:
+        window.picture(pictures / "web-login-reset.png")
+    said = fill(window, "reset", code=code, password=fresh, again=fresh)
+    assert "log in" in said.lower(), said
     said = fill(window, "login", name="ember@example.com", password=PASSWORD)
+    assert "Wrong user name" in said, said
+    said = fill(window, "login", name="ember@example.com", password=fresh)
     assert "logged in" in said, said
     finish(frame, ["NET_REPORT in connected=1"], 90)
     names = json.loads(frame.run("JSON.stringify(Object.keys(localStorage))"))
@@ -497,7 +523,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="hf_web_", ignore_cleanup_errors=True) as folder:
             rig = page = None
             try:
-                rig = Rig(Path(folder), args.server, origin)
+                rig = Rig(Path(folder), args.server, origin, confirm=name == "itch")
                 page = Browser(args.shown)
                 for check in checks:
                     began = time.monotonic()

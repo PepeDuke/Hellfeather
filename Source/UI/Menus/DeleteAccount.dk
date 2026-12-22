@@ -1,0 +1,221 @@
+// Deleting her account, from the bottom of the options: first a code is
+// emailed to her, then that code deletes it. The server alone decides; this
+// only asks. Everything is in UI grid pixels.
+
+HellfeatherDeleteAction : int
+#@{
+    None, SendCode, Delete, Cancel
+}
+
+HellfeatherDeletePrompt
+{
+    bool Open
+    // A code was sent, so now it is asked for.
+    bool CodeSent
+    string Text = ""
+    string Notice = ""
+    // True from sending until the server answers.
+    bool Waiting
+    HellfeatherTextEdit Keys
+    -bool MouseHeld = true
+    -bool Clicked
+    -bool Hovered
+    -int Hovering = -1
+    -int Element
+
+    bool TakeClick()
+    {
+        bool was = Clicked
+        Clicked = false
+        return was
+    }
+
+    bool TakeHover()
+    {
+        bool was = Hovered
+        Hovered = false
+        return was
+    }
+
+    Show()
+    {
+        Open = true
+        CodeSent = false
+        Text = ""
+        Notice = ""
+        Waiting = false
+        MouseHeld = true
+        // Every key starts held, so the press that opened it does nothing here.
+        Keys.HoldAll()
+        Keys.ToEnd()
+    }
+
+    Close()
+    {
+        Open = false
+        Waiting = false
+        Text = ""
+    }
+
+    Type(int c)
+    {
+        int capital = c >= 97 && c <= 122 ? c - 32 | c
+        if (int)Length(Text) >= QuaxelAccountRules.CodeLength || !QuaxelAccountRules.IsCodeChar(capital) { return }
+        Text = Keys.Insert(Text, capital)
+    }
+
+    // The next step, once the code is whole.
+    HellfeatherDeleteAction Go()
+    {
+        if Waiting { return HellfeatherDeleteAction.None }
+        if !CodeSent { return HellfeatherDeleteAction.SendCode }
+        if (int)Length(Text) == QuaxelAccountRules.CodeLength { return HellfeatherDeleteAction.Delete }
+        Notice = "Type the 8 letters and digits from the email"
+        return HellfeatherDeleteAction.None
+    }
+
+    // The message for the server, in outBuf; 0 when there is none.
+    int Encode(HellfeatherDeleteAction action, uint8 [256]& outBuf)
+    {
+        if action == HellfeatherDeleteAction.SendCode { return QuaxelAccountCodec.EncodeAskDelete(outBuf) }
+        if action != HellfeatherDeleteAction.Delete { return 0 }
+        QuaxelAccountField code
+        code.Set(Text)
+        return QuaxelAccountCodec.EncodeDelete(code, outBuf)
+    }
+
+    // The server's answer, but for the last one, which the game hears.
+    Hear(QuaxelAccountResultCode code)
+    {
+        Waiting = false
+        if code == QuaxelAccountResultCode.CodeSent {
+            CodeSent = true
+            Notice = ""
+            return
+        }
+        Notice = code == QuaxelAccountResultCode.AlreadyPlaying ? "Your character is still leaving the world. Try again soon" | QuaxelAccountRules.Message(code)
+        if code == QuaxelAccountResultCode.WrongCode {
+            Text = ""
+            Keys.ToEnd()
+        }
+    }
+
+    HellfeatherDeleteAction StepKeys(QuaxelInputState& input)
+    {
+        HellfeatherDeleteAction action = HellfeatherDeleteAction.None
+        Keys.Take()
+        for i : 0; i < Keys.EventCount; i++ {
+            int code = Keys.Events[i]
+            if Keys.IsKey(code, HellfeatherKeys.Escape) { action = HellfeatherDeleteAction.Cancel }
+            else if !CodeSent { continue }
+            // Enter works only with a code: it alone never starts this.
+            else if Keys.IsKey(code, HellfeatherKeys.Enter) { action = Go() }
+            else if code > 0 { Type(code) }
+            else {
+                Text = Keys.Apply(Text, code, true)
+                string pasted = Keys.TakePasted()
+                for j : (long)0; j < Length(pasted); j++ { Type((int)CodeUnitAt(pasted, j)) }
+            }
+        }
+        if action != HellfeatherDeleteAction.None { Clicked = true }
+        return action
+    }
+
+    HellfeatherDeleteAction Draw(QuaxelUi& ui, int width, int height, int mouseX, int mouseY, bool mouseDown)
+    {
+        int scale = ui.ScaleFor(width, height)
+        int gridWidth = width / scale
+        int gridHeight = height / scale
+        int px = mouseX / scale
+        int py = mouseY / scale
+        bool pressed = mouseDown && !MouseHeld
+        MouseHeld = mouseDown
+        int before = Hovering
+        Hovering = -1
+        Element = 0
+        HellfeatherDeleteAction action = HellfeatherDeleteAction.None
+
+        int wide = 252
+        int tall = 104
+        int left = (gridWidth - wide) / 2
+        int top = (gridHeight - tall) / 2
+        ui.OverlayRect(0, 0, gridWidth, gridHeight, 0xC0000000)
+        ui.OverlayRect(left - 1, top - 1, wide + 2, tall + 2, 0xFF7A3A2C)
+        ui.OverlayRect(left, top, wide, tall, 0xF80C0A09)
+        Centered(ui, gridWidth, top + 7, "Delete account", 0xFFD07060)
+        if CodeSent {
+            Centered(ui, gridWidth, top + 22, "Type the code from the email", 0xFFB8A888)
+            int boxWide = QuaxelAccountRules.CodeLength * 6 + 8
+            int boxX = (gridWidth - boxWide) / 2
+            int y = top + 35
+            ui.OverlayRect(boxX, y, boxWide, 12, 0xFFC8963C)
+            ui.OverlayRect(boxX + 1, y + 1, boxWide - 2, 10, 0xFF100C0B)
+            ui.OverlayText(boxX + 4, y + 3, Text, 0xFFF0E0C0)
+            ui.OverlayRect(boxX + 4 + (int)Keys.At(Text) * 6, y + 2, 1, 8, 0xFFE0B860)
+            if pressed && px >= boxX && px < boxX + boxWide && py >= y && py < y + 12 { Keys.PlaceAt(Text, (long)Math.Max(0, (px - boxX - 4 + 3) / 6)) }
+        } else {
+            Centered(ui, gridWidth, top + 24, "All your online characters, items and", 0xFFB8A888)
+            Centered(ui, gridWidth, top + 34, "progress will be deleted for good", 0xFFB8A888)
+        }
+        said : HellfeatherDialogue.Wrap(Notice, (wide - 12) / 6)
+        for i : 0; i < (int)said.Len; i++ { Centered(ui, gridWidth, top + 53 + i * 10, said[i], 0xFFD07060) }
+
+        int buttonY = top + tall - HellfeatherMenu.ButtonHeight - 7
+        string go = Waiting ? "Please wait" | (CodeSent ? "Delete forever" | "Email me a code")
+        if Button(ui, left + 10, buttonY, 112, go, true, px, py, pressed) { action = Go() }
+        if Button(ui, left + wide - 122, buttonY, 112, "Cancel", false, px, py, pressed) { action = HellfeatherDeleteAction.Cancel }
+        if Hovering >= 0 && Hovering != before { Hovered = true }
+        return action
+    }
+
+    -bool Button(QuaxelUi& ui, int x, int y, int w, string label, bool lit, int px, int py, bool pressed)
+    {
+        int index = Element
+        Element++
+        int h = HellfeatherMenu.ButtonHeight
+        bool over = px >= x && px < x + w && py >= y && py < y + h
+        if over { Hovering = index }
+        ui.OverlayRect(x, y, w, h, over ? (uint)0xFFE0B060 | lit ? (uint)0xFFA04838 | (uint)0xFF4A3C30)
+        ui.OverlayRect(x + 1, y + 1, w - 2, h - 2, lit ? (uint)0xF0301210 | (uint)0xE0100C0B)
+        ui.OverlayText(x + (w - (int)Length(label) * 6 + 1) / 2, y + (h - 7) / 2 + 1, label, lit || over ? (uint)0xFFF4D894 | (uint)0xFFA89880)
+        if over && pressed { Clicked = true }
+        return over && pressed
+    }
+
+    -Centered(QuaxelUi& ui, int gridWidth, int y, string text, uint color)
+    {
+        ui.OverlayText((gridWidth - (int)Length(text) * 6 + 1) / 2, y, text, color)
+    }
+}
+T{
+    DeletingNeedsACodeFromTheEmail()
+    {
+        HellfeatherDeletePrompt prompt
+        QuaxelInputState input
+        uint8 [256] buf
+        prompt.Show()
+        // Enter alone asks for nothing.
+        QuaxelPlatform.PushTextEvent(-HellfeatherKeys.Enter)
+        T.AreEqual(prompt.StepKeys(input), HellfeatherDeleteAction.None)
+        T.AreEqual(prompt.Go(), HellfeatherDeleteAction.SendCode)
+        T.AreEqual(prompt.Encode(HellfeatherDeleteAction.SendCode, buf), 1)
+        prompt.Waiting = true
+        T.AreEqual(prompt.Go(), HellfeatherDeleteAction.None)
+        prompt.Hear(QuaxelAccountResultCode.CodeSent)
+        T.IsTrue(prompt.CodeSent)
+        // Small letters become capitals; what no code has drops out.
+        HellfeatherTextEdit.TypeIn("ab-c 01d2345")
+        prompt.StepKeys(input)
+        T.AreEqual(prompt.Text, "ABCD2345")
+        T.AreEqual(prompt.Go(), HellfeatherDeleteAction.Delete)
+        int n = prompt.Encode(HellfeatherDeleteAction.Delete, buf)
+        QuaxelAccountField code
+        T.IsTrue(QuaxelAccountCodec.DecodeDelete(buf, n, code))
+        T.AreEqual(code.Text(), "ABCD2345")
+        prompt.Hear(QuaxelAccountResultCode.WrongCode)
+        T.AreEqual(prompt.Text, "")
+        T.AreEqual(prompt.Go(), HellfeatherDeleteAction.None)
+        QuaxelPlatform.PushTextEvent(-HellfeatherKeys.Escape)
+        T.AreEqual(prompt.StepKeys(input), HellfeatherDeleteAction.Cancel)
+    }
+}

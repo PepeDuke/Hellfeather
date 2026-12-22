@@ -1,0 +1,144 @@
+// The words of the emails about accounts (QuaxelAccountMail), and deleting
+// everything an account has here.
+HellfeatherAccountMail
+#{
+    #string Contact = "hedronproduction@gmail.com"
+
+    string Subject(QuaxelAccountMail& mail)
+    {
+        if mail.Kind == QuaxelAccountMailKind.ResetCode { return "Reset your Hellfeather password" }
+        if mail.Kind == QuaxelAccountMailKind.DeleteCode { return "Confirm deleting your Hellfeather account" }
+        if mail.Kind == QuaxelAccountMailKind.PasswordChanged { return "Your Hellfeather password was changed" }
+        if mail.Kind == QuaxelAccountMailKind.ConfirmCode { return "Confirm your email for Hellfeather" }
+        return "Your Hellfeather account was deleted"
+    }
+
+    string Text(QuaxelAccountMail& mail)
+    {
+        string hello = "Hello " + mail.UserName + ",\n\n"
+        string bye = "\n\nHellfeather\nhttps://hellfeather.net\n"
+        if mail.Kind == QuaxelAccountMailKind.ResetCode {
+            return hello + "to set a new password, type this code in the game:\n\n    " + mail.Code + "\n\nIt works once, for 15 minutes. If you didn't ask for it, ignore this email: your password stays as it is. Never give the code to anyone." + bye
+        }
+        if mail.Kind == QuaxelAccountMailKind.DeleteCode {
+            return hello + "you asked to delete your Hellfeather account. To confirm, type this code in the game:\n\n    " + mail.Code + "\n\nIt works for 15 minutes. Your account, characters, items and progress are then deleted for good.\n\nIf you didn't ask for this, someone else is logged in to your account: don't use the code, and change your password with \"Forgot password?\" in the game." + bye
+        }
+        if mail.Kind == QuaxelAccountMailKind.ConfirmCode {
+            return hello + "to finish making your account, type this code in the game:\n\n    " + mail.Code + "\n\nIt works once, for 15 minutes. If you didn't ask for it, ignore this email: no account is made. Never give the code to anyone." + bye
+        }
+        if mail.Kind == QuaxelAccountMailKind.PasswordChanged {
+            return hello + "the password of your Hellfeather account was just changed, and every device was logged out. If that was you, there is nothing to do.\n\nIf it wasn't, someone can read your email: change your email password first, then use \"Forgot password?\" in the game." + bye
+        }
+        return hello + "your Hellfeather account and its characters were deleted, as you asked. We no longer keep your email address with an account.\n\nIf that wasn't you, write to " + HellfeatherAccountMail.Contact + "." + bye
+    }
+
+    // Deletes the account's characters, then the account. After a failure what
+    // is left can be deleted again with the same code. False while one of her
+    // characters is still in the world.
+    QuaxelAccountResultCode Erase(uint64 accountId, QuaxelAccountService& accounts, HellfeatherRoster& roster, QuaxelLedgerService& ledger, HellfeatherAreaRuns& areas)
+    {
+        uint64 [] hers
+        roster.AllOf(accountId, hers)
+        for id : hers {
+            if HellfeatherAreaRuns.IsCharacterActive(areas, id) { return QuaxelAccountResultCode.AlreadyPlaying }
+        }
+        for id : hers {
+            if !ledger.EraseCharacter(id) { return QuaxelAccountResultCode.ServerError }
+        }
+        if !roster.EraseAccount(accountId) || !accounts.Erase(accountId) { return QuaxelAccountResultCode.ServerError }
+        return QuaxelAccountResultCode.AccountDeleted
+    }
+}
+T{
+    // The account, every character it ever had, their records and friends are
+    // gone, also after a restart; the other player keeps hers.
+    DeletingAnAccountDeletesAllOfItAndNothingElse()
+    {
+        string file = ".duck/erase-all.db"
+        QuaxelFiles.Remove(file)
+        QuaxelFiles.Remove(file + "-wal")
+        QuaxelFiles.Remove(file + "-shm")
+        QuaxelLedgerService ledger
+        T.IsTrue(ledger.OpenDatabase("sqlite:" + file))
+        QuaxelAccountService accounts
+        accounts.MemoryKiB = 64
+        accounts.Passes = 1
+        accounts.DbUrl = "sqlite:" + file
+        QuaxelAccountTesting.Pepper(accounts, 1)
+        T.IsTrue(accounts.Load())
+        T.AreEqual(QuaxelAccountTesting.TryRegister(accounts, 1, (long)9000, "raven@example.com", "Raven", "feathers and ash"), QuaxelAccountResultCode.Ok)
+        T.AreEqual(QuaxelAccountTesting.TryRegister(accounts, 2, (long)9000, "crow@example.com", "Crow", "feathers and ash"), QuaxelAccountResultCode.Ok)
+        uint64 raven = accounts.Accounts[0].Id
+        uint64 crow = accounts.Accounts[1].Id
+        HellfeatherRoster roster
+        roster.DbUrl = accounts.DbUrl
+        T.IsTrue(roster.Load())
+        uint64 first = (uint64)0
+        uint64 old = (uint64)0
+        uint64 other = (uint64)0
+        T.IsTrue(roster.Create(raven, "Azure", (long)9, first) == HellfeatherRosterCode.Ok)
+        T.IsTrue(roster.Create(raven, "Umber", (long)9, old) == HellfeatherRosterCode.Ok)
+        T.IsTrue(roster.Delete(raven, old) == HellfeatherRosterCode.Ok)
+        T.IsTrue(roster.Create(crow, "Scarlet", (long)9, other) == HellfeatherRosterCode.Ok)
+        T.IsTrue(roster.ChangeFriend(HellfeatherSocialOp.Add, first, other))
+        uint8 [] record = {(uint8)1, (uint8)2}
+        uint64 version = (uint64)0
+        T.IsTrue(ledger.WriteRecord(first, (uint64)0, record, version))
+        T.IsTrue(ledger.WriteRecord(old, (uint64)0, record, version))
+        T.IsTrue(ledger.WriteRecord(other, (uint64)0, record, version))
+
+        HellfeatherAreaRuns areas
+        T.AreEqual(HellfeatherAccountMail.Erase(raven, accounts, roster, ledger, areas), QuaxelAccountResultCode.AccountDeleted)
+        T.IsFalse(ledger.HasRecord(first) || ledger.HasRecord(old))
+        T.IsTrue(ledger.HasRecord(other))
+        QuaxelAccountMail mail
+        T.IsTrue(accounts.TakeMail(mail))
+        T.AreEqual(mail.Kind, QuaxelAccountMailKind.AccountDeleted)
+        accounts.CloseDatabase()
+        roster.CloseDatabase()
+        ledger.CloseDatabase()
+
+        QuaxelLedgerService ledgerAfter
+        T.IsTrue(ledgerAfter.OpenDatabase("sqlite:" + file))
+        HellfeatherRoster rosterAfter
+        rosterAfter.DbUrl = roster.DbUrl
+        T.IsTrue(rosterAfter.Load())
+        T.IsFalse(ledgerAfter.HasRecord(first) || ledgerAfter.HasRecord(old))
+        T.IsTrue(ledgerAfter.HasRecord(other))
+        T.AreEqual(rosterAfter.CountFor(raven), 0)
+        T.AreEqual((int)rosterAfter.Friends.Len, 0)
+        T.AreEqual(rosterAfter.NicknameOf(other), "Scarlet")
+        for c : rosterAfter.Characters {
+            if c.AccountId == raven { T.AreEqual((int)Length(c.Nickname), 0) }
+        }
+        // Her name is free, and no new character gets an old one's number.
+        uint64 fresh = (uint64)0
+        T.IsTrue(rosterAfter.Create(crow, "Azure", (long)10, fresh) == HellfeatherRosterCode.Ok)
+        T.IsTrue(fresh > other)
+        rosterAfter.CloseDatabase()
+        ledgerAfter.CloseDatabase()
+    }
+
+    TheMailsCarryTheirCodeAndPlainText()
+    {
+        for kind : QuaxelAccountMailKind {
+            QuaxelAccountMail mail
+            mail.Kind = kind
+            mail.UserName = "Raven"
+            mail.Code = "ABCD2345"
+            T.IsTrue(QuaxelMailer.PlainLine(HellfeatherAccountMail.Subject(mail)))
+            string text = HellfeatherAccountMail.Text(mail)
+            bool found = false
+            for i : (long)0; i + (long)8 <= Length(text); i++ {
+                int c = (int)CodeUnitAt(text, i)
+                T.IsTrue(c == 10 || (c >= 32 && c <= 126))
+                bool same = true
+                for k : (long)0; k < (long)8; k++ {
+                    if CodeUnitAt(text, i + k) != CodeUnitAt(mail.Code, k) { same = false }
+                }
+                if same { found = true }
+            }
+            T.AreEqual(found, kind == QuaxelAccountMailKind.ResetCode || kind == QuaxelAccountMailKind.DeleteCode)
+        }
+    }
+}

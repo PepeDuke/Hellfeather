@@ -6,11 +6,19 @@
 const GAMES = ['https://html-classic.itch.zone', 'https://html.itch.zone'];
 const AT_HOME = location.hostname === '127.0.0.1';
 const HOST = AT_HOME ? '127.0.0.1' : 'api.hellfeather.net';
-const forms = {login: document.querySelector('#login'), register: document.querySelector('#register')};
+const forms = {};
+for (const name of ['login', 'register', 'ask', 'reset', 'confirm']) forms[name] = document.querySelector('#' + name);
 const said = document.querySelector('#said');
-// QuaxelAccountResultCode: Ok, and that no game waits with this code.
+// QuaxelAccountResultCode: Ok, that no game waits with this code, that an
+// emailed code is on its way, that the new password is set, and that a new
+// account waits for its emailed code.
 const OK = 0;
 const NOT_WAITING = 18;
+const CODE_SENT = 19;
+const WRONG_CODE = 20;
+const TOO_MANY_ATTEMPTS = 12;
+const PASSWORD_CHANGED = 23;
+const CONFIRM_EMAIL = 25;
 let game = null;
 
 function say(text, kind = '') {
@@ -21,13 +29,13 @@ function say(text, kind = '') {
 function show(which) {
     for (const name in forms) {
         forms[name].hidden = name !== which;
-        document.querySelector('#show-' + name).classList.toggle('on', name === which);
+        document.querySelector('#show-' + name)?.classList.toggle('on', name === which);
     }
-    forms[which].querySelector('input').focus();
+    Array.from(forms[which].querySelectorAll('input')).find(input => !input.value)?.focus();
 }
 
 function enable(on) {
-    for (const form of Object.values(forms)) form.querySelector('button').disabled = !on;
+    for (const form of Object.values(forms)) form.querySelector('button:not(.link)').disabled = !on;
 }
 
 // The first code from the page that opened this one, if it is the game's.
@@ -54,6 +62,10 @@ function field(text) {
 function message(form) {
     const value = name => form.elements[name].value;
     if (form === forms.login) return [2, ...field(value('name').trim()), ...field(value('password')), 0];
+    if (form === forms.ask) return [6, ...field(value('name').trim())];
+    if (form === forms.confirm) return [10, ...field(value('email')), ...field(value('code').replace(/[\s-]/g, '').toUpperCase())];
+    if (form === forms.reset) return [7, ...field(value('name').trim()), ...field(value('code').replace(/[\s-]/g, '').toUpperCase()),
+        ...field(value('password')), ...field(value('again'))];
     return [1, form.elements.terms.checked ? 1 : 0, ...field(value('email').trim()), ...field(value('name').trim()),
         ...field(value('password')), ...field(value('again')), 0];
 }
@@ -88,7 +100,7 @@ async function send(form) {
 async function submit(event) {
     event.preventDefault();
     const form = event.target;
-    if (!game || form.querySelector('button').disabled) return;
+    if (!game || form.querySelector('button:not(.link)').disabled) return;
     enable(false);
     say('Please wait...');
     try {
@@ -98,7 +110,28 @@ async function submit(event) {
             await new Promise(done => setTimeout(done, 1000));
             [code, words] = await send(form);
         }
+        if (code === CODE_SENT || code === PASSWORD_CHANGED) {
+            const name = form.elements.name.value;
+            for (const input of form.querySelectorAll('input')) input.value = '';
+            const next = code === CODE_SENT ? 'reset' : 'login';
+            forms[next].elements.name.value = name;
+            enable(true);
+            show(next);
+            say(words, 'good');
+            return;
+        }
+        if (code === CONFIRM_EMAIL) {
+            forms.confirm.elements.email.value = form.elements.email.value.trim();
+            forms.confirm.elements.code.value = '';
+            for (const name of ['password', 'again']) form.elements[name].value = '';
+            enable(true);
+            show('confirm');
+            say(words, 'good');
+            return;
+        }
         if (code !== OK) {
+            // The code can't help any more: back to the registration.
+            if (form === forms.confirm && code !== WRONG_CODE && code !== TOO_MANY_ATTEMPTS) show('register');
             say(words, 'bad');
             enable(true);
             return;
@@ -114,7 +147,11 @@ async function submit(event) {
 
 for (const name in forms) {
     forms[name].addEventListener('submit', submit);
-    document.querySelector('#show-' + name).addEventListener('click', () => show(name));
+    document.querySelector('#show-' + name)?.addEventListener('click', () => {
+        say('');
+        if (name === 'ask') forms.ask.elements.name.value = forms.login.elements.name.value;
+        show(name);
+    });
 }
 enable(false);
 if (!window.opener) {

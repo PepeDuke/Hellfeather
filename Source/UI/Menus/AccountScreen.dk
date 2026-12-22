@@ -10,6 +10,7 @@
 // HellfeatherTextEdit, and pasted text is typed in through the same rules.
 // "Stay logged in", when logging in, asks the server for a kept login (HellfeatherSavedLogin),
 // which logs her in by itself next time, until she logs out.
+// "Forgot password?" emails a code, which sets a new password.
 // Embedded in a site she shares with strangers (itch.io), whose other games
 // could read what she types here, the form is a page of our own in a window
 // instead (InWindow): the server logs this game in from there.
@@ -18,18 +19,29 @@
 HellfeatherAccountAction : int
 #@{
     None, Login, Register, OpenTerms,
+    // Either step of a new password.
+    Reset,
     // Back to the start screen, offline.
     Back
 }
 
 HellfeatherAccountField : int
 #@{
-    LoginName, LoginPassword, Email, UserName, Password, Confirm
+    LoginName, LoginPassword, Email, UserName, Password, Confirm, Code
+}
+
+// "Forgot password?": whose, then the emailed code and a new password. Or
+// the code that finishes a registration.
+HellfeatherResetStep : int
+#@{
+    None, AskCode, NewPassword, ConfirmEmail
 }
 
 HellfeatherAccountScreen
 {
     bool Registering
+    HellfeatherResetStep Resetting
+    string Code = ""
     string LoginName = ""
     string LoginPassword = ""
     string Email = ""
@@ -125,6 +137,7 @@ HellfeatherAccountScreen
     int MaxLength(HellfeatherAccountField field)
     {
         if field == HellfeatherAccountField.UserName { return QuaxelAccountRules.MaxUserName }
+        if field == HellfeatherAccountField.Code { return QuaxelAccountRules.CodeLength }
         if field == HellfeatherAccountField.LoginPassword || field == HellfeatherAccountField.Password || field == HellfeatherAccountField.Confirm { return QuaxelAccountRules.MaxPassword }
         return QuaxelAccountRules.MaxEmail
     }
@@ -138,6 +151,7 @@ HellfeatherAccountScreen
     bool Allows(HellfeatherAccountField field, int c)
     {
         if IsPassword(field) { return c >= 32 && c <= 126 }
+        if field == HellfeatherAccountField.Code { return QuaxelAccountRules.IsCodeChar(c) }
         bool plain = QuaxelAccountRules.IsLetter(c) || QuaxelAccountRules.IsDigit(c) || c == 95
         if field == HellfeatherAccountField.UserName { return plain }
         // Email, and a login by user name or email.
@@ -151,6 +165,7 @@ HellfeatherAccountScreen
         if field == HellfeatherAccountField.Email { return Email }
         if field == HellfeatherAccountField.UserName { return UserName }
         if field == HellfeatherAccountField.Password { return Password }
+        if field == HellfeatherAccountField.Code { return Code }
         return Confirm
     }
 
@@ -161,6 +176,7 @@ HellfeatherAccountScreen
         else if field == HellfeatherAccountField.Email { Email = text }
         else if field == HellfeatherAccountField.UserName { UserName = text }
         else if field == HellfeatherAccountField.Password { Password = text }
+        else if field == HellfeatherAccountField.Code { Code = text }
         else { Confirm = text }
     }
 
@@ -170,8 +186,10 @@ HellfeatherAccountScreen
     {
         FollowFocus()
         string now = Text(Focus)
-        if (int)Length(now) >= MaxLength(Focus) || !Allows(Focus, c) { return }
-        SetText(Focus, Keys.Insert(now, c))
+        // A code's letters are capitals, however they're typed.
+        int letter = Focus == HellfeatherAccountField.Code && c >= 97 && c <= 122 ? c - 32 | c
+        if (int)Length(now) >= MaxLength(Focus) || !Allows(Focus, letter) { return }
+        SetText(Focus, Keys.Insert(now, letter))
     }
 
     // A field newly focused starts with the cursor at its end.
@@ -198,10 +216,20 @@ HellfeatherAccountScreen
     -bool MayCopy(HellfeatherAccountField field) { return !IsPassword(field) || IsRevealed(field) }
 
     // The fields of the shown form, top to bottom.
-    int FieldCount() { return Registering ? 4 | 2 }
+    int FieldCount()
+    {
+        if Resetting != HellfeatherResetStep.None { return Resetting == HellfeatherResetStep.NewPassword ? 3 | 1 }
+        return Registering ? 4 | 2
+    }
 
     HellfeatherAccountField FieldAt(int i)
     {
+        if Resetting == HellfeatherResetStep.AskCode { return HellfeatherAccountField.LoginName }
+        if Resetting == HellfeatherResetStep.ConfirmEmail { return HellfeatherAccountField.Code }
+        if Resetting == HellfeatherResetStep.NewPassword {
+            if i == 0 { return HellfeatherAccountField.Code }
+            return i == 1 ? HellfeatherAccountField.Password | HellfeatherAccountField.Confirm
+        }
         if !Registering { return i == 0 ? HellfeatherAccountField.LoginName | HellfeatherAccountField.LoginPassword }
         if i == 0 { return HellfeatherAccountField.Email }
         if i == 1 { return HellfeatherAccountField.UserName }
@@ -217,8 +245,20 @@ HellfeatherAccountScreen
         return 0
     }
 
+    // "Forgot password?", with the name she may have typed already.
+    ShowReset()
+    {
+        Registering = false
+        Resetting = HellfeatherResetStep.AskCode
+        Focus = HellfeatherAccountField.LoginName
+        Status = ""
+        WipePasswords()
+        HideAll()
+    }
+
     ShowLogin()
     {
+        Resetting = HellfeatherResetStep.None
         Registering = false
         Focus = HellfeatherAccountField.LoginName
         Status = ""
@@ -227,6 +267,7 @@ HellfeatherAccountScreen
 
     ShowRegister()
     {
+        Resetting = HellfeatherResetStep.None
         Registering = true
         Focus = HellfeatherAccountField.Email
         Status = ""
@@ -237,6 +278,7 @@ HellfeatherAccountScreen
     WipePasswords()
     {
         LoginPassword = ""
+        Code = ""
         Password = ""
         Confirm = ""
     }
@@ -249,7 +291,30 @@ HellfeatherAccountScreen
         if InWindow() { return true }
         if Waiting { return false }
         QuaxelAccountResultCode code = QuaxelAccountResultCode.Ok
-        if Registering {
+        if Resetting == HellfeatherResetStep.ConfirmEmail {
+            QuaxelAccountField emailed
+            emailed.Set(Code)
+            if !QuaxelAccountRules.ValidCode(emailed) { code = QuaxelAccountResultCode.WrongCode }
+            emailed.Wipe()
+        } else if Resetting != HellfeatherResetStep.None {
+            QuaxelAccountField whose
+            QuaxelAccountField emailed
+            QuaxelAccountField password
+            QuaxelAccountField confirm
+            whose.Set(LoginName)
+            emailed.Set(Code)
+            password.Set(Password)
+            confirm.Set(Confirm)
+            if !QuaxelAccountRules.ValidUserName(whose) && !QuaxelAccountRules.ValidEmail(whose) {
+                Status = "Type your user name or email"
+                StatusIsError = true
+                return false
+            }
+            if Resetting == HellfeatherResetStep.NewPassword { code = QuaxelAccountRules.ValidCode(emailed) ? QuaxelAccountRules.CheckNewPassword(password, confirm) | QuaxelAccountResultCode.WrongCode }
+            emailed.Wipe()
+            password.Wipe()
+            confirm.Wipe()
+        } else if Registering {
             QuaxelAccountField email
             QuaxelAccountField userName
             QuaxelAccountField password
@@ -282,7 +347,27 @@ HellfeatherAccountScreen
     int Encode(uint8 [256]& outBuf)
     {
         int n = 0
-        if Registering {
+        if Resetting == HellfeatherResetStep.ConfirmEmail {
+            QuaxelAccountField email
+            QuaxelAccountField emailed
+            email.Set(Email)
+            emailed.Set(Code)
+            n = QuaxelAccountCodec.EncodeConfirm(email, emailed, outBuf)
+            emailed.Wipe()
+        } else if Resetting != HellfeatherResetStep.None {
+            QuaxelAccountField whose
+            QuaxelAccountField emailed
+            QuaxelAccountField password
+            QuaxelAccountField confirm
+            whose.Set(LoginName)
+            emailed.Set(Code)
+            password.Set(Password)
+            confirm.Set(Confirm)
+            n = Resetting == HellfeatherResetStep.AskCode ? QuaxelAccountCodec.EncodeAskReset(whose, outBuf) | QuaxelAccountCodec.EncodeReset(whose, emailed, password, confirm, outBuf)
+            emailed.Wipe()
+            password.Wipe()
+            confirm.Wipe()
+        } else if Registering {
             QuaxelAccountField email
             QuaxelAccountField userName
             QuaxelAccountField password
@@ -320,8 +405,42 @@ HellfeatherAccountScreen
             StatusIsError = false
             return
         }
+        if code == QuaxelAccountResultCode.CodeSent && Resetting != HellfeatherResetStep.None {
+            Resetting = HellfeatherResetStep.NewPassword
+            Focus = HellfeatherAccountField.Code
+        }
+        else if code == QuaxelAccountResultCode.ConfirmEmail {
+            Resetting = HellfeatherResetStep.ConfirmEmail
+            Focus = HellfeatherAccountField.Code
+        }
+        // The code can't help any more: the form again, still filled in.
+        else if Resetting == HellfeatherResetStep.ConfirmEmail && code != QuaxelAccountResultCode.WrongCode && code != QuaxelAccountResultCode.TooManyAttempts { ShowRegister() }
+        // Everything typed was wiped, so she starts at the top again.
+        else if Resetting == HellfeatherResetStep.NewPassword { Focus = HellfeatherAccountField.Code }
+        if code == QuaxelAccountResultCode.PasswordChanged {
+            ShowLogin()
+            Focus = HellfeatherAccountField.LoginPassword
+        }
         Status = QuaxelAccountRules.Message(code)
-        StatusIsError = true
+        StatusIsError = code != QuaxelAccountResultCode.CodeSent && code != QuaxelAccountResultCode.PasswordChanged && code != QuaxelAccountResultCode.ConfirmEmail
+    }
+
+    // What the form shown sends.
+    -HellfeatherAccountAction Sending()
+    {
+        if Resetting != HellfeatherResetStep.None { return HellfeatherAccountAction.Reset }
+        return Registering ? HellfeatherAccountAction.Register | HellfeatherAccountAction.Login
+    }
+
+    // Back from a new password is to the login form, from a new account's code
+    // to the registration.
+    -HellfeatherAccountAction GoBack()
+    {
+        if Resetting == HellfeatherResetStep.None { return HellfeatherAccountAction.Back }
+        WipePasswords()
+        if Resetting == HellfeatherResetStep.ConfirmEmail { ShowRegister() }
+        else { ShowLogin() }
+        return HellfeatherAccountAction.None
     }
 
     // -- Keys -----------------------------------------------------------------
@@ -335,7 +454,7 @@ HellfeatherAccountScreen
         for i : 0; i < Keys.EventCount; i++ {
             int code = Keys.Events[i]
             if Keys.IsKey(code, HellfeatherKeys.Escape) {
-                action = HellfeatherAccountAction.Back
+                action = GoBack()
             } else if InWindow() {
                 // Nothing to type here: Enter opens the window.
                 if Keys.IsKey(code, HellfeatherKeys.Enter) { action = Registering ? HellfeatherAccountAction.Register | HellfeatherAccountAction.Login }
@@ -347,7 +466,7 @@ HellfeatherAccountScreen
             } else if Keys.IsKey(code, HellfeatherKeys.Enter) {
                 // Enter moves on, and sends from the last field.
                 if FocusIndex() < FieldCount() - 1 { Focus = FieldAt(FocusIndex() + 1) }
-                else if ReadyToSend() { action = Registering ? HellfeatherAccountAction.Register | HellfeatherAccountAction.Login }
+                else if ReadyToSend() { action = Sending() }
             } else if code > 0 {
                 Type(code)
             } else {
@@ -379,7 +498,8 @@ HellfeatherAccountScreen
 
         int wide = 228
         if InWindow() { return DrawWindowChoice(ui, gridWidth, gridHeight, px, py, pressed, wasHovering) }
-        int tall = Registering ? 187 | 151
+        bool resetting = Resetting != HellfeatherResetStep.None
+        int tall = resetting ? 92 + FieldCount() * 23 | (Registering ? 187 | 151)
         int left = (gridWidth - wide) / 2
         int top = Math.Max(4, (gridHeight - tall) / 2)
         ui.OverlayRect(0, 0, gridWidth, gridHeight, 0xC0000000)
@@ -389,8 +509,8 @@ HellfeatherAccountScreen
 
         // Tabs.
         int tabWide = (wide - 12) / 2
-        if Button(ui, left + 4, top + 18, tabWide, 13, "Log in", !Registering, px, py, pressed) && Registering { ShowLogin() }
-        if Button(ui, left + 8 + tabWide, top + 18, tabWide, 13, "Register", Registering, px, py, pressed) && !Registering { ShowRegister() }
+        if Button(ui, left + 4, top + 18, tabWide, 13, "Log in", !Registering, px, py, pressed) && (Registering || Resetting != HellfeatherResetStep.None) { ShowLogin() }
+        if Button(ui, left + 8 + tabWide, top + 18, tabWide, 13, "Register", Registering, px, py, pressed) && (!Registering || Resetting != HellfeatherResetStep.None) { ShowRegister() }
 
         int y = top + 38
         for i : 0; i < FieldCount(); i++ {
@@ -398,7 +518,8 @@ HellfeatherAccountScreen
             if DrawField(ui, left + 8, y, wide - 16, Label(field), field, px, py, pressed) { Focus = field }
             y += 23
         }
-        if Registering {
+        if Resetting != HellfeatherResetStep.None { y -= 13 }
+        else if Registering {
             // The box, and the terms as a link to read them.
             if Tickbox(ui, left + 8, y, AcceptedTerms, px, py, pressed) { AcceptedTerms = !AcceptedTerms }
             ui.OverlayText(left + 22, y + 1, "I accept the", 0xFFB8A888)
@@ -411,17 +532,27 @@ HellfeatherAccountScreen
                 action = HellfeatherAccountAction.OpenTerms
                 Clicked = true
             }
-        } else if HellfeatherSavedLogin.Allowed {
-            if Tickbox(ui, left + 8, y, Remember, px, py, pressed) { Remember = !Remember }
-            ui.OverlayText(left + 22, y + 1, "Stay logged in", 0xFFB8A888)
+        } else {
+            if HellfeatherSavedLogin.Allowed {
+                if Tickbox(ui, left + 8, y, Remember, px, py, pressed) { Remember = !Remember }
+                ui.OverlayText(left + 22, y + 1, "Stay logged in", 0xFFB8A888)
+            }
+            string forgot = "Forgot password?"
+            int forgotX = left + wide - 8 - (int)Length(forgot) * 6
+            bool overForgot = Inside(px, py, forgotX, y - 1, (int)Length(forgot) * 6, 11)
+            ui.OverlayText(forgotX, y + 1, forgot, overForgot ? (uint)0xFFF4D894 | (uint)0xFF7EB0E0)
+            if overForgot && pressed && !Waiting {
+                Clicked = true
+                ShowReset()
+                return action
+            }
         }
         y += 16
         string send = Waiting ? "Please wait..." | (Registering ? "Create account" | "Log in")
-        if Button(ui, left + (wide - 120) / 2, y, 120, 15, send, true, px, py, pressed) && ReadyToSend() {
-            action = Registering ? HellfeatherAccountAction.Register | HellfeatherAccountAction.Login
-        }
+        if Resetting != HellfeatherResetStep.None && !Waiting { send = Resetting == HellfeatherResetStep.AskCode ? "Email me a code" | (Resetting == HellfeatherResetStep.ConfirmEmail ? "Confirm" | "Set password") }
+        if Button(ui, left + (wide - 120) / 2, y, 120, 15, send, true, px, py, pressed) && ReadyToSend() { action = Sending() }
         // Back, to play offline instead.
-        if Button(ui, left + 4, top + 4, 34, 11, "Back", false, px, py, pressed) { action = HellfeatherAccountAction.Back }
+        if Button(ui, left + 4, top + 4, 34, 11, "Back", false, px, py, pressed) { action = GoBack() }
         // As many letters as the panel holds, on two lines when it takes them.
         said : HellfeatherDialogue.Wrap(Status, (wide - 12) / 6)
         for i : 0; i < (int)said.Len; i++ { Centered(ui, gridWidth, y + 20 + i * 10, said[i], StatusIsError ? (uint)0xFFD07060 | (uint)0xFF90C080) }
@@ -459,9 +590,10 @@ HellfeatherAccountScreen
     string Label(HellfeatherAccountField field)
     {
         if field == HellfeatherAccountField.LoginName { return "User name or email" }
-        if field == HellfeatherAccountField.LoginPassword || field == HellfeatherAccountField.Password { return "Password" }
+        if field == HellfeatherAccountField.LoginPassword || field == HellfeatherAccountField.Password { return Resetting == HellfeatherResetStep.None ? "Password" | "New password" }
         if field == HellfeatherAccountField.Email { return "Email" }
         if field == HellfeatherAccountField.UserName { return "User name" }
+        if field == HellfeatherAccountField.Code { return "Code from the email" }
         return "Password again"
     }
 
@@ -614,6 +746,39 @@ HellfeatherAccountKeys
     bool OpenTerms() { return QuaxelProcess.OpenPage(HellfeatherAccountKeys.TermsUrl) }
 }
 T{
+    ANewAccountIsFinishedWithTheEmailedCode()
+    {
+        HellfeatherAccountScreen screen
+        QuaxelInputState input
+        screen.Keys.HoldAll()
+        screen.ShowRegister()
+        screen.Email = "raven@example.com"
+        screen.UserName = "Raven"
+        screen.Hear(QuaxelAccountResultCode.ConfirmEmail, "")
+        T.IsFalse(screen.StatusIsError || screen.LoggedIn)
+        T.AreEqual(screen.FieldCount(), 1)
+        T.IsFalse(screen.ReadyToSend())
+        HellfeatherTextEdit.TypeIn("abcd2345")
+        QuaxelPlatform.PushTextEvent(-HellfeatherKeys.Enter)
+        T.AreEqual(screen.StepKeys(input), HellfeatherAccountAction.Reset)
+        uint8 [256] buf
+        QuaxelAccountField email
+        QuaxelAccountField code
+        T.IsTrue(QuaxelAccountCodec.DecodeConfirm(buf, screen.Encode(buf), email, code))
+        T.AreEqual(email.Text(), "raven@example.com")
+        T.AreEqual(code.Text(), "ABCD2345")
+        // A wrong one: once more. Anything else: the form, still filled in.
+        screen.Hear(QuaxelAccountResultCode.WrongCode, "")
+        T.AreEqual(screen.Resetting, HellfeatherResetStep.ConfirmEmail)
+        screen.Hear(QuaxelAccountResultCode.UserNameTaken, "")
+        T.AreEqual(screen.Resetting, HellfeatherResetStep.None)
+        T.IsTrue(screen.Registering && screen.StatusIsError)
+        T.AreEqual(screen.Email, "raven@example.com")
+        screen.Hear(QuaxelAccountResultCode.ConfirmEmail, "")
+        screen.Hear(QuaxelAccountResultCode.Ok, "Raven")
+        T.IsTrue(screen.LoggedIn)
+    }
+
     FieldsTakeOnlyWhatTheirRulesAllow()
     {
         HellfeatherAccountScreen screen
@@ -686,6 +851,55 @@ T{
         T.IsFalse(screen.Waiting || screen.LoggedIn)
         screen.Hear(QuaxelAccountResultCode.Ok, "Raven")
         T.IsTrue(screen.LoggedIn)
+    }
+
+    AForgottenPasswordIsSetWithAnEmailedCode()
+    {
+        HellfeatherAccountScreen screen
+        QuaxelInputState input
+        uint8 [256] buf
+        QuaxelAccountField whose
+        QuaxelAccountField code
+        QuaxelAccountField password
+        QuaxelAccountField confirm
+        screen.Keys.HoldAll()
+        screen.ShowReset()
+        T.IsFalse(screen.ReadyToSend())
+        HellfeatherTextEdit.TypeIn("Raven")
+        QuaxelPlatform.PushTextEvent(-HellfeatherKeys.Enter)
+        T.AreEqual(screen.StepKeys(input), HellfeatherAccountAction.Reset)
+        T.IsTrue(QuaxelAccountCodec.DecodeAskReset(buf, screen.Encode(buf), whose))
+        T.AreEqual(whose.Text(), "Raven")
+        screen.WipePasswords()
+        screen.Hear(QuaxelAccountResultCode.CodeSent, "")
+        T.IsFalse(screen.StatusIsError)
+        T.AreEqual(screen.Resetting, HellfeatherResetStep.NewPassword)
+        HellfeatherTextEdit.TypeIn("abcd-2345")
+        screen.StepKeys(input)
+        T.AreEqual(screen.Code, "ABCD2345")
+        screen.Password = "ash and feathers"
+        screen.Confirm = "ash and feather"
+        T.IsFalse(screen.ReadyToSend())
+        screen.Confirm = "ash and feathers"
+        T.IsTrue(screen.ReadyToSend())
+        T.IsTrue(QuaxelAccountCodec.DecodeReset(buf, screen.Encode(buf), whose, code, password, confirm))
+        T.AreEqual(whose.Text(), "Raven")
+        T.AreEqual(code.Text(), "ABCD2345")
+        T.AreEqual(password.Text(), "ash and feathers")
+        screen.WipePasswords()
+        T.AreEqual(screen.Code, "")
+        screen.Hear(QuaxelAccountResultCode.WrongCode, "")
+        T.IsTrue(screen.StatusIsError)
+        T.AreEqual(screen.Resetting, HellfeatherResetStep.NewPassword)
+        T.AreEqual(screen.Focus, HellfeatherAccountField.Code)
+        screen.Hear(QuaxelAccountResultCode.PasswordChanged, "")
+        T.IsFalse(screen.StatusIsError || screen.LoggedIn)
+        T.AreEqual(screen.Resetting, HellfeatherResetStep.None)
+        // Escape from a new password is to the login form, not out.
+        screen.ShowReset()
+        QuaxelPlatform.PushTextEvent(-HellfeatherKeys.Escape)
+        T.AreEqual(screen.StepKeys(input), HellfeatherAccountAction.None)
+        T.AreEqual(screen.Resetting, HellfeatherResetStep.None)
     }
 
     KeysTypeAndMoveBetweenFields()

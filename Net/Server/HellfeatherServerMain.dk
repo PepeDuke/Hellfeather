@@ -6,6 +6,14 @@
 //   HellfeatherServer --bind 127.0.0.1 --port 7777 --seed 7
 //   HellfeatherServer --bind 127.0.0.1 --port 0 --port-file server_port.txt --max-ticks 600
 
+// A chunk of ground a client asked to have brought up to date.
+HellfeatherChunkAsk
+{
+    uint32 ClientId
+    int X
+    int Z
+}
+
 HellfeatherServerHelpers
 #{
     // Seconds from a QuaxelNet.NowTicks reading to now.
@@ -177,6 +185,18 @@ HellfeatherServerHelpers
     // An id as digits; character ids pass 2^32, past what FormatInt takes.
     string IdText(uint64 id) { return QuaxelLedgerRecordFormat.Digits(id) }
 
+    // What an account message asks for, by its first byte.
+    string AccountKind(uint8 kind)
+    {
+        if kind == QuaxelAccountCodec.Register { return "register" }
+        if kind == QuaxelAccountCodec.Login { return "login" }
+        if kind == QuaxelAccountCodec.Resume { return "kept login" }
+        if kind == QuaxelAccountCodec.AskReset { return "code to reset a password" }
+        if kind == QuaxelAccountCodec.Reset { return "password reset" }
+        if kind == QuaxelAccountCodec.Confirm { return "register, email confirmed," }
+        return "account request"
+    }
+
     QuaxelNetAddress ToAddress(QuaxelNetEndpoint ep)
     {
         QuaxelNetAddress addr
@@ -245,6 +265,24 @@ HellfeatherServerHelpers
         return (int)v
     }
 
+    // Notes a chunk a client wants up to date: each once, and no more than
+    // she could need, so asking can't grow the list without end.
+    AskChunk(HellfeatherChunkAsk []& asks, uint32 clientId, int x, int z)
+    {
+        int waiting = 0
+        for ask : asks {
+            if ask.ClientId != clientId { continue }
+            if ask.X == x && ask.Z == z { return }
+            waiting++
+        }
+        if waiting >= 16 { return }
+        HellfeatherChunkAsk wanted
+        wanted.ClientId = clientId
+        wanted.X = x
+        wanted.Z = z
+        asks += wanted
+    }
+
     -bool BreakAndHash(QuaxelWorld& world, HellfeatherSim& sim, QuaxelBreakRequest req, uint64& hashAfter)
     {
         if !sim.Terrain.IsReadyWithin(req.Origin, 0) { return false }
@@ -276,17 +314,58 @@ HellfeatherServerHelpers
         ev.SourceNetId = sourceNetId
         ev.ActionSeq = actionSeq
         ev.Request = req
+        if !SendBreak(ev, areas, area, hubOnly, server) { return false }
+        breaksBroadcast++
+        return true
+    }
 
+    // Tells her client what her shots broke where they landed, in her area's
+    // last step.
+    SendLandedBreaks(HellfeatherAreaRuns& areas, int area, QuaxelNetServer& server, uint32& nextBreakId, int& breaksBroadcast, uint32 sourceNetId)
+    {
+        QuaxelBreakEvent ev
+        while HellfeatherAreaRuns.TakeLandedBreak(areas, area, ev) {
+            // The client expects terrain events in the Fenmarch only.
+            if HellfeatherAreaRuns.RealmAt(areas, area) != HellfeatherRealm.Fenmarch.Value { continue }
+            ev.BreakId = nextBreakId
+            nextBreakId++
+            ev.SourceNetId = sourceNetId
+            if SendBreak(ev, areas, area, false, server) { breaksBroadcast++ }
+        }
+    }
+
+    -bool SendBreak(QuaxelBreakEvent ev, HellfeatherAreaRuns& areas, int area, bool hubOnly, QuaxelNetServer& server)
+    {
         uint8 [256] payload
         int payloadLen = 0
         if !QuaxelBreakEventCodec.Encode(ev, payload, payloadLen) { return false }
         if hubOnly { server.BroadcastReliable(QuaxelPacketKind.BreakEvent, payload, payloadLen) }
         else { server.SendReliable(HellfeatherAreaRuns.ClientAt(areas, area), QuaxelPacketKind.BreakEvent, payload, payloadLen) }
-        breaksBroadcast++
         return true
     }
 }
 T{
+    EveryChunkCanBeAskedForOnceAndHasATransferOfItsOwn()
+    {
+        for x : -40...40 | z : -40...40 {
+            uint32 id = HellfeatherSaves.ChunkTransfer(x, z)
+            T.IsTrue(id != (uint32)0)
+            T.IsFalse(HellfeatherSaves.IsGroundTransfer(id) || HellfeatherSaves.IsRecordTransfer(id) || HellfeatherSaves.IsArenaRecord(id))
+            int cx = 99
+            int cz = 99
+            HellfeatherSaves.ChunkOfTransfer(id, cx, cz)
+            T.IsTrue(cx == x && cz == z)
+        }
+        HellfeatherChunkAsk [] asks
+        for n : 0...40 {
+            HellfeatherServerHelpers.AskChunk(asks, (uint32)1, n, 0)
+            HellfeatherServerHelpers.AskChunk(asks, (uint32)1, n, 0)
+        }
+        T.AreEqual(asks.Len, (long)16)
+        HellfeatherServerHelpers.AskChunk(asks, (uint32)2, 0, 0)
+        T.AreEqual(asks.Len, (long)17)
+    }
+
     CrossingTravelJoinsSharedLayersAndPrivateTravelClearsThem()
     {
         QuaxelNetServer server
@@ -420,6 +499,14 @@ Main(string [] args)
     // Players in browsers: off without a port. The pages allowed to connect
     // are named by --web-origin, as often as needed.
     int webPort = 0
+    // The mail server on this computer that emails codes; 0 for none.
+    int mailPort = 0
+    string mailFrom = ""
+    // New accounts need a code from their email: with --confirm-email, or
+    // while a file named confirm-email lies in the working folder
+    // (deploy.ps1 confirm-email on|off), which needs no restart.
+    bool confirmAlways = false
+    double confirmLookedSec = -100.0
     string webCertificate = ""
     string webKey = ""
     string [] loginOrigins
@@ -559,6 +646,18 @@ Main(string [] args)
                 QuaxelProcess.Exit(2)
                 return
             }
+            i++
+        } else if args[i] == "--mail-port" && i + 1 < args.Len {
+            if !HellfeatherServerHelpers.ParseInt(args[i + 1], mailPort) || mailPort < 1 || mailPort > 65535 {
+                Print("Expected --mail-port 1..65535")
+                QuaxelProcess.Exit(2)
+                return
+            }
+            i++
+        } else if args[i] == "--confirm-email" {
+            confirmAlways = true
+        } else if args[i] == "--mail-from" && i + 1 < args.Len {
+            mailFrom = args[i + 1]
             i++
         } else if args[i] == "--web-cert" && i + 1 < args.Len {
             webCertificate = args[i + 1]
@@ -771,6 +870,16 @@ Main(string [] args)
         Print("HellfeatherServer: the characters in " + accountFolder + " could not be read; not starting")
         return
     }
+    // Emails codes to reset a password or delete an account.
+    QuaxelMailer mailer
+    if mailPort > 0 && !QuaxelMailer.PlainAddress(mailFrom) {
+        Print("HellfeatherServer: --mail-port needs --mail-from with an email address")
+        QuaxelProcess.Exit(2)
+        return
+    }
+    mailer.Port = mailPort
+    mailer.From = mailFrom
+    mailer.FromName = "Hellfeather"
     int accountRequests = 0
     HellfeatherQuestService quests
     // Each online player's area: the server's own copy of the game, stepped
@@ -921,6 +1030,7 @@ Main(string [] args)
     uint32 nextBreakId = (uint32)1
     int breaksBroadcast = 0
     int chunkSyncsStarted = 0
+    HellfeatherChunkAsk [] chunkAsks
     float dt = (float)Quaxel.FixedDeltaSeconds()
     float radius = game.PlayerRadius()
     float baseSpeed = game.PlayerSpeed()
@@ -966,6 +1076,25 @@ Main(string [] args)
             if inCount < 1024 { got = QuaxelNet.Receive(fromAddr, &inBuf[0], 1200, arrival) }
         }
 
+        accounts.MailReady = mailer.Ready
+        if nowSec - confirmLookedSec > 10.0 {
+            confirmLookedSec = nowSec
+            file marker
+            bool confirm = mailPort > 0 && (confirmAlways || marker.Open("confirm-email"))
+            if confirm != accounts.ConfirmEmail { HellfeatherServerHelpers.Log(confirm ? "new accounts must confirm their email" | "new accounts needn't confirm their email") }
+            accounts.ConfirmEmail = confirm
+            accounts.ForgetUnconfirmed(QuaxelNetSecurity.UtcUnixSeconds())
+        }
+        QuaxelAccountMail mail
+        while accounts.TakeMail(mail) {
+            if !mailer.Send(mail.To, HellfeatherAccountMail.Subject(mail), HellfeatherAccountMail.Text(mail)) { HellfeatherServerHelpers.Log("mail: an email (" + (string)mail.Kind.Name + ") could not be sent") }
+        }
+        mailer.Pump(nowSec)
+        if Length(mailer.Said) > 0 {
+            HellfeatherServerHelpers.Log(mailer.Said)
+            mailer.Said = ""
+        }
+
         if webPort > 0 {
             if web.IsRunning() {
                 web.Pump(server, nowSec)
@@ -978,7 +1107,7 @@ Main(string [] args)
                     bool waits = loginWaiters.Find(form.Code, nowSec, p, formNet) && p < server.PeerSlotCount() && server.IsPeerConnectedAt(p) && server.PeerNetIdAt(p) == formNet
                     if waits {
                         accountRequests++
-                        askKinds += form.Data[0] == QuaxelAccountCodec.Register ? "register in the login window" | "login in the login window"
+                        askKinds += HellfeatherServerHelpers.AccountKind(form.Data[0]) + " in the login window"
                         // Encrypted by the page's TLS. The limits count the window's own address.
                         uint8 [256] formData = form.Data
                         askTickets += accounts.Ask(formData, form.Length, form.From, true, peerAccounts[p] != (uint64)0, QuaxelNetSecurity.UtcUnixSeconds())
@@ -1139,8 +1268,39 @@ Main(string [] args)
                             code.Wipe()
                             continue
                         }
-                        // What was asked: the request's first byte says register, log in, or log in with a kept token.
-                        string asked = accountKind == QuaxelAccountCodec.Register ? "register" | (accountKind == QuaxelAccountCodec.Login ? "login" | (accountKind == QuaxelAccountCodec.Resume ? "kept login" | "account request"))
+                        // Deleting her account: an emailed code, then that code. The account
+                        // is the one she is logged in to, whatever the message says.
+                        if accountKind == QuaxelAccountCodec.AskDelete || accountKind == QuaxelAccountCodec.Delete {
+                            uint64 hers = peerAccounts[p]
+                            long nowUtc = QuaxelNetSecurity.UtcUnixSeconds()
+                            QuaxelAccountResultCode said = QuaxelAccountResultCode.Malformed
+                            QuaxelAccountField code
+                            if hers == (uint64)0 || !server.PeerEncryptedAt(p) { said = QuaxelAccountResultCode.NotEncrypted }
+                            else if peerCharacters[p] != (uint64)0 || peerLeaving[p] { said = QuaxelAccountResultCode.AlreadyPlaying }
+                            else if accountKind == QuaxelAccountCodec.AskDelete && relMsg.Length == 1 {
+                                uint8 [16] addressKey
+                                accounts.AddressKey(server.PeerEndpointAt(p), addressKey)
+                                said = accounts.AskDelete(addressKey, hers, nowUtc)
+                            }
+                            else if QuaxelAccountCodec.DecodeDelete(relMsg.Data, relMsg.Length, code) {
+                                said = accounts.MayDelete(hers, code, nowUtc) ? HellfeatherAccountMail.Erase(hers, accounts, roster, ledger, areas) | QuaxelAccountResultCode.WrongCode
+                            }
+                            code.Wipe()
+                            HellfeatherServerHelpers.Log((accountKind == QuaxelAccountCodec.AskDelete ? "code to delete" | "delete") + " account " + HellfeatherServerHelpers.IdText(hers) + ": " + (string)said.Name)
+                            uint8 [256] saidBuf
+                            QuaxelAccountField nobody
+                            QuaxelAccountToken nothing
+                            int saidLen = QuaxelAccountCodec.EncodeResult(said, nobody, nothing, saidBuf)
+                            server.SendReliable(peerClientId, QuaxelPacketKind.Account, saidBuf, saidLen)
+                            if said == QuaxelAccountResultCode.AccountDeleted {
+                                social.Refresh()
+                                // Connected, but nobody any more.
+                                peerAccounts[p] = (uint64)0
+                                peerUserNames[p] = ""
+                            }
+                            continue
+                        }
+                        string asked = HellfeatherServerHelpers.AccountKind(accountKind)
                         // Answered below once its password hash is done, off the tick.
                         askTickets += accounts.Ask(relMsg.Data, relMsg.Length, server.PeerEndpointAt(p), server.PeerEncryptedAt(p), peerAccounts[p] != (uint64)0, QuaxelNetSecurity.UtcUnixSeconds())
                         askSlots += p
@@ -1340,26 +1500,8 @@ Main(string [] args)
                             server.SendReliable(peerClientId, QuaxelPacketKind.GroundPrint, printOut, printLen)
                         }
                     } else if relMsg.Kind == QuaxelPacketKind.ChunkSync && relMsg.Length == 8 {
-                        // Resync from the same world that answered GroundPrint.
-                        // Never fall back to the prototype for a missing chunk.
-                        if peerTripping[p] { continue }
-                        int rcx = HellfeatherServerHelpers.ReadI32(relMsg.Data, 0)
-                        int rcz = HellfeatherServerHelpers.ReadI32(relMsg.Data, 4)
-                        uint8 [] gzDelta
-                        bool gotDelta = false
-                        if peerCoopSlot[p] >= 0 {
-                            gotDelta = HellfeatherCoopRuns.ExportChunkDeltaAt(coopRuns, world, peerCoopSlot[p], peerClientId, rcx, rcz, gzDelta)
-                        } else {
-                            int syncArea = HellfeatherAreaRuns.Find(areas, peerClientId)
-                            if !hubOnly && HellfeatherAreaRuns.RealmAt(areas, syncArea) != game.Terrain.Realm.Value { continue }
-                            gotDelta = hubOnly ? game.Terrain.ExportChunkDelta(world, rcx, rcz, gzDelta) | HellfeatherAreaRuns.ExportChunkDeltaAt(areas, world, syncArea, rcx, rcz, gzDelta)
-                        }
-                        if gotDelta {
-                            uint32 tid = ((uint32)(uint16)(int16)rcx) | (((uint32)(uint16)(int16)rcz) << (uint32)16)
-                            if server.StartChunkTransfer(peerClientId, tid, gzDelta) {
-                                chunkSyncsStarted++
-                            }
-                        }
+                        // Answered below, once nothing else is on its way to her.
+                        HellfeatherServerHelpers.AskChunk(chunkAsks, peerClientId, HellfeatherServerHelpers.ReadI32(relMsg.Data, 0), HellfeatherServerHelpers.ReadI32(relMsg.Data, 4))
                     } else if relMsg.Kind == QuaxelPacketKind.ChatMessage {
                         QuaxelChatMessage chatIn
                         if QuaxelHubCodec.DecodeChat(relMsg.Data, relMsg.Length, chatIn) {
@@ -1629,18 +1771,17 @@ Main(string [] args)
                             QuaxelBreakRequest cleaveReq = HellfeatherBreakTable.MakeCleaveArc(weaponCat, baseBreakPower, peerStates[p].Position, aimDir, cleaveReach, 100)
                             HellfeatherServerHelpers.ApplyAndSendBreak(world, game, areas, moveArea, hubOnly, server, nextBreakId, breaksBroadcast, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), cleaveReq)
                         } else if cmd.HasButton(QuaxelCommandButtons.Primary) {
+                            // A bow or wand breaks what its shot hits, not
+                            // what a blade would reach: her area does that.
+                            if moveArea >= 0 && HellfeatherAreaRuns.ShootsAt(areas, moveArea) { continue }
                             QuaxelBreakRequest swingReq = HellfeatherBreakTable.MakeBasicSwing(weaponCat, baseBreakPower, peerStates[p].Position, aimDir, axeReach)
                             HellfeatherServerHelpers.ApplyAndSendBreak(world, game, areas, moveArea, hubOnly, server, nextBreakId, breaksBroadcast, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), swingReq)
                         } else if !cmd.HasButton(QuaxelCommandButtons.Ability4) && cmd.HasButton(QuaxelCommandButtons.Ability2) {
                             QuaxelBreakRequest cryReq = HellfeatherBreakTable.MakeWarCry(peerStates[p].Position, warCryRadius, 100)
                             HellfeatherServerHelpers.ApplyAndSendBreak(world, game, areas, moveArea, hubOnly, server, nextBreakId, breaksBroadcast, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), cryReq)
-                        } else if HellfeatherCommandBuilder.ExtendedAction(cmd) == HellfeatherAction.Fireball {
-                            float castDist = cmd.AimDistance > (uint16)0 ? Math.Clamp((float)cmd.AimDistance * 0.01, 1.5, 14.0) | 2.5
-                            vec3 targetPos = peerStates[p].Position + aimDir * castDist
-                            targetPos.Y = hubOnly ? game.Terrain.TerrainHeightAt(targetPos.X, targetPos.Z) | areas.Runs[moveArea].Game.Terrain.TerrainHeightAt(targetPos.X, targetPos.Z)
-                            QuaxelBreakRequest fbReq = HellfeatherBreakTable.MakeFireballImpact(targetPos, 100, false)
-                            HellfeatherServerHelpers.ApplyAndSendBreak(world, game, areas, moveArea, hubOnly, server, nextBreakId, breaksBroadcast, cmd.Tick, netId, (uint8)(cmd.ActionSeq & (uint32)255), fbReq)
                         }
+                        // A fireball breaks nothing here: it hasn't landed yet
+                        // (HellfeatherSim.LandShotBreak).
                     }
                 }
             }
@@ -1688,7 +1829,19 @@ Main(string [] args)
                     accounts.RevokeSession(accountToken)
                     accountToken.Wipe()
                 }
-                if answer == QuaxelAccountResultCode.Ok {
+                if answer == QuaxelAccountResultCode.PasswordChanged {
+                    // Whoever was in with the old password is out.
+                    for other : 0; other < slotCount; other++ {
+                        if peerAccounts[other] == accountId && server.IsPeerConnectedAt(other) {
+                            HellfeatherServerHelpers.Log("dropped after a password change: " + peerLabels[other])
+                            server.DropPeerAt(other)
+                        }
+                    }
+                }
+                if answer == QuaxelAccountResultCode.PasswordChanged || answer == QuaxelAccountResultCode.CodeSent || answer == QuaxelAccountResultCode.ConfirmEmail {
+                    HellfeatherServerHelpers.Log(asked + " (" + (string)answer.Name + "): " + peerLabels[p])
+                }
+                else if answer == QuaxelAccountResultCode.Ok {
                     loginWaiters.Forget(askNet)
                     // One connection per account: an older one (a client that
                     // crashed and hasn't timed out yet, or another computer)
@@ -1767,7 +1920,7 @@ Main(string [] args)
                 for a : 0; a < HellfeatherAreaRuns.Count(areas); a++ {
                     if HellfeatherAreaRuns.IsActive(areas, a) { areasInUse++ }
                 }
-                HellfeatherServerHelpers.Log("status: players online " + QuaxelUi.FormatInt(server.ConnectedCount()) + ", logged in " + QuaxelUi.FormatInt(loggedInNow) + ", playing " + QuaxelUi.FormatInt(playingNow) + ", areas in use " + QuaxelUi.FormatInt(areasInUse) + "/" + QuaxelUi.FormatInt(areas.Limit) + ", hub layers " + QuaxelUi.FormatInt(hub.Layers.LayerCount()) + "; since start: registered " + QuaxelUi.FormatInt(accounts.Registered) + ", logins " + QuaxelUi.FormatInt(accounts.LoggedIn) + ", account refusals " + QuaxelUi.FormatInt(accounts.Refused) + ", ticks " + QuaxelUi.FormatInt((int)host.Stats.TicksSimulated) + ", overruns " + QuaxelUi.FormatInt(host.Stats.OverrunTicks) + ", dropped wakeups " + QuaxelUi.FormatInt(host.Stats.DroppedWakeups) + ", worst tick " + QuaxelUi.FormatInt((int)host.Stats.MaxTickMs()) + " ms, packets dropped " + QuaxelUi.FormatInt((int)QuaxelNet.DroppedPackets()) + ", failed sends " + QuaxelUi.FormatInt((int)QuaxelNet.FailedBatchSends()) + ", rate limited " + QuaxelUi.FormatInt(server.RejectedRateLimitCount) + ", ip capped " + QuaxelUi.FormatInt(server.RejectedAddressCapCount) + ", malformed " + QuaxelUi.FormatInt(server.RejectedMalformedCount) + ", web " + QuaxelUi.FormatInt(web.Count()) + " (since start " + QuaxelUi.FormatInt(web.Accepted) + ", refused " + QuaxelUi.FormatInt(web.RefusedOrigin + web.RefusedAddress + web.RefusedFull) + ", bad frames " + QuaxelUi.FormatInt(web.BadFrames) + ", failed sends " + QuaxelUi.FormatInt(web.FailedSends) + "), hub spawns/despawns " + QuaxelUi.FormatInt(hub.TotalSpawnsEmitted) + "/" + QuaxelUi.FormatInt(hub.TotalDespawnsEmitted) + ", chats " + QuaxelUi.FormatInt(hub.TotalChatsDelivered) + " (dropped " + QuaxelUi.FormatInt(hub.TotalChatsDroppedRateLimit) + "), emotes " + QuaxelUi.FormatInt(hub.TotalEmotesDelivered) + ", ledger tx " + QuaxelUi.FormatInt(ledger.Ledger.TxCount()) + ", audit " + (periodicAudit.IsClean() ? "CLEAN" | "DIRTY") + "; area step mean/worst: " + HellfeatherAreaRuns.StepTimes(areas))
+                HellfeatherServerHelpers.Log("status: players online " + QuaxelUi.FormatInt(server.ConnectedCount()) + ", logged in " + QuaxelUi.FormatInt(loggedInNow) + ", playing " + QuaxelUi.FormatInt(playingNow) + ", areas in use " + QuaxelUi.FormatInt(areasInUse) + "/" + QuaxelUi.FormatInt(areas.Limit) + ", hub layers " + QuaxelUi.FormatInt(hub.Layers.LayerCount()) + "; since start: registered " + QuaxelUi.FormatInt(accounts.Registered) + ", logins " + QuaxelUi.FormatInt(accounts.LoggedIn) + ", account refusals " + QuaxelUi.FormatInt(accounts.Refused) + ", ticks " + QuaxelUi.FormatInt((int)host.Stats.TicksSimulated) + ", overruns " + QuaxelUi.FormatInt(host.Stats.OverrunTicks) + ", dropped wakeups " + QuaxelUi.FormatInt(host.Stats.DroppedWakeups) + ", worst tick " + QuaxelUi.FormatInt((int)host.Stats.MaxTickMs()) + " ms, packets dropped " + QuaxelUi.FormatInt((int)QuaxelNet.DroppedPackets()) + ", failed sends " + QuaxelUi.FormatInt((int)QuaxelNet.FailedBatchSends()) + ", rate limited " + QuaxelUi.FormatInt(server.RejectedRateLimitCount) + ", ip capped " + QuaxelUi.FormatInt(server.RejectedAddressCapCount) + ", malformed " + QuaxelUi.FormatInt(server.RejectedMalformedCount) + ", mails " + QuaxelUi.FormatInt(mailer.Sent) + " (failed " + QuaxelUi.FormatInt(mailer.Failed) + ", waiting " + QuaxelUi.FormatInt(mailer.Queued()) + "), web " + QuaxelUi.FormatInt(web.Count()) + " (since start " + QuaxelUi.FormatInt(web.Accepted) + ", refused " + QuaxelUi.FormatInt(web.RefusedOrigin + web.RefusedAddress + web.RefusedFull) + ", bad frames " + QuaxelUi.FormatInt(web.BadFrames) + ", failed sends " + QuaxelUi.FormatInt(web.FailedSends) + "), hub spawns/despawns " + QuaxelUi.FormatInt(hub.TotalSpawnsEmitted) + "/" + QuaxelUi.FormatInt(hub.TotalDespawnsEmitted) + ", chats " + QuaxelUi.FormatInt(hub.TotalChatsDelivered) + " (dropped " + QuaxelUi.FormatInt(hub.TotalChatsDroppedRateLimit) + "), emotes " + QuaxelUi.FormatInt(hub.TotalEmotesDelivered) + ", ledger tx " + QuaxelUi.FormatInt(ledger.Ledger.TxCount()) + ", audit " + (periodicAudit.IsClean() ? "CLEAN" | "DIRTY") + "; area step mean/worst: " + HellfeatherAreaRuns.StepTimes(areas))
             }
 
             // Debounce occupancy changes at 10 Hz. Party rosters are immediate.
@@ -1820,6 +1973,29 @@ Main(string [] args)
             outCount += HellfeatherServerHelpers.FlushOutboxBatched(outbox, web)
             long areasStart = QuaxelNet.NowTicks()
 
+            // Chunks whose ground a client found different. A transfer started
+            // over another would cut it off, so each waits its turn.
+            for ask : 0; ask < chunkAsks.Len; ask++ {
+                HellfeatherChunkAsk wanted = chunkAsks[ask]
+                int asker = server.FindPeerSlot(wanted.ClientId)
+                if asker >= 0 && server.ChunkTransferBusy(wanted.ClientId) { continue }
+                chunkAsks -= [ask]
+                ask--
+                if asker < 0 || asker >= (int)peerTripping.Len || peerTripping[asker] { continue }
+                // Resync from the same world that answered GroundPrint.
+                // Never fall back to the prototype for a missing chunk.
+                uint8 [] gzDelta
+                bool gotDelta = false
+                if peerCoopSlot[asker] >= 0 {
+                    gotDelta = HellfeatherCoopRuns.ExportChunkDeltaAt(coopRuns, world, peerCoopSlot[asker], wanted.ClientId, wanted.X, wanted.Z, gzDelta)
+                } else {
+                    int syncArea = HellfeatherAreaRuns.Find(areas, wanted.ClientId)
+                    if !hubOnly && HellfeatherAreaRuns.RealmAt(areas, syncArea) != game.Terrain.Realm.Value { continue }
+                    gotDelta = hubOnly ? game.Terrain.ExportChunkDelta(world, wanted.X, wanted.Z, gzDelta) | HellfeatherAreaRuns.ExportChunkDeltaAt(areas, world, syncArea, wanted.X, wanted.Z, gzDelta)
+                }
+                if gotDelta && server.StartChunkTransfer(wanted.ClientId, HellfeatherSaves.ChunkTransfer(wanted.X, wanted.Z), gzDelta) { chunkSyncsStarted++ }
+            }
+
             // The areas step now, where the move steps put each player.
             for a : 0; a < stepAreas.Len; a++ {
                 int stepArea = stepAreas[a]
@@ -1830,6 +2006,7 @@ Main(string [] args)
                 if occupied >= 0 && peerCoopSlot[occupied] >= 0 { continue }
                 QuaxelPlayerCommand stepCmd = stepCommands[a]
                 HellfeatherAreaRuns.Step(areas, world, stepArea, stepPositions[a], stepCmd, ledger)
+                if occupied >= 0 { HellfeatherServerHelpers.SendLandedBreaks(areas, stepArea, server, nextBreakId, breaksBroadcast, server.PeerNetIdAt(occupied)) }
                 // Fallen on another level than her town's, she gets up by a
                 // trip there: built and answered like one she asked for.
                 if HellfeatherAreaRuns.TakeRaisedTrip(areas, stepArea) {
@@ -1945,6 +2122,7 @@ Main(string [] args)
     roster.CloseDatabase()
     HellfeatherServerHelpers.FlushOutboxBatched(outbox, web)
     web.Stop()
+    mailer.Stop()
     QuaxelNet.Close()
     Print("HellfeatherServer stopped cleanly: ticks=" + QuaxelUi.FormatInt((int)host.Stats.TicksSimulated) + " peakPeers=" + QuaxelUi.FormatInt(host.Stats.PeakConnectedPeers) + " encrypted=" + (server.SecurityEnabled ? "1" | "0") + " breaks=" + QuaxelUi.FormatInt(breaksBroadcast) + " chunkSyncs=" + QuaxelUi.FormatInt(chunkSyncsStarted) + " serverDebris=" + QuaxelUi.FormatInt(game.Terrain.ActiveBodyCount()) + " questTalks=" + QuaxelUi.FormatInt(quests.TalksAccepted) + " questTalksRefused=" + QuaxelUi.FormatInt(quests.TalksRefused) + " questSteps=" + QuaxelUi.FormatInt(quests.StepsMoved + areas.StepsMoved + coopRuns.QuestStepsMoved) + " areasOpened=" + QuaxelUi.FormatInt(areas.Opened) + " recordsMade=" + QuaxelUi.FormatInt(areas.RecordsMade) + " recordsLoaded=" + QuaxelUi.FormatInt(areas.RecordsLoaded) + " recordsSaved=" + QuaxelUi.FormatInt(areas.RecordsSaved + coopRuns.RecordsSaved) + " recordsSent=" + QuaxelUi.FormatInt(recordsSent) + " groundsSent=" + QuaxelUi.FormatInt(groundsSent) + " actorFrames=" + QuaxelUi.FormatInt(actorFramesSent) + " gameEvents=" + QuaxelUi.FormatInt(gameEventsSent) + " gameEventsDropped=" + QuaxelUi.FormatInt(gameEventsDropped) + " rollSeedsFromClock=" + QuaxelUi.FormatInt(areas.RollSeedsFromClock) + " accountRequests=" + QuaxelUi.FormatInt(accountRequests) + " registered=" + QuaxelUi.FormatInt(accounts.Registered) + " loggedIn=" + QuaxelUi.FormatInt(accounts.LoggedIn) + " accountsRefused=" + QuaxelUi.FormatInt(accounts.Refused) + " itemActions=" + QuaxelUi.FormatInt(areas.ItemActionsDone) + " itemActionsRefused=" + QuaxelUi.FormatInt(areas.ItemActionsRefused) + " areaSignals=" + QuaxelUi.FormatInt(areas.SignalsFed) + " areaKills=" + QuaxelUi.FormatInt(areas.KillsWitnessed) + " trips=" + QuaxelUi.FormatInt(tripsMade) + " tripsRefused=" + QuaxelUi.FormatInt(tripsRefused) + " groundPrints=" + QuaxelUi.FormatInt(groundPrints) + " groundMismatches=" + QuaxelUi.FormatInt(groundMismatches) + " rateLimited=" + QuaxelUi.FormatInt(server.RejectedRateLimitCount) + " ipCapped=" + QuaxelUi.FormatInt(server.RejectedAddressCapCount) + " malformed=" + QuaxelUi.FormatInt(server.RejectedMalformedCount) + " packetsDropped=" + QuaxelUi.FormatInt((int)QuaxelNet.DroppedPackets()) + " failedSends=" + QuaxelUi.FormatInt((int)QuaxelNet.FailedBatchSends()) + " ledgerTx=" + QuaxelUi.FormatInt(finalLedgerTx) + " ledgerItems=" + QuaxelUi.FormatInt(finalLedgerItems) + " auditClean=" + (stopAudit.IsClean() ? "1" | "0") + " hubLayers=" + QuaxelUi.FormatInt(hub.Layers.LayerCount()) + " hubSpawns=" + QuaxelUi.FormatInt(hub.TotalSpawnsEmitted) + " hubDespawns=" + QuaxelUi.FormatInt(hub.TotalDespawnsEmitted) + " hubChats=" + QuaxelUi.FormatInt(hub.TotalChatsDelivered) + " hubChatsDropped=" + QuaxelUi.FormatInt(hub.TotalChatsDroppedRateLimit) + " hubEmotes=" + QuaxelUi.FormatInt(hub.TotalEmotesDelivered) + " hubCircles=" + QuaxelUi.FormatInt(hubCircleBroadcasts) + " coopOpened=" + QuaxelUi.FormatInt(coopRuns.Opened) + " coopKills=" + QuaxelUi.FormatInt(coopRuns.Kills) + " coopHits=" + QuaxelUi.FormatInt(coopRuns.HitsConfirmed) + " coopActorFrames=" + QuaxelUi.FormatInt(coopRuns.ActorFramesSent) + " coopPersonalDrops=" + QuaxelUi.FormatInt(coopRuns.PersonalDropsSpawned) + " coopPublicDrops=" + QuaxelUi.FormatInt(coopRuns.PublicDropsSpawned) + " coopDropsClaimed=" + QuaxelUi.FormatInt(coopRuns.DropsClaimed) + " bodyChanges=" + QuaxelUi.FormatInt(coopRuns.BodyOwnerChanges) + " bodyRejected=" + QuaxelUi.FormatInt(coopRuns.BodyRejectedUpdates) + " bodyWitnessDiff=" + QuaxelUi.FormatInt(coopRuns.BodyWitnessDisagreements) + " bodyFlags=" + QuaxelUi.FormatInt(coopRuns.BodyFlagsRecorded) + " worldTemplates=" + QuaxelUi.FormatInt(HellfeatherWorldPool.Count(worldPool)) + " worstTickMs=" + QuaxelUi.FormatInt((int)host.Stats.MaxTickMs()))
 }

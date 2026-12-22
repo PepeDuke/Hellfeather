@@ -442,6 +442,22 @@ HellfeatherAreaRuns
         return true
     }
 
+    // Whether her basic attack in this area is a shot, from a bow or a wand.
+    bool ShootsAt(HellfeatherAreaRuns& areas, int slot)
+    {
+        if !IsActive(areas, slot) { return false }
+        return areas.Runs[slot].Game.BowEquipped() || areas.Runs[slot].Game.WeaponCategory() == HellfeatherWeaponCategory.Wand
+    }
+
+    // The oldest break her shots made that her client hasn't been told of.
+    bool TakeLandedBreak(HellfeatherAreaRuns& areas, int slot, QuaxelBreakEvent& outBreak)
+    {
+        if !Has(areas, slot) || areas.Runs[slot].Game.LandedBreaks.Len == 0 { return false }
+        outBreak = areas.Runs[slot].Game.LandedBreaks[0]
+        areas.Runs[slot].Game.LandedBreaks -= [0]
+        return true
+    }
+
     // Whether she got up from a fall in her area's last step by setting out
     // for town on another level (HellfeatherSim.ReviveInTown): the caller then
     // steps that trip as one she asked for (StepTravel).
@@ -895,6 +911,71 @@ T{
     }
 }
 T{
+    // Casting a fireball breaks nothing. The ground breaks where the shot
+    // ends, once, and her client is told of that break by the press that cast it.
+    AFireballBreaksOnlyWhereItLands()
+    {
+        HellfeatherSim shared()
+        QuaxelModelLibrary* library()
+        QuaxelWorld world()
+        world.Library = library
+        shared.GameNetRole = QuaxelNetRole.Server
+        shared.PinWorldSeed = true
+        T.IsTrue(shared.PrepareSim(world))
+        HellfeatherServerTemplate tpl
+        tpl.Capture(world, shared)
+        QuaxelLedgerService ledger
+        HellfeatherAreaRuns areas
+        int slot = HellfeatherAreaRuns.Open(areas, world, tpl, (uint32)1, (uint64)90, ledger)
+        T.AreEqual(slot, 0)
+        run :: areas.Runs[slot]
+        run.Game.Inventory.Items.Equipped[HellfeatherSlot.MainHand] = HellfeatherItems.EmberWand
+        // Ravenford's paving ignores blasts, so the shot ends over open soil.
+        bool found = false
+        vec3 at = vec3(0.0, 0.0, 0.0)
+        for z : -24; z <= 24 && !found; z++ | x : -24; x <= 24 && !found; x++ {
+            vec3 soil = vec3((float)x, 0.0, (float)z + 6.0)
+            if !run.Game.Terrain.IsReadyWithin(soil, 0) || run.Game.Terrain.IsBlocked(soil.X, soil.Z) { continue }
+            QuaxelDestructibleMaterial mat = run.Game.Terrain.MaterialOfTerrain(run.Game.Terrain.SurfaceAt(soil.X, soil.Z), QuaxelTerrainKind.Open)
+            if mat.Indestructible || mat.MaxTopsoilDepth <= 0 { continue }
+            at = vec3((float)x, run.Game.Terrain.TerrainHeightAt((float)x, (float)z), (float)z)
+            found = true
+            for step : 0; step <= 24; step++ {
+                vec3 on = at + vec3(0.0, 0.0, (float)step * 0.25)
+                if run.Game.Terrain.BlocksFlight(on.X, on.Z) || run.Game.Terrain.IsBlocked(on.X, on.Z) { found = false }
+            }
+        }
+        T.IsTrue(found)
+        // A foe six meters off, for the shot to end on.
+        int foe = run.Game.SpawnTestEnemy(world, at + vec3(0.0, 0.0, 6.0))
+        T.IsTrue(foe >= 0)
+        areas.Runs[slot] :: run
+        T.IsTrue(HellfeatherAreaRuns.ShootsAt(areas, slot))
+        // Her first step here puts her on the spot and wakes the foe.
+        QuaxelPlayerCommand still
+        HellfeatherAreaRuns.Step(areas, world, slot, at, still, ledger)
+        areas.Runs[slot].Game.LaunchFireballForTest(world, vec3(0.0, 0.0, 1.0), (uint8)7)
+        T.AreEqual(areas.Runs[slot].Game.PlayerShots.Len, (long)1)
+        vec3 start = areas.Runs[slot].Game.PlayerShots[0].Position
+        QuaxelBreakEvent landed
+        vec3 last = start
+        int flown = 0
+        while flown < 200 && areas.Runs[slot].Game.PlayerShots.Len > 0 {
+            last = areas.Runs[slot].Game.PlayerShots[0].Position
+            T.AreEqual(areas.Runs[slot].Game.LandedBreaks.Len, (long)0)
+            HellfeatherAreaRuns.Step(areas, world, slot, at, still, ledger)
+            flown++
+        }
+        T.IsTrue(flown > 10)
+        T.IsTrue(HellfeatherAreaRuns.TakeLandedBreak(areas, slot, landed))
+        T.IsFalse(HellfeatherAreaRuns.TakeLandedBreak(areas, slot, landed))
+        T.AreEqual((int)landed.ActionSeq, 7)
+        T.AreEqual(landed.Tick, HellfeatherBreakTable.AnyTick)
+        T.IsTrue((landed.Request.Origin - last).Length() < 0.5)
+        T.IsTrue((landed.Request.Origin - start).Length() > 2.0)
+        T.IsTrue(landed.ChunkHashAfter != (uint64)0)
+    }
+
     CombatCommandUsesExactlyOneArrowEvenWithTheReliableItemMessage()
     {
         HellfeatherSim shared()

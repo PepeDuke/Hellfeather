@@ -10,6 +10,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     HellfeatherMenuPage Page = HellfeatherMenuPage.Start
     HellfeatherStartMenu StartMenu
     HellfeatherNamePrompt Naming
+    HellfeatherDeletePrompt Erasing
     // A request about her online characters, waiting for the connection.
     uint8 [256] RosterRequest
     int RosterRequestLength
@@ -60,7 +61,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if Options.Open { return false }
         if Screen == HellfeatherScreen.Account { return true }
         if Screen == HellfeatherScreen.Playing && Friends.Open && Friends.Entry.Open { return true }
-        return Screen == HellfeatherScreen.MainMenu && (Naming.Open || Page == HellfeatherMenuPage.Account)
+        return Screen == HellfeatherScreen.MainMenu && (Naming.Open || Erasing.Open || Page == HellfeatherMenuPage.Account)
     }
 
     // True while no character has been played or loaded in this world, so one
@@ -339,6 +340,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         GameNetRole = QuaxelNetRole.Offline
         OnlineMenuOnly = false
         ConnectHost = ""
+        Erasing.Close()
         Account.WipePasswords()
         Account.LoggedIn = false
         Account.PlayingAs = ""
@@ -558,7 +560,8 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             MenuScene.Step(world, deltaSeconds)
             // The land around her keeps streaming in behind the menu.
             if !Terrain.Stream(world, PlayerPlace.Position, TerrainColumnsPerStep()) { Print("Terrain streaming failed") }
-            if Naming.Open { ChooseName(world, Naming.StepKeys(input)) }
+            if Erasing.Open { ChooseErase(Erasing.StepKeys(input)) }
+            else if Naming.Open { ChooseName(world, Naming.StepKeys(input)) }
             else if Page == HellfeatherMenuPage.Start { ChooseStart(world, StartMenu.StepKeys(input)) }
             else if Page == HellfeatherMenuPage.Account { HandleAccount(Account.StepKeys(input)) }
             else { ChooseCharacter(world, Characters.StepKeys(input)) }
@@ -631,20 +634,59 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         if Options.Open {
             Options.Draw(ui, width, height, mouseX, mouseY, mouseDown, true)
             ApplyOptions(world)
+            if Options.TakeDelete() { Erasing.Show() }
         }
         else if Screen == HellfeatherScreen.MainMenu {
             if Page == HellfeatherMenuPage.Start { ChooseStart(world, StartMenu.Draw(ui, width, height, mouseX, mouseY, mouseDown)) }
             else if Page == HellfeatherMenuPage.Account { HandleAccount(Account.Draw(ui, width, height, mouseX, mouseY, mouseDown)) }
             else {
                 // The list stays drawn under the name prompt but takes no clicks.
-                HellfeatherCharacterAction listed = Characters.Draw(ui, width, height, Naming.Open ? -1000 | mouseX, Naming.Open ? -1000 | mouseY, mouseDown)
-                if !Naming.Open { ChooseCharacter(world, listed) }
+                bool covered = Naming.Open || Erasing.Open
+                HellfeatherCharacterAction listed = Characters.Draw(ui, width, height, covered ? -1000 | mouseX, covered ? -1000 | mouseY, mouseDown)
+                if Erasing.Open { ChooseErase(Erasing.Draw(ui, width, height, mouseX, mouseY, mouseDown)) }
+                else if !Naming.Open { ChooseCharacter(world, listed) }
                 else { ChooseName(world, Naming.Draw(ui, width, height, mouseX, mouseY, mouseDown)) }
             }
         }
         else if Screen == HellfeatherScreen.Account { HandleAccount(Account.Draw(ui, width, height, mouseX, mouseY, mouseDown)) }
         else { Choose(world, Menu.Draw(ui, width, height, mouseX, mouseY, mouseDown, gridHeight / 2 + 8, true)) }
         PlayMenuSounds(world)
+    }
+
+    // What she did while deleting her account.
+    ChooseErase(HellfeatherDeleteAction action)
+    {
+        if action == HellfeatherDeleteAction.None || !Erasing.Open { return }
+        if action == HellfeatherDeleteAction.Cancel {
+            Erasing.Close()
+            return
+        }
+        uint8 [256] request
+        AccountRequestLength = Erasing.Encode(action, request)
+        AccountRequest = request
+        Erasing.Waiting = AccountRequestLength > 0
+        Erasing.Notice = ""
+    }
+
+    // The server's answer about deleting it. Gone: back on the start screen,
+    // with nothing kept here.
+    -HearErase(QuaxelAccountResultCode code)
+    {
+        if code != QuaxelAccountResultCode.AccountDeleted {
+            Erasing.Hear(code)
+            return
+        }
+        HellfeatherSavedLogin.Forget(ConnectHost, (int)ConnectPort, ConnectServerKey)
+        Account.Remember = false
+        Erasing.Close()
+        string said = QuaxelAccountRules.Message(code)
+        if OnlineMenuFresh() {
+            LeaveOnlineHere()
+            StartMenu.Notice = said
+            return
+        }
+        NextNotice = said
+        RestartToMenu()
     }
 
     // What she did on the account screen: a form to send, or the terms to read.
@@ -660,7 +702,7 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
             if !HellfeatherAccountKeys.OpenTerms() { Print("The Terms of Service could not be opened: " + HellfeatherAccountKeys.TermsUrl) }
             return
         }
-        if action != HellfeatherAccountAction.Login && action != HellfeatherAccountAction.Register { return }
+        if action != HellfeatherAccountAction.Login && action != HellfeatherAccountAction.Register && action != HellfeatherAccountAction.Reset { return }
         uint8 [256] request
         AccountRequestLength = Account.InWindow() ? Account.OpenWindow(OnlineWebPort(), request) | Account.Encode(request)
         AccountRequest = request
@@ -676,6 +718,12 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
     // one, is her kept login ("Stay logged in"), replacing any before.
     HearAccount(QuaxelAccountResultCode code, string userName, QuaxelAccountToken& token)
     {
+        // Logged in, only deleting her account is still asked about.
+        if Account.LoggedIn {
+            token.Wipe()
+            if Erasing.Open || code == QuaxelAccountResultCode.AccountDeleted { HearErase(code) }
+            return
+        }
         bool resumed = Account.Resuming
         Account.Hear(code, userName)
         if code == QuaxelAccountResultCode.Ok {
@@ -707,12 +755,14 @@ HellfeatherGame : QuaxelGameInstance, HellfeatherSim
         bool click = Account.TakeClick()
         click = StartMenu.TakeClick() || click
         click = Naming.TakeClick() || click
+        click = Erasing.TakeClick() || click
         click = Characters.TakeClick() || click
         click = Menu.TakeClick() || click
         click = Options.TakeClick() || click
         bool hover = Account.TakeHover()
         hover = StartMenu.TakeHover() || hover
         hover = Naming.TakeHover() || hover
+        hover = Erasing.TakeHover() || hover
         hover = Characters.TakeHover() || hover
         hover = Menu.TakeHover() || hover
         hover = Options.TakeHover() || hover

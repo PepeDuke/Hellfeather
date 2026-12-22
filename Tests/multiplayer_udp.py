@@ -90,7 +90,7 @@ def main() -> None:
                     "--port", str(port),
                     "--client-id", "1",
                     "--seed", "7",
-                    "--net-smoke", "170", "--hidden",
+                    "--net-smoke", "480", "--hidden",
                 ],
                 cwd=ROOT,
                 stdout=subprocess.PIPE,
@@ -137,7 +137,8 @@ def main() -> None:
             # and saved back to the ledger when she left.
             sent = re.search(r"recordsSent=(\d+)", srv_out)
             # Two as they joined, and at least one more after client 1's item move.
-            assert "recordsMade=2" in srv_out and sent and int(sent.group(1)) >= 3, f"Records were not made and sent:\n{srv_out}"
+            # Client 1 chose a class, so her record was there before she played.
+            assert "recordsMade=1 recordsLoaded=1" in srv_out and sent and int(sent.group(1)) >= 3, f"Records were not made and sent:\n{srv_out}"
             assert "recordsSaved=2" in srv_out, f"Records were not saved back:\n{srv_out}"
             # Both registered; client 1's injected user name was refused first.
             assert "registered=2" in srv_out and "accountsRefused=1" in srv_out, f"Accounts were not registered as expected:\n{srv_out}"
@@ -179,7 +180,8 @@ def main() -> None:
                 for metric in ("remotes", "snapshotRemotes", "hubSpawns", "hubChats", "hubEmotes"):
                     assert f" {metric}=0 " in line, f"{name} saw {metric} in solo play:\n{line}"
                 assert "groundsMatched=0" not in line and "groundsMatched=" in line, f"{name}'s ground was never checked against the server's:\n{line}"
-            assert re.search(r" hashMatches=[1-9]", c1_line), f"Client 1's fireball was never confirmed:\n{c1_line}"
+            assert " breaksApplied=0 " in c1_line and re.search(r" breaksDeduped=[1-9]", c1_line), f"Client 1's fireball broke the ground twice, or not where it landed:\n{c1_line}"
+            assert re.search(r" hashMatches=[1-9]| chunkResyncs=[1-9]", c1_line), f"Client 1's crater was never matched to the server's:\n{c1_line}"
             assert " breaksApplied=0 breaksDeduped=0 hashMatches=0 " in c2_line, f"Client 1's terrain change reached client 2:\n{c2_line}"
             assert "groundMismatches=0" in srv_line, f"A client's ground differed from the server's:\n{srv_out}"
             # Her enemies are the server's alone: both clients mirrored the test
