@@ -268,9 +268,15 @@ On localhost a single scene also works with `?uncapped&arg=--benchmark-scene&arg
 | --- | --- |
 | walk | Original Ravenford walk |
 | dense | Same walk through 80 additional render-only trees |
+| heavy | Stationary camera with 80 trees stacked behind a solid foreground cube |
+| low | Same tree assets spread across the view with the cube behind them |
 | lights | Same walk with the existing 12 shadow-casting test lights |
-| combat | Four RoadDrakes and stationary fireball casts requested at steps 1, 41 and 81 |
+| combat | Four RoadDrakes and stationary fireball casts requested at steps 1, 41 and 81. The runner passes `--seed 7` to repeat combat rolls. Use the same flag for manual captures. |
 | landscape | Walk with 2.5 times the camera extent, keeping normal terrain streaming |
+| physics (runner only) | Existing debris rain and settling test using `--benchmark-physics` |
+
+The runner includes all six workloads by default. Physics reports mean simulation step
+time in `physics_ms` and leaves walking displacement null.
 
 The co-op benchmark reuses the 300-step encrypted UDP test with two real clients, enemies,
 hits and shared loot. The isolated server uses temporary accounts and a fresh ledger.

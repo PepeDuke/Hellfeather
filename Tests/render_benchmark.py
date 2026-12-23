@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 
 from multiplayer_udp import ROOT
 
-SCENES = ("walk", "dense", "lights", "combat", "landscape")
+SCENES = ("walk", "dense", "lights", "combat", "landscape", "physics", "heavy", "low")
 SIZE = (1920, 1080)
 
 
@@ -27,12 +27,14 @@ def summary(lines, scene, platform):
             raise ValueError(f"Invalid {header}")
         return {"mean": statistics.mean(samples), "p95": samples[math.ceil(.95 * count) - 1]}
 
-    if f"Benchmark scene: {scene}" not in lines or "Ravenford benchmark | 1920x1080" not in lines:
+    title = "Physics debris-rain" if scene == "physics" else "Ravenford"
+    if (scene != "physics" and f"Benchmark scene: {scene}" not in lines) or f"{title} benchmark | 1920x1080" not in lines:
         raise RuntimeError("Unexpected workload or resolution\n" + "\n".join(lines[:20]))
     count = int(value("Frames"))
     gpu = "GPU pass sum" if platform == "web" else "GPU command-buffer time"
     return dict(platform=platform, scene=scene, frames=count, fps=float(value("Average FPS")),
-                displacement=float(value("Horizontal displacement (world units)")),
+                displacement=None if scene == "physics" else float(value("Horizontal displacement (world units)")),
+                physics_ms=float(value("Mean physics step (ms)")) if scene == "physics" else None,
                 frame_ms=distribution("Frame times (ms), one per frame in order"),
                 gpu_ms=None if "GPU timing unavailable" in lines else distribution(gpu + " (ms), same frame order"),
                 sections_ms={s.split(": ", 1)[1]: float(value(s)) for s in lines if s.startswith("GPU section (ms): ")})
@@ -89,7 +91,11 @@ def main():
         args.logs.mkdir(parents=True, exist_ok=True)
     for run in range(1, args.repeat + 1):
         for scene in args.scenes:
-            flags = ["--benchmark-scene", scene, "--frame-times", "--no-ddgi"]
+            flags = ["--benchmark-physics"] if scene == "physics" else ["--benchmark-scene", scene]
+            # A fixed map alone still lets damage and dodge rolls use the clock.
+            if scene == "combat":
+                flags.extend(["--seed", "7"])
+            flags.extend(["--frame-times", "--no-ddgi"])
             for platform in (("windows", "web") if args.platform == "both" else (args.platform,)):
                 if platform == "web":
                     lines = web(flags)
